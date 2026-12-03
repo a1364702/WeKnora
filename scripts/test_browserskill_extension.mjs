@@ -1,7 +1,7 @@
 // Isolated real-extension test host. The parent sends a pairing link over stdin,
 // never arguments or logs. Requires a test Chromium and playwright-core.
 import { createInterface } from 'node:readline';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 const lines = createInterface({ input: process.stdin });
@@ -10,10 +10,12 @@ const { pairing, extension, chromium: executablePath, playwright, fixture } = JS
 const { chromium } = await import(pathToFileURL(playwright).href);
 const profile = await mkdtemp('/tmp/wkb-chrome-');
 let browser;
+let devtools;
 let closing = false;
 async function close() {
   if (closing) return;
   closing = true;
+  devtools?.close();
   await browser?.close();
   await rm(profile, { recursive: true, force: true });
   lines.close();
@@ -22,23 +24,56 @@ process.on('SIGTERM', () => void close().finally(() => process.exit(0)));
 try {
   browser = await chromium.launchPersistentContext(profile, {
     executablePath, headless: process.env.BROWSERSKILL_TEST_HEADED !== '1',
-    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    args: ['--remote-debugging-port=0', `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
   });
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker');
-  const popup = await browser.newPage();
-  await popup.goto(new URL('popup.html', worker.url()).href);
-  await popup.locator('details summary').click();
-  // The extension popup unifies local/remote connection settings.
-  await popup.locator('[role="group"] button').nth(1).click();
-  await popup.locator('#remote-pairing').fill(pairing);
-  await popup.locator('form button[type="submit"]').click();
-  await popup.waitForFunction(() => document.querySelector('#remote-pairing')?.value === '' || document.querySelector('form [role=alert]'));
-  if (await popup.locator('form [role=alert]').count()) throw new Error('Extension authorization failed before browser tests');
+  const popupURL = new URL('popup.html', worker.url()).href;
+  const [port, endpoint] = (await readFile(`${profile}/DevToolsActivePort`, 'utf8')).trim().split('\n');
+  devtools = new WebSocket(`ws://127.0.0.1:${port}${endpoint}`);
+  await new Promise((resolve, reject) => {
+    devtools.addEventListener('open', resolve, { once: true });
+    devtools.addEventListener('error', reject, { once: true });
+  });
+  let requestId = 0;
+  const pending = new Map();
+  devtools.addEventListener('message', event => {
+    const { id, result, error } = JSON.parse(event.data);
+    const request = pending.get(id);
+    if (!request) return;
+    pending.delete(id);
+    if (error) request.reject(new Error(error.message));
+    else request.resolve(result);
+  });
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const id = ++requestId;
+    pending.set(id, { resolve, reject });
+    devtools.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  await worker.evaluate(() => chrome.action.openPopup());
+  let target;
+  const deadline = Date.now() + 10000;
+  while (!target && Date.now() < deadline) {
+    const { targetInfos } = await send('Target.getTargets');
+    target = targetInfos.find(info => info.url === popupURL);
+    if (!target) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!target) throw new Error('BrowserSkill toolbar popup did not open');
+  const { sessionId } = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+  const authorization = await send('Runtime.evaluate', {
+    expression: `chrome.runtime.sendMessage({kind:'bsk-remote-authorization',pairing:${JSON.stringify(pairing)}})`,
+    awaitPromise: true, returnByValue: true,
+  }, sessionId);
+  if (authorization.exceptionDetails || !authorization.result.value?.url) {
+    throw new Error('Extension authorization failed before browser tests');
+  }
+  await worker.evaluate(() => chrome.storage.local.set({ bh_connection_enabled: true }));
+  devtools.close();
+  devtools = undefined;
+  const popup = browser.pages().find(page => page.url() === popupURL);
   // Official borrow confirmation needs an injectable page in a normal user
   // window. Extension settings and an isolated popup cannot host that prompt.
   const confirmationPage = await browser.newPage();
   await confirmationPage.goto(fixture);
-  await confirmationPage.locator('browser-skill-overlay').waitFor({state:'attached'});
   const initial = await worker.evaluate(async () => {
     const window = await chrome.windows.getLastFocused();
     const tabs = await chrome.tabs.query({windowId:window.id,active:true});
@@ -174,7 +209,6 @@ try {
       }, [...initial.tabIds, ...preservedTabs]);
       const page = await createdPage;
       await page.waitForURL('**/*?user-tab=1');
-      await page.locator('browser-skill-overlay').waitFor({state:'attached'});
       const deadline = Date.now() + 5000;
       while ((await worker.evaluate(id => chrome.tabs.get(id), tab.id)).windowId === tab.sourceWindowId) {
         if (Date.now() >= deadline) throw new Error('Unrelated user tab was not routed out of the Agent Window');

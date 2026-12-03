@@ -46,7 +46,7 @@ func TestAccountReportsConnectedExtensionVersion(t *testing.T) {
 	account, err := m.Account(ctx, scope)
 	require.NoError(t, err)
 	require.True(t, account.Connected)
-	require.Equal(t, "0.4.1", account.ExtensionVersion)
+	require.Equal(t, "0.6.0", account.ExtensionVersion)
 
 	require.NoError(t, fixture.ws.Close())
 	require.Eventually(t, func() bool { return !m.Status(scope, "").Connected }, time.Second, 10*time.Millisecond)
@@ -113,7 +113,9 @@ func TestSharedControlPassesExplicitReceiptsAndExpectations(t *testing.T) {
 	}
 	_, err = m.Call(ctx, s, "chat", "fill", map[string]any{"selector": "#name", "value": "unobserved"})
 	require.NoError(t, err)
-	require.NotContains(t, <-requests, "context_id", "the gateway must never manufacture a receipt")
+	forwarded = <-requests
+	require.Equal(t, "observed-context", forwarded["context_id"])
+	require.NotContains(t, forwarded, "observation_id", "the daemon must not fabricate an observation")
 }
 
 func TestResumeRequiresBrowserControlHandback(t *testing.T) {
@@ -172,8 +174,8 @@ func connectSharedFixture(
 	require.NoError(
 		t,
 		ws.WriteJSON(map[string]any{"id": "handshake", "method": "system.handshake", "params": map[string]any{
-			"client": "browser-skill-extension", "version": "0.4.1",
-			"protocol_version": "1.8", "min_compatible_protocol": "1.6",
+			"client": "browser-skill-extension", "version": "0.6.0",
+			"protocol_version": "2.0", "min_compatible_protocol": "2.0",
 			"instance_id": claimedID, "label": scope.User,
 			"browser": map[string]string{"name": "chrome", "version": "125"},
 		}}),
@@ -207,6 +209,10 @@ func connectSharedFixture(
 				result = map[string]any{"returned_tab_ids": []int{}, "return_failures": []any{}}
 			case "tool.snapshot":
 				result = map[string]any{"text": scope.key(), "ref_count": 0, "tab_id": 1}
+			case "tool.cooperate":
+				if req.Params["action"] == "sync" {
+					result = map[string]any{"tab_id": 1, "context_id": "fresh", "control_policy": "target"}
+				}
 			case "tool.screenshot":
 				f.calls <- req.Params
 				result = map[string]any{
@@ -648,7 +654,7 @@ func TestWindowInterruptResumesSameTask(t *testing.T) {
 			done := make(chan error, 1)
 			if running {
 				go func() {
-					_, err := m.Call(ctx, s, "chat", "navigate", map[string]any{"url": "https://slow.example"})
+					_, err := m.Call(ctx, s, "chat", "navigate", map[string]any{"url": "https://slow.example", "tab_id": 1})
 					done <- err
 				}()
 				select {
@@ -674,6 +680,12 @@ func TestWindowInterruptResumesSameTask(t *testing.T) {
 			require.ErrorContains(t, err, "paused")
 			require.NoError(t, m.Control(ctx, s, "chat", "resume"))
 			require.Equal(t, id, m.Status(s, "chat").SessionID)
+			_, err = m.Call(ctx, s, "chat", "snapshot", nil)
+			require.NoError(t, err, "explicit resume must allow observation")
+			if running {
+				_, err = m.Call(ctx, s, "chat", "cooperate", map[string]any{"action": "sync", "tab_id": 1})
+				require.NoError(t, err)
+			}
 			_, err = m.Call(ctx, s, "chat", "navigate", map[string]any{"url": "https://continued.example"})
 			require.NoError(t, err, "the first action after explicit resume must not consume a stale interrupt")
 		})

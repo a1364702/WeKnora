@@ -1,17 +1,16 @@
 # BrowserSkill upstream integration
 
-The extension and daemon are based on the official `ext-v0.4.1` and
-`cli-v0.4.1` tags, both at commit
-`b8f2d4f0fa35c8c7c866229e1cf3b3329ae39de5`. Both report version `0.4.1`
-and protocol `1.8`; the exact source baseline is recorded in
+The extension and daemon are based on the official `ext-v0.6.0` and
+`cli-v0.6.0` tags, both at commit
+`84e3a245ad27e0482ec2763d623ac6e0fd885f92`. Both report version `0.6.0`
+and protocol `2.0`; the exact source baseline is recorded in
 `scripts/browserskill-release.json`. The daemon is built with
 `cargo build --locked --release -p bsk` from the same commit as the extension.
 Native builds require Rust/Cargo and a C compiler (plus CMake on Linux).
 Docker builds on the target architecture.
 
-The 0.4.1 extension requires daemon protocol 1.6 or later, so the previous
-0.3.1 daemon (protocol 1.3) cannot connect. Target-policy actions require
-protocol 1.8 on both peers. End active tasks, rebuild/redeploy the app and
+BrowserSkill 0.6.0 requires protocol 2.0 on both ends and cannot connect to
+the previous 0.4.1 release. End active tasks, rebuild/redeploy the app and
 restart it to replace its running daemon, then update the frontend and extension.
 Updating a binary on disk alone does not replace a running daemon.
 
