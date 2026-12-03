@@ -97,6 +97,7 @@ type RouterParams struct {
 	WikiPageHandler              *handler.WikiPageHandler
 	MemoryHandler                *handler.MemoryHandler
 	AutomationHandler            *handler.AutomationHandler
+	PersonalTodoHandler          *handler.PersonalTodoHandler `optional:"true"`
 	HostSandbox                  service.HostSandboxManager
 	OperationDispatcher          *operations.HandlerDispatcher
 }
@@ -334,6 +335,13 @@ func NewRouter(params RouterParams) *gin.Engine {
 		RegisterWikiPageRoutes(v1, params.WikiPageHandler, rbacGuards)
 		RegisterMemoryRoutes(v1, params.MemoryHandler, rbacGuards)
 		RegisterAutomationRoutes(v1, params.AutomationHandler, rbacGuards)
+		if todos := params.PersonalTodoHandler; todos != nil {
+			group := v1.Group("/todos", rbacGuards.Viewer())
+			group.GET("", todos.List)
+			group.GET("/:id", todos.Get)
+			group.POST("", todos.Create)
+			group.PATCH("/:id", todos.Update)
+		}
 		RegisterChunkerDebugRoutes(v1, rbacGuards)
 
 		// Fail fast if any declared API-key policy points at a route

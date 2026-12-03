@@ -98,6 +98,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/models/limiter" // register built-in vendors
 	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
+	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/router"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
@@ -408,6 +409,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// Collaboration workers bind SessionService after the dependency graph is built.
 	must(container.Provide(service.NewAgentCollaboration))
 	must(container.Provide(service.NewNotificationService))
+	must(container.Provide(personaltodo.NewService))
 	must(container.Provide(service.NewAutomationService))
 	must(container.Provide(service.NewAgentService))
 
@@ -794,6 +796,27 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewOrganizationHandler))
 	must(container.Provide(handler.NewMemoryHandler))
 	must(container.Provide(handler.NewAutomationHandler))
+	must(container.Provide(handler.NewPersonalTodoHandler))
+	must(container.Invoke(func(todos *personaltodo.Service, cleaner interfaces.ResourceCleaner) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		cleaner.RegisterWithName("PersonalTodoReminders", func() error { cancel(); <-done; return nil })
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for ctx.Err() == nil {
+				if err := todos.DeliverReminders(ctx); err != nil && ctx.Err() == nil {
+					logger.Warnf(ctx, "Deliver personal todo reminders: %v", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}))
 
 	// Data source handler
 	must(container.Provide(handler.NewDataSourceHandler))

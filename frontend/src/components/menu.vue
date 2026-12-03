@@ -91,10 +91,15 @@
                 <t-tooltip :content="item.title" placement="right" :disabled="!uiStore.sidebarCollapsed">
                     <div @click="handleMenuClick(item.path)" @mouseenter="mouseenteMenu(item.path)"
                         @mouseleave="mouseleaveMenu(item.path)" :data-guide="`nav-${item.path}`"
+                        :role="item.path === 'todos' ? 'link' : undefined" :tabindex="item.path === 'todos' ? 0 : undefined"
+                        :aria-label="item.path === 'todos' ? item.title : undefined"
+                        :aria-current="item.path === 'todos' && isMenuItemActive(item.path) ? 'page' : undefined"
+                        @keydown.enter.self="item.path === 'todos' && handleMenuClick(item.path)"
                         :class="['menu_item', item.childrenPath && item.childrenPath == currentpath ? 'menu_item_c_active' : isMenuItemActive(item.path) ? 'menu_item_active' : '']">
                         <div class="menu_item-box">
                             <div class="menu_icon" :class="`menu_icon--${item.icon}`">
-                                <img class="icon"
+                                <t-icon v-if="item.icon === 'todo'" name="task" size="18px" aria-hidden="true" />
+                                <img v-else class="icon"
                                     :src="getImgSrc(item.icon == 'zhishiku' ? knowledgeIcon : item.icon == 'agent' ? agentIcon : item.icon == 'artifact' ? artifactIcon : item.icon == 'automation' ? automationIcon : item.icon == 'toolbox' ? toolboxIcon : item.icon == 'organization' ? organizationIcon : item.icon == 'logout' ? logoutIcon : item.icon == 'setting' ? settingIcon : prefixIcon)"
                                     alt="">
                             </div>
@@ -466,6 +471,8 @@ const isMenuItemActive = (itemPath: string): boolean => {
             return currentRoute === 'artifactLibrary';
         case 'automations':
             return currentRoute === 'automationList';
+        case 'todos':
+            return currentRoute === 'todoList';
         case 'organizations':
             return currentRoute === 'organizationList';
         case 'creatChat':
@@ -494,7 +501,7 @@ const getIconActiveState = (itemPath: string) => {
 };
 
 // 分离上下两部分菜单（使用 visibleMenuArr 以便 lite 模式过滤 logout）
-const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'artifacts', 'agents', 'automations', 'toolbox', 'organizations']);
+const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'artifacts', 'agents', 'automations', 'todos', 'toolbox', 'organizations']);
 
 const topMenuItems = computed<MenuItem[]>(() => {
     return (visibleMenuArr.value as unknown as MenuItem[]).filter((item: MenuItem) => TOP_MENU_PATHS.has(item.path));

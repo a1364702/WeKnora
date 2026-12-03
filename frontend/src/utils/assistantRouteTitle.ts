@@ -15,6 +15,7 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
   artifactLibrary: 'menu.artifacts',
   agentList: 'menu.agents',
   automationList: 'menu.automations',
+  todoList: 'todos.title',
   toolbox: 'toolbox.title',
   globalCreatChat: 'menu.newChat',
   kbCreatChat: 'menu.newChat',

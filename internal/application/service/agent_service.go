@@ -26,6 +26,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/rerank"
+	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/productdocs"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -123,6 +124,7 @@ type agentService struct {
 	toolApprovalGate      approval.MCPApproval
 	customAgentService    interfaces.CustomAgentService
 	operationDispatcher   operations.Dispatcher
+	personalTodo          *personaltodo.Service
 	collaboration         *AgentCollaboration
 	sandboxMgr            sandbox.Manager
 	sandboxResolver       sandbox.TenantSandboxResolver
@@ -187,10 +189,12 @@ func NewAgentService(
 	operationDispatcher *operations.HandlerDispatcher,
 	customAgentService interfaces.CustomAgentService,
 	collaboration *AgentCollaboration,
+	personalTodo *personaltodo.Service,
 ) interfaces.AgentService {
 	svc := &agentService{
 		customAgentService:   customAgentService,
 		operationDispatcher:  operationDispatcher,
+		personalTodo:         personalTodo,
 		browserSkill:         browserSkill,
 		userRepo:             userRepo,
 		graphRepo:            graphRepo,
@@ -270,6 +274,7 @@ func (s *agentService) CreateAgentEngine(
 	}
 	s.registerMCPTools(ctx, toolRegistry, config)
 	s.registerOperationTools(ctx, toolRegistry, config)
+	s.registerPersonalTodoTools(ctx, toolRegistry, config)
 	registerProductDocTools(ctx, toolRegistry, config)
 
 	// Register the shell first: file discovery needs a separate tool only
@@ -630,6 +635,17 @@ func (s *agentService) registerOperationTools(
 		if operationAccess.Level != types.AssistantAccessReadOnly {
 			toolRegistry.RegisterTool(tools.NewFillPageTool(actor))
 		}
+	}
+}
+
+func (s *agentService) registerPersonalTodoTools(ctx context.Context, registry *tools.ToolRegistry, cfg *types.AgentConfig) {
+	if s.personalTodo == nil || cfg == nil || cfg.OperationsAgentID != types.BuiltinWeKnoraAssistantID ||
+		cfg.SharedAgentReadOnly || !tools.PersonalTodoAllowed(ctx) {
+		return
+	}
+	gate, _ := s.toolApprovalGate.(approval.BuiltinApproval)
+	for _, tool := range tools.NewPersonalTodoTools(s.personalTodo, cfg.AssistantAccess, gate) {
+		registry.RegisterTool(tool)
 	}
 }
 
