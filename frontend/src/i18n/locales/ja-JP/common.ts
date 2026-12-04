@@ -1,4 +1,14 @@
 export default {
+  todoFeishu: {
+    title: 'Feishu と連携',
+    instructions: '連携コードを発行し、ワークスペースの Feishu ボットにダイレクトメッセージでコマンドを送信してください。コードは他人と共有せず、10 分以内に一度だけ使用してください。',
+    issue: '連携コードを発行',
+    unlink: 'Feishu の連携をすべて解除',
+    unlinkPrompt: 'このワークスペースでの Feishu 連携をすべて解除し、現在のコードを無効にしますか？',
+    unlinked: 'このワークスペースでの Feishu 連携を解除しました。',
+    expired: '連携コードの有効期限が切れました。新しいコードを発行してください。',
+    failed: 'Feishu の連携を更新できませんでした。もう一度お試しください。',
+  },
   todos: {
     title: 'タスク',
     add: 'タスクを追加',

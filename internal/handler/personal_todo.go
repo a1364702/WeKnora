@@ -62,6 +62,21 @@ func (handler *PersonalTodoHandler) Update(c *gin.Context) {
 	writeTodoResponse(c, http.StatusOK, todo, err)
 }
 
+func (handler *PersonalTodoHandler) Delete(c *gin.Context) {
+	var query struct {
+		Revision int64 `form:"revision"`
+	}
+	if err := c.ShouldBindQuery(&query); err != nil {
+		_ = c.Error(errors.NewBadRequestError("revision must be positive"))
+		return
+	}
+	if err := handler.todos.Delete(c.Request.Context(), c.Param("id"), query.Revision); err != nil {
+		writeTodoResponse(c, http.StatusNoContent, nil, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func writeTodoResponse(c *gin.Context, status int, data any, err error) {
 	var invalid personaltodo.InvalidInput
 	switch {

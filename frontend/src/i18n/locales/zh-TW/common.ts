@@ -1,4 +1,14 @@
 export default {
+  todoFeishu: {
+    title: '綁定飛書',
+    instructions: '產生配對碼後，在飛書中私訊目前工作空間的機器人並傳送下方指令。請勿分享配對碼，有效期限為 10 分鐘，只能使用一次。',
+    issue: '產生配對碼',
+    unlink: '解除所有飛書綁定',
+    unlinkPrompt: '解除你在目前工作空間的所有飛書綁定，並讓目前的配對碼失效？',
+    unlinked: '已解除目前工作空間的飛書綁定。',
+    expired: '配對碼已過期，請重新產生。',
+    failed: '無法更新飛書綁定，請重試。',
+  },
   todos: {
     title: '待辦',
     add: '新增待辦',

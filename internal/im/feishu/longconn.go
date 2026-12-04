@@ -156,11 +156,11 @@ func convertEvent(region Region, botOpenID string, event *larkim.P2MessageReceiv
 	// types — adding it here catches text/file/image/post uniformly.
 	logger.Infof(context.Background(),
 		"[%s][RX] msg_type=%q chat_type=%q chat_id=%q msg_id=%q root_id=%q parent_id=%q "+
-			"thread_id=%q content=%q mentions=%v",
+			"thread_id=%q mentions=%v",
 		region.Label,
 		ptrStr(msg.MessageType), ptrStr(msg.ChatType), ptrStr(msg.ChatId),
 		ptrStr(msg.MessageId), ptrStr(msg.RootId), ptrStr(msg.ParentId),
-		ptrStr(msg.ThreadId), ptrStr(msg.Content), describeMentions(msg.Mentions),
+		ptrStr(msg.ThreadId), describeMentions(msg.Mentions),
 	)
 
 	if msg.MessageType == nil {
@@ -203,20 +203,26 @@ func convertEvent(region Region, botOpenID string, event *larkim.P2MessageReceiv
 		messageID = *msg.MessageId
 	}
 
+	var incoming *im.IncomingMessage
 	switch msgType {
 	case "text":
-		return convertTextEvent(region, msg, openID, chatID, chatType, messageID, botOpenID)
+		incoming = convertTextEvent(region, msg, openID, chatID, chatType, messageID, botOpenID)
 	case "file":
 		return convertFileEvent(region, msg, openID, chatID, chatType, messageID)
 	case "image":
 		return convertImageEvent(region, msg, openID, chatID, chatType, messageID)
 	case "audio":
-		return convertAudioEvent(region, msg, openID, chatID, chatType, messageID)
+		incoming = convertAudioEvent(region, msg, openID, chatID, chatType, messageID)
 	case "post":
 		return convertPostEvent(region, msg, openID, chatID, chatType, messageID, botOpenID)
 	default:
 		return nil
 	}
+	if incoming != nil && ptrStr(msg.ChatType) == "p2p" && event.Event.Sender != nil &&
+		ptrStr(event.Event.Sender.SenderType) == "user" && openID != "" && messageID != "" {
+		incoming.VerifiedFeishuPrivate = true
+	}
+	return incoming
 }
 
 // convertAudioEvent handles Feishu voice messages. Feishu exposes voice clips

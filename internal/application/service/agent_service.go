@@ -735,13 +735,24 @@ func (s *agentService) registerOperationTools(
 }
 
 func (s *agentService) registerPersonalTodoTools(ctx context.Context, registry *tools.ToolRegistry, cfg *types.AgentConfig) {
-	if s.personalTodo == nil || cfg == nil || cfg.OperationsAgentID != types.BuiltinWeKnoraAssistantID ||
-		cfg.SharedAgentReadOnly || !tools.PersonalTodoAllowed(ctx) {
+	if s.personalTodo == nil || cfg == nil || cfg.SharedAgentReadOnly || !tools.PersonalTodoAllowed(ctx) {
 		return
 	}
+	builtin := cfg.OperationsAgentID == types.BuiltinWeKnoraAssistantID
+	allowed := tools.EffectiveAllowedTools(cfg.AllowedTools)
 	gate, _ := s.toolApprovalGate.(approval.BuiltinApproval)
-	for _, tool := range tools.NewPersonalTodoTools(s.personalTodo, cfg.AssistantAccess, gate) {
-		registry.RegisterTool(tool)
+	available := tools.NewPersonalTodoTools(s.personalTodo, cfg.AssistantAccess, gate)
+	if personaltodo.FeishuTodoTurn(ctx) {
+		access := cfg.AssistantAccess
+		if tenant, ok := ctx.Value(types.TenantInfoContextKey).(*types.Tenant); ok && tenant != nil {
+			access = tenant.AssistantConfig.EffectiveAccessLevel(access)
+		}
+		available = tools.NewFeishuTodoTools(s.personalTodo, access)
+	}
+	for _, tool := range available {
+		if builtin || slices.Contains(allowed, tool.Name()) {
+			registry.RegisterTool(tool)
+		}
 	}
 }
 
@@ -1708,6 +1719,8 @@ func (s *agentService) registerTools(
 			// skill install, then register the real tool a few lines later.
 			continue
 
+		case tools.ToolPersonalTodoList, tools.ToolPersonalTodoGet, tools.ToolPersonalTodoCreate, tools.ToolPersonalTodoUpdate, tools.ToolPersonalTodoDelete:
+			continue
 		default:
 			logger.Warnf(ctx, "Unknown tool: %s", toolName)
 		}

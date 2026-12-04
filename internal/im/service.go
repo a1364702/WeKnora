@@ -27,6 +27,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
 	mcppkg "github.com/Tencent/WeKnora/internal/mcp"
+	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/ratelimit"
 	"github.com/Tencent/WeKnora/internal/storageurl"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -303,11 +304,13 @@ type inflightEntry struct {
 // 4. Calls the WeKnora QA pipeline for normal messages
 // 5. Collects the streaming answer and sends it back via the Adapter
 type Service struct {
-	db             *gorm.DB
-	sessionService interfaces.SessionService
-	messageService interfaces.MessageService
-	tenantService  interfaces.TenantService
-	agentService   interfaces.CustomAgentService
+	db                *gorm.DB
+	personalTodos     *personaltodo.Service
+	todoConfirmations personaltodo.FeishuConfirmations
+	sessionService    interfaces.SessionService
+	messageService    interfaces.MessageService
+	tenantService     interfaces.TenantService
+	agentService      interfaces.CustomAgentService
 
 	// knowledgeService is used for saving IM file messages to knowledge bases.
 	knowledgeService interfaces.KnowledgeService
@@ -956,6 +959,7 @@ func NewService(
 	instanceID := uuid.New().String()
 	s := &Service{
 		db:               db,
+		personalTodos:    personaltodo.NewService(db),
 		sessionService:   sessionService,
 		messageService:   messageService,
 		tenantService:    tenantService,
@@ -1860,9 +1864,13 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 	sessionCtx := context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	sessionCtx = withIMIdentity(sessionCtx, channel, msg)
+	sessionCtx, sessionMsg, handled := s.prepareFeishuTodoTurn(sessionCtx, tenant, channel, msg, adapter)
+	if handled {
+		return nil
+	}
 
 	// 2. Resolve or create a WeKnora session
-	channelSession, err := s.resolveSession(sessionCtx, msg, tenantID, agentID, channelID, channel.SessionMode)
+	channelSession, err := s.resolveSession(sessionCtx, sessionMsg, tenantID, agentID, channelID, channel.SessionMode)
 	if err != nil {
 		return fmt.Errorf("resolve session: %w", err)
 	}
@@ -1906,7 +1914,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 			if delErr := s.db.Delete(&ChannelSession{}, "id = ?", channelSession.ID).Error; delErr != nil {
 				logger.Warnf(ctx, "[IM] Failed to delete stale channel session %s: %v", channelSession.ID, delErr)
 			}
-			channelSession, err = s.resolveSession(sessionCtx, msg, tenantID, agentID, channelID, channel.SessionMode)
+			channelSession, err = s.resolveSession(sessionCtx, sessionMsg, tenantID, agentID, channelID, channel.SessionMode)
 			if err != nil {
 				return fmt.Errorf("resolve session (retry): %w", err)
 			}

@@ -8,6 +8,8 @@
       </t-button>
     </header>
 
+    <TodoFeishuPairing v-if="context" :key="context" />
+
     <div class="todo-views" role="group" :aria-label="t('todos.viewsLabel')">
       <t-button v-for="option in views" :key="option.value" :aria-pressed="view === option.value"
         :theme="view === option.value ? 'primary' : 'default'" :variant="view === option.value ? 'light' : 'text'"
@@ -116,6 +118,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import { todoApi, type Todo, type TodoFields, type TodoView } from '@/api/todos'
 import { useAuthStore } from '@/stores/auth'
 import { generateRandomString } from '@/utils'
+import TodoFeishuPairing from './TodoFeishuPairing.vue'
 import { toLocalReminder, todoErrorStatus, useTodoPage } from './useTodoPage'
 
 const { t, locale } = useI18n()

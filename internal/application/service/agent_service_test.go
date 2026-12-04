@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -593,6 +594,43 @@ func TestRegisterOperationToolsRequiresGrantAndWebUser(t *testing.T) {
 	}))
 	apiKey := types.WithTenantAPIKeyScope(webUser, types.TenantAPIKeyScope{KeyID: 1})
 	require.Empty(t, registered(apiKey, granted))
+}
+
+func TestRegisterPersonalTodoToolsForCustomAndBuiltinAssistants(t *testing.T) {
+	webUser := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(7))
+	webUser = context.WithValue(webUser, types.UserIDContextKey, "u1")
+	webUser = types.WithCaller(webUser, types.Caller{TenantID: 7, UserID: "u1"})
+	webUser = types.WithPrincipal(webUser, types.Principal{Type: types.PrincipalWebUser, ID: "u1"})
+	webUser = types.WithPrincipalAuthSource(webUser, types.AuthSourceWeb)
+	reads := []string{tools.ToolPersonalTodoList, tools.ToolPersonalTodoGet}
+	all := append(append([]string{}, reads...), tools.ToolPersonalTodoCreate, tools.ToolPersonalTodoUpdate, tools.ToolPersonalTodoDelete)
+	for _, test := range []struct {
+		name string
+		ctx  context.Context
+		cfg  types.AgentConfig
+		want []string
+	}{
+		{name: "defaults do not opt in", ctx: webUser},
+		{name: "only selected tools", ctx: webUser, cfg: types.AgentConfig{AllowedTools: []string{tools.ToolPersonalTodoList}}, want: reads[:1]},
+		{name: "custom read and write", ctx: webUser, cfg: types.AgentConfig{AllowedTools: all}, want: all},
+		{name: "read-only keeps reads", ctx: webUser, cfg: types.AgentConfig{AllowedTools: all, AssistantAccess: types.AssistantAccessReadOnly}, want: reads},
+		{name: "built-in needs no opt-in", ctx: webUser, cfg: types.AgentConfig{OperationsAgentID: types.BuiltinWeKnoraAssistantID}, want: all},
+		{name: "shared agent denied", ctx: webUser, cfg: types.AgentConfig{AllowedTools: all, SharedAgentReadOnly: true}},
+		{name: "internal run denied", ctx: types.WithPrincipalAuthSource(webUser, types.AuthSourceInternal), cfg: types.AgentConfig{AllowedTools: all}},
+		{name: "API key denied", ctx: types.WithTenantAPIKeyScope(webUser, types.TenantAPIKeyScope{KeyID: 1}), cfg: types.AgentConfig{AllowedTools: all}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			svc := &agentService{personalTodo: personaltodo.NewService(nil), toolApprovalGate: approval.NewGate(nil, nil, nil)}
+			model := &fakeAgentChatModel{}
+			engine, err := svc.CreateAgentEngine(test.ctx, &test.cfg, model, nil, nil, "sess-1", "msg-1")
+			require.NoError(t, err)
+			_, err = engine.Execute(test.ctx, "sess-1", "msg-1", "hello", nil)
+			require.NoError(t, err)
+			for _, name := range all {
+				assert.Equal(t, toolOffered(test.want, name), toolOffered(model.lastToolNames, name), name)
+			}
+		})
+	}
 }
 
 func TestRegisterOperationToolsOffersPageToolsByAccessLevel(t *testing.T) {

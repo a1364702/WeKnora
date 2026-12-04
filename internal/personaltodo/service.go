@@ -85,6 +85,17 @@ func NewService(db *gorm.DB) *Service {
 }
 
 func (svc *Service) owned(ctx context.Context) (*gorm.DB, uint64, string, error) {
+	if sender, ok := FeishuAccessFromContext(ctx); ok {
+		turn, allowed := ctx.Value(feishuTurnKey{}).(feishuTurn)
+		if !allowed || !FeishuTodoTurn(ctx) || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || types.ActingViaFromContext(ctx) != "" {
+			return nil, 0, "", ErrForbidden
+		}
+		owner, err := svc.LookupFeishuOwner(ctx, sender)
+		if err != nil || owner != turn.owner {
+			return nil, 0, "", ErrForbidden
+		}
+		return svc.db.WithContext(ctx).Model(&Todo{}).Where("tenant_id = ? AND owner_user_id = ?", sender.TenantID, owner), sender.TenantID, owner, nil
+	}
 	principal, ok := types.PrincipalFromContext(ctx)
 	caller := types.CallerFromContext(ctx)
 	if !ok || caller.TenantID == 0 || caller.UserID == "" ||
@@ -235,6 +246,30 @@ func (svc *Service) Update(ctx context.Context, id string, input UpdateInput) (*
 	todo.UpdatedAt = now
 	todo.Revision++
 	return todo, nil
+}
+
+func (svc *Service) Delete(ctx context.Context, id string, revision int64) error {
+	query, _, _, err := svc.owned(ctx)
+	if err != nil {
+		return err
+	}
+	if revision < 1 {
+		return InvalidInput("revision must be positive")
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		return ErrNotFound
+	}
+	result := query.Session(&gorm.Session{}).Where("id = ? AND revision = ?", id, revision).Delete(&Todo{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	if _, err := find(query, id); err != nil {
+		return err
+	}
+	return ErrConflict
 }
 
 func sameTime(left, right *time.Time) bool {

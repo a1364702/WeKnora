@@ -336,11 +336,17 @@ func NewRouter(params RouterParams) *gin.Engine {
 		RegisterMemoryRoutes(v1, params.MemoryHandler, rbacGuards)
 		RegisterAutomationRoutes(v1, params.AutomationHandler, rbacGuards)
 		if todos := params.PersonalTodoHandler; todos != nil {
+			feishu := v1.Group("/todos/feishu", rbacGuards.Viewer())
+			feishu.POST("/pairing-code", todos.IssueFeishuPairingCode)
+			feishu.DELETE("/links", todos.RevokeFeishuLinks)
+		}
+		if todos := params.PersonalTodoHandler; todos != nil {
 			group := v1.Group("/todos", rbacGuards.Viewer())
 			group.GET("", todos.List)
 			group.GET("/:id", todos.Get)
 			group.POST("", todos.Create)
 			group.PATCH("/:id", todos.Update)
+			group.DELETE("/:id", todos.Delete)
 		}
 		RegisterChunkerDebugRoutes(v1, rbacGuards)
 

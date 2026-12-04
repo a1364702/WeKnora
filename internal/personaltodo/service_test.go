@@ -115,6 +115,52 @@ func TestTodoViewsUseLocalCalendarDate(t *testing.T) {
 	require.ErrorAs(t, err, new(InvalidInput))
 }
 
+func TestTodoDeleteRequiresOwnerTenantAndCurrentRevision(t *testing.T) {
+	svc, _, _ := setupTodos(t)
+	ctx := todoContext(7, "alice")
+	todo, err := svc.Create(ctx, CreateInput{Fields: Fields{Title: value("Delete this todo")}})
+	require.NoError(t, err)
+	updated, err := svc.Update(ctx, todo.ID, UpdateInput{Revision: todo.Revision, Fields: Fields{Title: value("Keep this edit")}})
+	require.NoError(t, err)
+	require.ErrorIs(t, svc.Delete(t.Context(), todo.ID, updated.Revision), ErrForbidden)
+	require.ErrorAs(t, svc.Delete(ctx, todo.ID, 0), new(InvalidInput))
+	require.ErrorIs(t, svc.Delete(ctx, "invalid-id", updated.Revision), ErrNotFound)
+	for _, other := range []context.Context{todoContext(8, "alice"), todoContext(7, "bob")} {
+		require.ErrorIs(t, svc.Delete(other, todo.ID, updated.Revision), ErrNotFound)
+		require.ErrorIs(t, svc.Delete(other, todo.ID, todo.Revision), ErrNotFound)
+	}
+	require.ErrorIs(t, svc.Delete(ctx, todo.ID, todo.Revision), ErrConflict)
+	stored, err := svc.Get(ctx, todo.ID)
+	require.NoError(t, err)
+	require.Equal(t, updated.Title, stored.Title)
+	require.NoError(t, svc.Delete(ctx, todo.ID, updated.Revision))
+	_, err = svc.Get(ctx, todo.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, svc.Delete(ctx, todo.ID, updated.Revision), ErrNotFound)
+}
+
+func TestReminderSkipsTodoDeletedAfterSelection(t *testing.T) {
+	svc, db, now := setupTodos(t)
+	ctx := todoContext(7, "alice")
+	require.NoError(t, db.Create(&types.TenantMember{TenantID: 7, UserID: "alice", Status: types.TenantMemberStatusActive}).Error)
+	todo, err := svc.Create(ctx, CreateInput{Fields: Fields{Title: value("Delete its reminder"), RemindAt: value(now.Format(time.RFC3339))}})
+	require.NoError(t, err)
+	selected := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:delete_selected_todo", func(query *gorm.DB) {
+		items, ok := query.Statement.Dest.(*[]Todo)
+		if !selected && ok && len(*items) == 1 && (*items)[0].ID == todo.ID {
+			selected = true
+			require.NoError(t, svc.Delete(ctx, todo.ID, todo.Revision))
+		}
+	}))
+	require.NoError(t, svc.DeliverReminders(ctx))
+	require.True(t, selected)
+	require.NoError(t, svc.DeliverReminders(ctx))
+	var count int64
+	require.NoError(t, db.Model(&types.Notification{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
 func TestReminderRescheduleCompletionAndDeduplication(t *testing.T) {
 	svc, db, now := setupTodos(t)
 	ctx := todoContext(7, "alice")

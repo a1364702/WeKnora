@@ -1,4 +1,14 @@
 export default {
+  todoFeishu: {
+    title: 'Feishu 연결',
+    instructions: '연결 코드를 생성한 뒤 이 작업공간의 Feishu 봇에게 다이렉트 메시지로 명령어를 보내세요. 코드를 공유하지 마세요. 코드는 10분 동안 유효하며 한 번만 사용할 수 있습니다.',
+    issue: '연결 코드 생성',
+    unlink: '모든 Feishu 연결 해제',
+    unlinkPrompt: '이 작업공간의 Feishu 연결을 모두 해제하고 현재 코드를 무효화하시겠습니까?',
+    unlinked: '이 작업공간의 Feishu 연결을 해제했습니다.',
+    expired: '연결 코드가 만료되었습니다. 새 코드를 생성하세요.',
+    failed: 'Feishu 연결을 변경할 수 없습니다. 다시 시도하세요.',
+  },
   todos: {
     title: '할 일',
     add: '할 일 추가',

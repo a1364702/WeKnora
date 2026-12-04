@@ -154,6 +154,32 @@ func TestConvertEventResolvesMentions(t *testing.T) {
 	}
 }
 
+func TestFeishuPrivateTodoIdentityRequiresExplicitP2PUser(t *testing.T) {
+	for _, test := range []struct {
+		chatType   string
+		senderType string
+		want       bool
+	}{
+		{chatType: "p2p", senderType: "user", want: true},
+		{chatType: "p2p", senderType: "app"},
+		{chatType: "", senderType: "user"},
+	} {
+		event := &larkim.P2MessageReceiveV1{Event: &larkim.P2MessageReceiveV1Data{
+			Message: &larkim.EventMessage{
+				MessageType: stringPtr("text"), ChatType: stringPtr(test.chatType),
+				MessageId: stringPtr("om_event"), Content: stringPtr(`{"text":"todo"}`),
+			},
+			Sender: &larkim.EventSender{
+				SenderType: stringPtr(test.senderType), SenderId: &larkim.UserId{OpenId: stringPtr("ou_user")},
+			},
+		}}
+		incoming := convertEvent(RegionFeishu, "ou_bot", event)
+		if incoming == nil || incoming.VerifiedFeishuPrivate != test.want {
+			t.Errorf("chat type %q and sender %q: got %+v; want verified=%v", test.chatType, test.senderType, incoming, test.want)
+		}
+	}
+}
+
 func TestConvertPostEventPreservesEmbeddedImage(t *testing.T) {
 	content := `{"title":"","content":[[{"tag":"at","user_id":"ou_bot"},` +
 		`{"tag":"text","text":"请描述这张图"},{"tag":"img","image_key":"img_v3_abc"}]]}`

@@ -109,3 +109,26 @@ func TestLoggerCapturesResponseBodyAcrossWritesContiguously(t *testing.T) {
 		})
 	}
 }
+
+func TestLoggerSkipsFeishuPairingCodeBodies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var logBuf bytes.Buffer
+	logger.SetOutput(&logBuf)
+	t.Cleanup(func() { logger.SetOutput(os.Stdout) })
+	const secret = "test-pairing-secret-not-for-logs"
+	router := gin.New()
+	router.Use(Logger())
+	for _, path := range []string{"/api/v1/todos/feishu/pairing-code", "/api/v1/im/callback/channel-a"} {
+		router.POST(path, func(ctx *gin.Context) {
+			ctx.JSON(http.StatusCreated, gin.H{"code": secret})
+		})
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, strings.NewReader(secret)))
+		if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), secret) {
+			t.Fatalf("expected the pairing code in the response")
+		}
+		if logs := logBuf.String(); !strings.Contains(logs, path) || strings.Contains(logs, secret) {
+			t.Fatalf("expected pairing access metadata, but never the pairing secret")
+		}
+	}
+}

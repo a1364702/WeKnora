@@ -1,4 +1,14 @@
 export default {
+  todoFeishu: {
+    title: 'Link Feishu',
+    instructions: 'Generate a code and send the command in a direct message to your workspace’s Feishu bot. The code is private, expires after 10 minutes, and works only once.',
+    issue: 'Generate pairing code',
+    unlink: 'Unlink all Feishu accounts',
+    unlinkPrompt: 'Remove all your Feishu links and invalidate the current code for this workspace?',
+    unlinked: 'Feishu links removed for this workspace.',
+    expired: 'The pairing code expired. Generate a new code to continue.',
+    failed: 'Could not update Feishu pairing. Try again.',
+  },
   todos: {
     title: 'To-dos',
     add: 'Add task',

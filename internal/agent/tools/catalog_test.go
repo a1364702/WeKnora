@@ -22,9 +22,19 @@ func TestBuildAgentToolCatalogDescribesEverySelectableTool(t *testing.T) {
 		requirement := ToolCapabilityRequirements[tool.Name]
 		require.Equal(t, requirement.AnyOf, nilIfEmpty(tool.Requirement.AnyOf), tool.Name)
 		require.Equal(t, requirement.AllOf, nilIfEmpty(tool.Requirement.AllOf), tool.Name)
+		if tool.Name == ToolPersonalTodoDelete {
+			require.True(t, tool.Danger)
+		}
 	}
 	// The editor never offered this tool before it read the catalog.
 	require.True(t, selectable[ToolSearchConversations])
+	for _, name := range []string{ToolPersonalTodoList, ToolPersonalTodoGet, ToolPersonalTodoCreate, ToolPersonalTodoUpdate, ToolPersonalTodoDelete} {
+		require.True(t, selectable[name])
+		require.NotContains(t, catalog.DefaultTools, name)
+		check := CheckAllowedTools(nil, []string{name})
+		require.Empty(t, check.Rejected)
+		require.Equal(t, []string{name}, check.Tools)
+	}
 
 	for _, name := range catalog.DefaultTools {
 		require.True(t, selectable[name], "default tool %s must be selectable", name)

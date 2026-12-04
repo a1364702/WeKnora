@@ -8,6 +8,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -21,6 +22,9 @@ type personalTodoStub struct {
 	update     personaltodo.UpdateInput
 	updatedID  string
 	updateErr  error
+	deletedID  string
+	deletedRev int64
+	deleteErr  error
 }
 
 func (stub *personalTodoStub) List(ctx context.Context, filter personaltodo.ListFilter) ([]personaltodo.Todo, error) {
@@ -30,7 +34,7 @@ func (stub *personalTodoStub) List(ctx context.Context, filter personaltodo.List
 
 func (stub *personalTodoStub) Get(ctx context.Context, id string) (*personaltodo.Todo, error) {
 	stub.ctx = ctx
-	return &personaltodo.Todo{ID: id, Notes: "long notes", Revision: 3}, nil
+	return &personaltodo.Todo{ID: id, Title: "Review", Notes: "long notes", Revision: 3}, nil
 }
 
 func (stub *personalTodoStub) Create(ctx context.Context, input personaltodo.CreateInput) (*personaltodo.Todo, error) {
@@ -42,6 +46,11 @@ func (stub *personalTodoStub) Create(ctx context.Context, input personaltodo.Cre
 func (stub *personalTodoStub) Update(ctx context.Context, id string, input personaltodo.UpdateInput) (*personaltodo.Todo, error) {
 	stub.ctx, stub.updatedID, stub.update = ctx, id, input
 	return &personaltodo.Todo{ID: id, Revision: input.Revision + 1}, stub.updateErr
+}
+
+func (stub *personalTodoStub) Delete(ctx context.Context, id string, revision int64) error {
+	stub.ctx, stub.deletedID, stub.deletedRev = ctx, id, revision
+	return stub.deleteErr
 }
 
 func personalTodoWebContext(ctx context.Context) context.Context {
@@ -101,7 +110,7 @@ func TestPersonalTodoToolApprovalAndReplay(t *testing.T) {
 	stub := &personalTodoStub{}
 	gate := &fakeApprover{}
 	available := NewPersonalTodoTools(stub, types.AssistantAccessAutoWrite, gate)
-	require.Len(t, available, 4)
+	require.Len(t, available, 5)
 	for _, tool := range available {
 		require.True(t, json.Valid(tool.Parameters()), tool.Name())
 	}
@@ -168,4 +177,56 @@ func TestPersonalTodoToolApprovalAndReplay(t *testing.T) {
 	require.False(t, result.Success)
 	require.Contains(t, result.Error, context.Canceled.Error())
 	require.Len(t, stub.creates, 3)
+}
+
+func TestPersonalTodoToolDeleteAlwaysRequiresConfirmation(t *testing.T) {
+	stub := &personalTodoStub{}
+	gate := &fakeApprover{}
+	available := NewPersonalTodoTools(stub, types.AssistantAccessAutoWrite, gate)
+	tool := available[len(available)-1]
+	require.Equal(t, ToolPersonalTodoDelete, tool.Name())
+	require.Len(t, NewPersonalTodoTools(stub, types.AssistantAccessAutoWrite, nil), 2)
+	parent := personalTodoWebContext(t.Context())
+	meta := &ToolExecContext{
+		SessionID: "session", AssistantMessageID: "turn", ToolCallID: "delete", UserID: "web_user:alice",
+		EventBus: event.NewEventBus(), Mode: types.RunModeUnattended, ApprovalCtx: parent,
+	}
+	ctx := WithToolExecContext(parent, meta)
+	id := "0742d777-c524-48bc-9784-561ea4559050"
+	args := json.RawMessage(`{"id":"` + id + `","revision":3}`)
+	result, err := tool.Execute(ctx, args)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Empty(t, gate.requests)
+	require.Empty(t, stub.deletedID)
+
+	meta.Mode = types.RunModeAttended
+	result, err = tool.Execute(ctx, args)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Empty(t, stub.deletedID)
+	require.Len(t, gate.requests, 1)
+	require.Equal(t, operations.RiskDestructive, gate.requests[0].GrantRisk)
+	require.Empty(t, gate.requests[0].Grant)
+	require.Contains(t, gate.requests[0].Description, "Review")
+
+	gate.decision = approval.Decision{Approved: true, PendingID: "delete-approved"}
+	result, err = tool.Execute(ctx, json.RawMessage(`{"id":"`+id+`"}`))
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Empty(t, stub.deletedID)
+
+	stub.deleteErr = personaltodo.ErrConflict
+	result, err = tool.Execute(ctx, args)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Contains(t, result.Error, "reload")
+	require.Equal(t, id, stub.deletedID)
+	require.EqualValues(t, 3, stub.deletedRev)
+
+	stub.deleteErr = nil
+	result, err = tool.Execute(ctx, args)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Error)
+	require.JSONEq(t, `{"id":"`+id+`","deleted":true}`, result.Output)
 }

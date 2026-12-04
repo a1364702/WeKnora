@@ -216,6 +216,7 @@ var toolHandlePolicies = map[string]toolHandlePolicy{
 	"personal_todo_get":    {},
 	"personal_todo_create": {},
 	"personal_todo_update": {},
+	"personal_todo_delete": {},
 	// The page tools quote the user's screen and echo the text they typed
 	// into it: compact any durable ID shown there, mine nothing structured.
 	"read_page":  {},
