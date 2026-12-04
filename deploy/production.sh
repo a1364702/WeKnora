@@ -5,11 +5,19 @@ umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 if [[ ${SSH_ORIGINAL_COMMAND+x} ]]; then
+    if [[ $# == 0 && $SSH_ORIGINAL_COMMAND == check ]]; then
+        printf 'WeKnora deployment key ready\n'
+        exit 0
+    fi
     [[ $# == 0 && $SSH_ORIGINAL_COMMAND =~ ^deploy\ ([0-9a-f]{40})$ ]] || fail 'Invalid deployment command'
     release=${BASH_REMATCH[1]}
 else
     [[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]] || fail "Usage: $0 <full-commit-sha>"
     release=$1
+fi
+
+if [[ ${WEKNORA_GHCR_AUTH:-false} == true ]]; then
+    IFS= read -r registry_token && [[ -n $registry_token ]] || fail 'Missing registry credential'
 fi
 
 cd -- "${WEKNORA_DEPLOY_DIR:-/opt/weknora}"
@@ -23,6 +31,12 @@ marker=$state_dir/interrupted
 [[ ! -e $marker ]] || fail "Previous deployment needs manual recovery: $marker"
 
 base=(docker compose --env-file .env -f docker-compose.yml)
+backup_config=(.env docker-compose.yml config/config.yaml)
+if [[ -n ${WEKNORA_COMPOSE_OVERRIDE:-} ]]; then
+    [[ -f $WEKNORA_COMPOSE_OVERRIDE ]] || fail 'Configured Compose override does not exist'
+    base+=(-f "$WEKNORA_COMPOSE_OVERRIDE")
+    backup_config+=("$WEKNORA_COMPOSE_OVERRIDE")
+fi
 active=$state_dir/compose.yml
 current=("${base[@]}")
 [[ ! -f $active ]] || current+=(-f "$active")
@@ -72,6 +86,14 @@ write_override() {
     done
 }
 
+if [[ ${WEKNORA_GHCR_AUTH:-false} == true ]]; then
+    export DOCKER_CONFIG
+    DOCKER_CONFIG=$(mktemp -d)
+    trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+    printf '%s\n' "$registry_token" | docker login ghcr.io --username a1364702 --password-stdin
+    unset registry_token
+fi
+
 for service_index in "${!services[@]}"; do
     service=${services[service_index]}
     container_id=$("${current[@]}" ps -q "$service")
@@ -89,6 +111,11 @@ for service_index in "${!services[@]}"; do
     [[ -n $digest ]] || fail "No repository digest for $service"
     new_images+=("$digest")
 done
+if [[ ${WEKNORA_GHCR_AUTH:-false} == true ]]; then
+    rm -rf -- "$DOCKER_CONFIG"
+    unset DOCKER_CONFIG
+    trap - EXIT
+fi
 expected=$(docker image inspect --format '{{index .Config.Labels "io.weknora.postgres-schema"}}' "${new_images[0]}")
 [[ $expected =~ ^[0-9]+$ && $expected -ge $before_version ]] || fail 'Invalid schema metadata or attempted schema downgrade'
 write_override "${old_images[@]}" > "$previous"
@@ -126,7 +153,7 @@ database pg_dump --format=custom > "$backup/postgres.dump"
 test -s "$backup/postgres.dump"
 docker cp "$app_id:/data/files/." - | gzip -c > "$backup/files.tar.gz"
 gzip -t "$backup/files.tar.gz"
-cp -p -- .env docker-compose.yml config/config.yaml "$backup/"
+cp -p -- "${backup_config[@]}" "$backup/"
 
 stage=docreader
 "${next[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180 docreader

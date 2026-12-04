@@ -150,10 +150,10 @@ docker compose up -d    # 用新镜像重建容器
 
 `a1364702/WeKnora` 的 `main` 推送会触发 **Publish WeKnora images**，通过 CI 后发布 `ghcr.io/a1364702/weknora-{app,ui,docreader}:<完整提交 SHA>`。发布镜像不会变更生产环境。首次接入生产需完成以下准备：
 
-1. 服务器需为 Linux x86_64，运行当前 Compose 项目，使用内置 PostgreSQL 和 `/data/files` 本地文件存储。部署脚本使用现有 `docker-compose.yml`、`.env` 和 `config/config.yaml`；不适用于 Lite、外部数据库或依赖额外 Compose 覆盖文件的部署。保留现有 Compose 项目名、数据卷和加密密钥。
-2. 由管理员把 `deploy/production.sh` 安装到服务器上部署用户不可改写的路径。给专用 SSH 部署密钥加 `restrict,command="/usr/bin/env WEKNORA_DEPLOY_DIR=/opt/weknora /bin/bash /usr/local/libexec/weknora-production"`（按实际路径调整）。部署用户需要访问 Docker；Docker 权限等同宿主机高权限。若 GHCR 包为私有，在服务器配置仅有 `read:packages` 的拉取凭据。
+1. 服务器需为 Linux x86_64，运行当前 Compose 项目，使用内置 PostgreSQL 和 `/data/files` 本地文件存储。部署脚本使用现有 `docker-compose.yml`、`.env` 和 `config/config.yaml`；如有额外 Compose 覆盖文件，通过 `WEKNORA_COMPOSE_OVERRIDE` 指定。不适用于 Lite 或外部数据库。保留现有 Compose 项目名、数据卷和加密密钥。
+2. 由管理员把 `deploy/production.sh` 安装到服务器上部署用户不可改写的路径。为专用 SSH 密钥设置 `restrict` 和固定部署命令，按实际路径设置 `WEKNORA_DEPLOY_DIR`，并设置 `WEKNORA_GHCR_AUTH=true` 以使用 Actions 的临时令牌拉镜像。部署命令需要访问 Docker；Docker 权限等同宿主机高权限。固定命令需保留 `SSH_ORIGINAL_COMMAND`。
 3. GitHub 的 `production` 环境中配置变量 `DEPLOY_HOST`、`DEPLOY_USER`、可选 `DEPLOY_PORT`，以及 Secrets `DEPLOY_SSH_KEY`、`DEPLOY_SSH_KNOWN_HOSTS`。主机公钥从可信渠道核验，不要关闭 SSH 主机校验；如仓库支持，启用环境审批并限定 `main`。服务器必须可被部署 Runner 访问。
-4. 在 **Deploy WeKnora production** 中手动选择 `main`，输入通过发布流水线的完整 SHA。发布会短暂停机，并在服务器的 `.production-deploy/` 保留数据库、文件和配置备份；这些备份含敏感数据，需要定期异地备份和演练恢复。常规管理容器时须同时指定 `-f docker-compose.yml -f .production-deploy/compose.yml`，否则 Compose 会读回官方镜像配置。
+4. 在 **Deploy WeKnora production** 中手动选择 `main`，输入通过发布流水线的完整 SHA。发布会短暂停机，并在服务器的 `.production-deploy/` 保留数据库、文件和配置备份；这些备份含敏感数据，需要定期异地备份和演练恢复。常规管理容器时须在原有 `-f` 参数后追加 `-f .production-deploy/compose.yml`，否则 Compose 会读回基础镜像配置。
 
 备份失败会重新启动旧容器。若已经尝试升级数据库或迁移状态不明，失败时不会自动降级或恢复数据库；值班人员应根据 `.production-deploy/interrupted` 指向的备份目录检查状态，再决定修复前进还是恢复备份。验证恢复成功后才能移除中断标记并继续发布。
 

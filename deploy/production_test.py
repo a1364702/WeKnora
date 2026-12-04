@@ -46,6 +46,9 @@ elif args[:2] == ["image", "inspect"]:
         print("138" if mode == "same_schema_failure" else "139")
 elif args[0] == "cp":
     subprocess.run(["tar", "-cf", "-", "payload"], check=True)
+elif args[0] == "login":
+    if not os.environ.get("DOCKER_CONFIG") or sys.stdin.read() != "temporary-token\n":
+        sys.exit(1)
 '''
 
 
@@ -64,15 +67,16 @@ class ProductionDeploymentTest(unittest.TestCase):
         docker.chmod(0o755)
         self.state = self.root / ".production-deploy"
 
-    def deploy(self, mode, command=f"deploy {RELEASE}"):
+    def deploy(self, mode, command=f"deploy {RELEASE}", stdin=None, **settings):
         env = {
             **os.environ,
             "PATH": f"{self.root}:{os.environ['PATH']}",
             "SSH_ORIGINAL_COMMAND": command,
             "WEKNORA_DEPLOY_DIR": str(self.root),
             "TEST_MODE": mode,
+            **settings,
         }
-        return subprocess.run(["bash", SCRIPT], env=env, capture_output=True, text=True, check=False)
+        return subprocess.run(["bash", SCRIPT], env=env, input=stdin, capture_output=True, text=True, check=False)
 
     def commands(self):
         return (self.root / "commands").read_text(encoding="utf-8")
@@ -124,6 +128,18 @@ class ProductionDeploymentTest(unittest.TestCase):
         result = self.deploy("success", f"deploy {RELEASE}; exit 0")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "commands").exists())
+
+    def test_temporary_registry_credential_and_compose_override(self):
+        (self.root / "compose.override.yaml").touch()
+        result = self.deploy(
+            "success", stdin="temporary-token\n", WEKNORA_GHCR_AUTH="true",
+            WEKNORA_COMPOSE_OVERRIDE="compose.override.yaml",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("login|ghcr.io|", self.commands())
+        self.assertIn("|-f|compose.override.yaml|", self.commands())
+        backup, = self.state.glob("backup-*")
+        self.assertTrue((backup / "compose.override.yaml").is_file())
 
 
 if __name__ == "__main__":
