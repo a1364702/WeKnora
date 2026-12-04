@@ -311,6 +311,7 @@ type Service struct {
 
 	// knowledgeService is used for saving IM file messages to knowledge bases.
 	knowledgeService interfaces.KnowledgeService
+	modelService     interfaces.ModelService
 
 	// kbService is used by slash-commands (/info) to list and inspect knowledge bases.
 	kbService      interfaces.KnowledgeBaseService
@@ -694,6 +695,68 @@ func (s *Service) prepareIMAttachments(ctx context.Context, msg *IncomingMessage
 	return types.MessageAttachments{attachment}, imageURLs, &imDownloadedAttachment{fileName: fileName, content: content}, nil
 }
 
+// transcribeIMAudio downloads a platform voice message and turns it into the
+// text query consumed by the normal IM QA pipeline. The ASR model is selected
+// from the bound agent, matching the web chat voice-input behavior.
+func (s *Service) transcribeIMAudio(
+	ctx context.Context,
+	msg *IncomingMessage,
+	adapter Adapter,
+	agent *types.CustomAgent,
+) error {
+	if agent == nil || !agent.Config.AudioUploadEnabled || agent.Config.ASRModelID == "" {
+		return fmt.Errorf("audio upload is disabled or no ASR model is configured")
+	}
+	if s.modelService == nil {
+		return fmt.Errorf("model service is not configured")
+	}
+	downloader, ok := adapter.(FileDownloader)
+	if !ok {
+		return fmt.Errorf("platform %s does not support audio download", msg.Platform)
+	}
+	if msg.FileSize > maxIMAttachmentBytes {
+		return fmt.Errorf("audio exceeds the %d MiB limit", maxIMAttachmentBytes>>20)
+	}
+
+	audioCtx, cancel := context.WithTimeout(ctx, imAttachmentReadTimeout)
+	defer cancel()
+	reader, fileName, err := downloader.DownloadFile(audioCtx, msg)
+	if err != nil {
+		return fmt.Errorf("download audio: %w", err)
+	}
+	defer reader.Close()
+	content, err := io.ReadAll(io.LimitReader(reader, maxIMAttachmentBytes+1))
+	if err != nil {
+		return fmt.Errorf("read audio: %w", err)
+	}
+	if len(content) == 0 {
+		return fmt.Errorf("audio is empty")
+	}
+	if len(content) > maxIMAttachmentBytes {
+		return fmt.Errorf("audio exceeds the %d MiB limit", maxIMAttachmentBytes>>20)
+	}
+	if fileName == "" {
+		fileName = msg.FileName
+	}
+	if fileName == "" {
+		fileName = "voice.ogg"
+	}
+
+	model, err := s.modelService.GetASRModel(audioCtx, agent.Config.ASRModelID)
+	if err != nil {
+		return fmt.Errorf("load ASR model: %w", err)
+	}
+	result, err := model.Transcribe(audioCtx, content, fileName)
+	if err != nil {
+		return fmt.Errorf("transcribe audio: %w", err)
+	}
+	if result == nil || strings.TrimSpace(result.Text) == "" {
+		return fmt.Errorf("audio transcription returned no text")
+	}
+	msg.Content = strings.TrimSpace(result.Text)
+	return nil
+}
+
 func applyIMAttachmentTruncation(content string, attachment *types.MessageAttachment) {
 	attachment.LineCount = strings.Count(content, "\n") + 1
 
@@ -867,6 +930,7 @@ func NewService(
 	tenantService interfaces.TenantService,
 	agentService interfaces.CustomAgentService,
 	knowledgeService interfaces.KnowledgeService,
+	modelService interfaces.ModelService,
 	kbService interfaces.KnowledgeBaseService,
 	streamManager interfaces.StreamManager,
 	defaultFileSvc interfaces.FileService,
@@ -897,6 +961,7 @@ func NewService(
 		tenantService:    tenantService,
 		agentService:     agentService,
 		knowledgeService: knowledgeService,
+		modelService:     modelService,
 		kbService:        kbService,
 		streamManager:    streamManager,
 		defaultFileSvc:   defaultFileSvc,
@@ -1927,6 +1992,7 @@ func emptyIncomingMessageReply(msg *IncomingMessage) (string, bool) {
 	// of HandleMessage must not reject attachments.
 	hasAttachment := msg.MessageType == MessageTypeFile ||
 		msg.MessageType == MessageTypeImage ||
+		msg.MessageType == MessageTypeAudio ||
 		strings.TrimSpace(msg.FileKey) != ""
 	if hasAttachment {
 		return "", false
@@ -1975,6 +2041,20 @@ func (s *Service) executeQARequest(req *qaRequest) {
 
 	// kbIDs is left empty so the QA pipeline resolves them from the agent config.
 	var kbIDs []string
+	if req.msg.MessageType == MessageTypeAudio {
+		if err := s.transcribeIMAudio(ctx, req.msg, req.adapter, req.agent); err != nil {
+			logger.Warnf(ctx, "[IM] audio transcription failed: %v", err)
+			if sendErr := req.adapter.SendReply(ctx, req.msg, &ReplyMessage{
+				Content: "❌ 无法识别这条语音，请确认智能体已开启语音上传并配置 ASR 模型后重试。",
+				IsFinal: true,
+			}); sendErr != nil {
+				logger.Warnf(ctx, "[IM] Failed to send audio error reply: %v", sendErr)
+			}
+			return
+		}
+		req.msg.MessageType = MessageTypeText
+		req.msg.FileKey = ""
+	}
 	attachments, imageURLs, downloaded, err := s.prepareIMAttachments(ctx, req.msg, req.adapter)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] attachment preparation failed: %v", err)

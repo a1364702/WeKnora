@@ -192,6 +192,23 @@ func TestParseCallbackResolvesDirectMentions(t *testing.T) {
 	}
 }
 
+func TestParseCallbackAudio(t *testing.T) {
+	adapter := &Adapter{region: RegionFeishu}
+	body := `{"header":{"event_type":"im.message.receive_v1"},"event":{"message":` +
+		`{"message_id":"om_audio","message_type":"audio","chat_type":"p2p",` +
+		`"content":"{\"file_key\":\"file_v3_voice\"}"}}}`
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(body))
+
+	got, err := adapter.ParseCallback(ctx)
+	if err != nil {
+		t.Fatalf("ParseCallback: %v", err)
+	}
+	if got == nil || got.MessageType != im.MessageTypeAudio || got.FileKey != "file_v3_voice" {
+		t.Fatalf("ParseCallback() = %+v, want audio message", got)
+	}
+}
+
 func TestImageCacheKey_StripsQuery(t *testing.T) {
 	cases := map[string]string{
 		"https://host/a.png?sig=1&t=2": "https://host/a.png",

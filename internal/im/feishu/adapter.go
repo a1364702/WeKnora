@@ -520,6 +520,30 @@ func (a *Adapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, error) {
 			FileName:    imageContent.ImageKey + ".png",
 		}, nil
 
+	case "audio":
+		var audioContent struct {
+			FileKey  string `json:"file_key"`
+			FileName string `json:"file_name"`
+		}
+		if err := json.Unmarshal([]byte(msg.Content), &audioContent); err != nil {
+			return nil, fmt.Errorf("unmarshal audio content: %w", err)
+		}
+		if audioContent.FileKey == "" {
+			return nil, nil
+		}
+		return &im.IncomingMessage{
+			Platform:    a.region.Platform,
+			MessageType: im.MessageTypeAudio,
+			UserID:      openID,
+			ChatID:      chatID,
+			ChatType:    chatType,
+			MessageID:   msg.MessageID,
+			ThreadID:    threadID,
+			FileKey:     audioContent.FileKey,
+			FileName:    audioContent.FileName,
+			Extra:       map[string]string{"raw_msgtype": "audio"},
+		}, nil
+
 	case "post":
 		// Rich text: extract plain text for QA
 		var postContent struct {
@@ -821,8 +845,31 @@ func (a *Adapter) DownloadFile(ctx context.Context, msg *im.IncomingMessage) (io
 	if fileName == "" {
 		fileName = msg.FileKey
 	}
+	if msg.MessageType == im.MessageTypeAudio && !strings.Contains(fileName, ".") {
+		fileName += audioExtension(resp.Header.Get("Content-Type"))
+	}
 
 	return resp.Body, fileName, nil
+}
+
+func audioExtension(contentType string) string {
+	contentType = strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	switch contentType {
+	case "audio/wav", "audio/x-wav":
+		return ".wav"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/mp4", "audio/x-m4a":
+		return ".m4a"
+	case "audio/flac":
+		return ".flac"
+	case "audio/ogg", "application/ogg", "audio/opus":
+		return ".ogg"
+	case "audio/aac":
+		return ".aac"
+	default:
+		return ".ogg"
+	}
 }
 
 // contentDispositionFilename extracts a filename using the standard parser so

@@ -42,13 +42,14 @@ const (
 	MessageTypeText  MessageType = "text"
 	MessageTypeFile  MessageType = "file"
 	MessageTypeImage MessageType = "image"
+	MessageTypeAudio MessageType = "audio"
 )
 
 // IncomingMessage is the unified message parsed from an IM callback.
 type IncomingMessage struct {
 	// Platform identifies which IM platform the message comes from.
 	Platform Platform
-	// MessageType is "text" (default) or "file".
+	// MessageType identifies text, file, image, or audio messages.
 	MessageType MessageType
 	// UserID is the IM-platform user identifier.
 	UserID string

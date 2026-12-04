@@ -210,10 +210,41 @@ func convertEvent(region Region, botOpenID string, event *larkim.P2MessageReceiv
 		return convertFileEvent(region, msg, openID, chatID, chatType, messageID)
 	case "image":
 		return convertImageEvent(region, msg, openID, chatID, chatType, messageID)
+	case "audio":
+		return convertAudioEvent(region, msg, openID, chatID, chatType, messageID)
 	case "post":
 		return convertPostEvent(region, msg, openID, chatID, chatType, messageID, botOpenID)
 	default:
 		return nil
+	}
+}
+
+// convertAudioEvent handles Feishu voice messages. Feishu exposes voice clips
+// through the same message-resource download endpoint as file attachments.
+func convertAudioEvent(
+	region Region, msg *larkim.EventMessage,
+	openID, chatID string, chatType im.ChatType, messageID string,
+) *im.IncomingMessage {
+	if msg.Content == nil {
+		return nil
+	}
+	var audioContent struct {
+		FileKey  string `json:"file_key"`
+		FileName string `json:"file_name"`
+	}
+	if err := json.Unmarshal([]byte(*msg.Content), &audioContent); err != nil || audioContent.FileKey == "" {
+		return nil
+	}
+	return &im.IncomingMessage{
+		Platform:    region.Platform,
+		MessageType: im.MessageTypeAudio,
+		UserID:      openID,
+		ChatID:      chatID,
+		ChatType:    chatType,
+		MessageID:   messageID,
+		FileKey:     audioContent.FileKey,
+		FileName:    audioContent.FileName,
+		Extra:       map[string]string{"raw_msgtype": "audio"},
 	}
 }
 

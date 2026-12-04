@@ -214,3 +214,22 @@ func TestConvertPostEventKeepsTextOnlyPostsAsText(t *testing.T) {
 		t.Fatalf("FileKey = %q, want empty", got.FileKey)
 	}
 }
+
+func TestConvertAudioEvent(t *testing.T) {
+	content := `{"file_key":"file_v3_voice","file_name":"voice.ogg"}`
+	msg := &larkim.EventMessage{Content: &content}
+
+	got := convertAudioEvent(RegionFeishu, msg, "ou_user", "", im.ChatTypeDirect, "om_audio")
+	if got == nil {
+		t.Fatal("convertAudioEvent() returned nil")
+	}
+	if got.MessageType != im.MessageTypeAudio {
+		t.Fatalf("MessageType = %q, want %q", got.MessageType, im.MessageTypeAudio)
+	}
+	if got.FileKey != "file_v3_voice" || got.FileName != "voice.ogg" {
+		t.Fatalf("audio message = %+v", got)
+	}
+	if got.Extra["raw_msgtype"] != "audio" {
+		t.Fatalf("raw_msgtype = %q, want audio", got.Extra["raw_msgtype"])
+	}
+}
