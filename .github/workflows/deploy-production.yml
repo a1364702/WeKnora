@@ -30,10 +30,11 @@ jobs:
           RELEASE_SHA: ${{ inputs.release_commit }}
         run: |
           [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA' >&2; exit 1; }
-          published=$(gh api --method GET \
+          published=$(gh api --paginate --method GET \
             "repos/$GITHUB_REPOSITORY/actions/workflows/publish-fork-images.yml/runs" \
-            -f branch=main -f head_sha="$RELEASE_SHA" -f status=success --jq '.total_count')
-          [[ "$published" =~ ^[1-9][0-9]*$ ]] || { echo 'No successful publish run for this commit' >&2; exit 1; }
+            -f branch=main -f head_sha="$RELEASE_SHA" \
+            --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .head_sha')
+          grep -Fxq -- "$RELEASE_SHA" <<< "$published" || { echo 'No successful publish run for this commit' >&2; exit 1; }
 
       - name: Request the restricted deployment command
         env:
