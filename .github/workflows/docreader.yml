@@ -21,9 +21,10 @@ on:
       - "docker/Dockerfile.odl-hybrid"
       - ".github/workflows/docreader.yml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: docreader-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

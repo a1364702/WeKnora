@@ -54,6 +54,7 @@ data/*.db-shm
 test/data/mswag.txt
 
 # 敏感文件
+.production-deploy/
 .env
 .env.lite
 *.pem

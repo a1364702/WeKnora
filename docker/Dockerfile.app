@@ -114,7 +114,7 @@ ENV BROWSERSKILL_BINARY=/opt/weknora/browserskill/bsk \
 COPY --from=browserskill /opt/weknora/browserskill /opt/weknora/browserskill
 
 # Create a non-root user first
-RUN useradd -m -s /bin/bash appuser
+RUN useradd -m -d /var/lib/weknora -s /bin/bash appuser
 
 # First, install ca-certificates without mirror to ensure HTTPS works
 RUN apt-get update && \
@@ -134,10 +134,9 @@ RUN if [ -n "$APK_MIRROR_ARG" ]; then \
         gosu \
         ffmpeg qpdf && \
     python3 -m pip install --break-system-packages --upgrade pip setuptools wheel && \
-    mkdir -p /home/appuser/.local/bin && \
-    curl -LsSf https://astral.sh/uv/install.sh | CARGO_HOME=/home/appuser/.cargo UV_INSTALL_DIR=/home/appuser/.local/bin sh && \
-    chown -R appuser:appuser /home/appuser && \
-    ln -sf /home/appuser/.local/bin/uvx /usr/local/bin/uvx && \
+    mkdir -p /opt/uv/bin && \
+    curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/opt/uv/bin UV_NO_MODIFY_PATH=1 sh && \
+    ln -sf /opt/uv/bin/uvx /usr/local/bin/uvx && \
     chmod +x /usr/local/bin/uvx && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
@@ -155,7 +154,7 @@ COPY --from=builder /app/config ./config
 COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/dataset/samples ./dataset/samples
-COPY --from=builder /root/.duckdb /home/appuser/.duckdb
+COPY --from=builder --chown=appuser:appuser /root/.duckdb /var/lib/weknora/.duckdb
 COPY --from=builder /app/WeKnora .
 COPY --from=builder /license-bundle/ ./
 
