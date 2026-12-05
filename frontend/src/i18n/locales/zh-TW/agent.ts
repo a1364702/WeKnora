@@ -887,7 +887,7 @@ export default {
       todoWrite: '制定計劃',
       todoWriteDesc: '建立結構化的研究計劃',
       personalTodoList: '查看待辦',
-      personalTodoListDesc: '查看目前使用者在此工作空間的個人待辦，僅限網頁登入後使用',
+      personalTodoListDesc: '查看此工作空間的個人待辦，支援登入後的網頁和已連結帳號的飛書私訊',
       personalTodoGet: '讀取待辦詳情',
       personalTodoGetDesc: '讀取一項個人待辦的詳情',
       personalTodoCreate: '建立待辦',

@@ -1767,7 +1767,7 @@ export default {
       todoWrite: '計画',
       todoWriteDesc: '構造化された調査計画を作成します',
       personalTodoList: 'ToDo 一覧',
-      personalTodoListDesc: 'このワークスペースの個人の ToDo を表示します。Web でのログインが必要です。',
+      personalTodoListDesc: 'ログイン済みの Web または連携済みの Feishu ダイレクトメッセージで個人の ToDo を表示します。',
       personalTodoGet: 'ToDo の詳細',
       personalTodoGetDesc: '個人の ToDo の詳細を読み取ります',
       personalTodoCreate: 'ToDo を作成',

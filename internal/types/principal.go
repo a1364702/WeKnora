@@ -221,6 +221,21 @@ func MCPOAuthPrincipalFromContext(ctx context.Context) Principal {
 	return EmbedVisitorPrincipal(tenantID, channelPart, visitorID)
 }
 
+type personalIMSessionOwnerKey struct{}
+
+func WithPersonalIMSessionOwner(ctx context.Context, owner string) context.Context {
+	return context.WithValue(ctx, personalIMSessionOwnerKey{}, owner)
+}
+
+func PersonalIMSessionOwner(ctx context.Context) string {
+	principal, ok := PrincipalFromContext(ctx)
+	if !ok || principal.Type != PrincipalIMUser || principal.ActingVia != "" || PrincipalAuthSourceFromContext(ctx) != AuthSourceIM {
+		return ""
+	}
+	owner, _ := ctx.Value(personalIMSessionOwnerKey{}).(string)
+	return owner
+}
+
 // SessionOwnerIDFromContext returns the sessions.user_id scope for the current
 // caller. API external users and embed chat sessions use principal-derived IDs;
 // tenant API keys are isolated per key id; MCP OAuth token storage uses
@@ -233,6 +248,9 @@ func MCPOAuthPrincipalFromContext(ctx context.Context) Principal {
 // stored owner ("mcp_endpoint:<tenantID>:<endpointID>"), so every ask call
 // failed with "failed to create user message: session not found".
 func SessionOwnerIDFromContext(ctx context.Context) string {
+	if owner := PersonalIMSessionOwner(ctx); owner != "" {
+		return owner
+	}
 	if p, ok := PrincipalFromContext(ctx); ok {
 		switch p.Type {
 		case PrincipalAPIExternalUser, PrincipalEmbedSession, PrincipalEmbedVisitor,

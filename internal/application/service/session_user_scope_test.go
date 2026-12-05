@@ -52,6 +52,31 @@ func newTestSessionService(t *testing.T) (*sessionService, *gorm.DB) {
 	}, db
 }
 
+func TestPersonalIMSessionScope(t *testing.T) {
+	svc, db := newTestSessionService(t)
+	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
+	owner := "personal_im:sender-a"
+	imCtx := types.WithPrincipalAuthSource(types.WithPrincipal(testSessionScopeContext(1, "system-1"),
+		types.Principal{Type: types.PrincipalIMUser, ID: "sender-a"}), types.AuthSourceIM)
+	linked := types.WithPersonalIMSessionOwner(imCtx, owner)
+	personal, err := svc.CreateSession(linked, &types.Session{TenantID: 1, Kind: types.SessionKindPersonalIM, UserID: owner})
+	require.NoError(t, err)
+	require.Equal(t, types.AuthSourceIM, personal.OwnerAuthSource)
+	got, err := svc.GetSession(linked, personal.ID)
+	require.NoError(t, err)
+	require.Equal(t, personal.ID, got.ID)
+	admin := types.WithPrincipal(context.WithValue(testSessionScopeContext(1, "admin"), types.TenantRoleContextKey, types.TenantRoleAdmin),
+		types.Principal{Type: types.PrincipalWebUser, ID: "admin"})
+	for _, denied := range []context.Context{admin, imCtx, types.WithPersonalIMSessionOwner(imCtx, "personal_im:other")} {
+		_, err := svc.GetSession(denied, personal.ID)
+		require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
+		_, err = svc.GetOwnedSession(denied, personal.ID)
+		require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
+	}
+	_, err = loadSessionForManage(admin, svc.sessionRepo, 1, "admin", personal.ID)
+	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
+}
+
 func TestGetSessionIsScopedToCurrentUser(t *testing.T) {
 	svc, db := newTestSessionService(t)
 	aliceSession := &types.Session{

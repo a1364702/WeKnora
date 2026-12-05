@@ -10,6 +10,7 @@ import (
 	_ "time/tzdata"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -85,25 +86,11 @@ func NewService(db *gorm.DB) *Service {
 }
 
 func (svc *Service) owned(ctx context.Context) (*gorm.DB, uint64, string, error) {
-	if sender, ok := FeishuAccessFromContext(ctx); ok {
-		turn, allowed := ctx.Value(feishuTurnKey{}).(feishuTurn)
-		if !allowed || !FeishuTodoTurn(ctx) || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceIM || types.ActingViaFromContext(ctx) != "" {
-			return nil, 0, "", ErrForbidden
-		}
-		owner, err := svc.LookupFeishuOwner(ctx, sender)
-		if err != nil || owner != turn.owner {
-			return nil, 0, "", ErrForbidden
-		}
-		return svc.db.WithContext(ctx).Model(&Todo{}).Where("tenant_id = ? AND owner_user_id = ?", sender.TenantID, owner), sender.TenantID, owner, nil
-	}
-	principal, ok := types.PrincipalFromContext(ctx)
-	caller := types.CallerFromContext(ctx)
-	if !ok || caller.TenantID == 0 || caller.UserID == "" ||
-		principal.Type != types.PrincipalWebUser || principal.ID != caller.UserID || principal.ActingVia != "" ||
-		types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceWeb {
+	tenantID, userID, err := imaccount.PersonalOwner(ctx)
+	if err != nil {
 		return nil, 0, "", ErrForbidden
 	}
-	return svc.db.WithContext(ctx).Model(&Todo{}).Where("tenant_id = ? AND owner_user_id = ?", caller.TenantID, caller.UserID), caller.TenantID, caller.UserID, nil
+	return svc.db.WithContext(ctx).Model(&Todo{}).Where("tenant_id = ? AND owner_user_id = ?", tenantID, userID), tenantID, userID, nil
 }
 
 func (svc *Service) List(ctx context.Context, filter ListFilter) ([]Todo, error) {

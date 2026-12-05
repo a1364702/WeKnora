@@ -60,6 +60,7 @@ type IncomingMessage struct {
 	// ChatType distinguishes direct message from group chat.
 	ChatType              ChatType
 	VerifiedFeishuPrivate bool
+	VerifiedBotIdentity   string
 	// Content is the text content of the message (empty for file messages).
 	Content string
 	// MessageID is the IM-platform message identifier (for dedup).

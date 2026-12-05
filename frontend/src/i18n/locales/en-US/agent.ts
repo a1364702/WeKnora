@@ -1767,7 +1767,7 @@ export default {
       todoWrite: 'Plan',
       todoWriteDesc: 'Create structured research plans',
       personalTodoList: 'List to-dos',
-      personalTodoListDesc: 'List your personal to-dos in this workspace. Requires web sign-in.',
+      personalTodoListDesc: 'List your personal to-dos from the signed-in web app or a linked Feishu direct message.',
       personalTodoGet: 'Read a to-do',
       personalTodoGetDesc: 'Read the details of one personal to-do',
       personalTodoCreate: 'Create a to-do',

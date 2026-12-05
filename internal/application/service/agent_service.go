@@ -22,6 +22,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/models/chat"
@@ -742,12 +743,12 @@ func (s *agentService) registerPersonalTodoTools(ctx context.Context, registry *
 	allowed := tools.EffectiveAllowedTools(cfg.AllowedTools)
 	gate, _ := s.toolApprovalGate.(approval.BuiltinApproval)
 	available := tools.NewPersonalTodoTools(s.personalTodo, cfg.AssistantAccess, gate)
-	if personaltodo.FeishuTodoTurn(ctx) {
+	if imaccount.HasLinkedAccount(ctx) {
 		access := cfg.AssistantAccess
 		if tenant, ok := ctx.Value(types.TenantInfoContextKey).(*types.Tenant); ok && tenant != nil {
 			access = tenant.AssistantConfig.EffectiveAccessLevel(access)
 		}
-		available = tools.NewFeishuTodoTools(s.personalTodo, access)
+		available = tools.NewIMTodoTools(s.personalTodo, access, imaccount.CanConfirm(ctx))
 	}
 	for _, tool := range available {
 		if builtin || slices.Contains(allowed, tool.Name()) {

@@ -51,8 +51,14 @@ func (r *sessionRepository) Create(ctx context.Context, session *types.Session) 
 // Get retrieves a session by ID
 func (r *sessionRepository) Get(ctx context.Context, tenantID uint64, userID string, id string) (*types.Session, error) {
 	var session types.Session
+	query := r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id)
+	if owner := types.PersonalIMSessionOwner(ctx); owner != "" {
+		query = query.Where("(kind <> ? OR user_id = ?)", types.SessionKindPersonalIM, owner)
+	} else {
+		query = query.Where("kind <> ?", types.SessionKindPersonalIM)
+	}
 	err := applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id),
+		query,
 		userID,
 	).First(&session).Error
 	if err != nil {

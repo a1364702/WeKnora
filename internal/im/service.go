@@ -24,10 +24,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/config"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
 	mcppkg "github.com/Tencent/WeKnora/internal/mcp"
-	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/ratelimit"
 	"github.com/Tencent/WeKnora/internal/storageurl"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -304,13 +304,13 @@ type inflightEntry struct {
 // 4. Calls the WeKnora QA pipeline for normal messages
 // 5. Collects the streaming answer and sends it back via the Adapter
 type Service struct {
-	db                *gorm.DB
-	personalTodos     *personaltodo.Service
-	todoConfirmations personaltodo.FeishuConfirmations
-	sessionService    interfaces.SessionService
-	messageService    interfaces.MessageService
-	tenantService     interfaces.TenantService
-	agentService      interfaces.CustomAgentService
+	db             *gorm.DB
+	accounts       *imaccount.Store
+	confirmations  imaccount.Confirmations
+	sessionService interfaces.SessionService
+	messageService interfaces.MessageService
+	tenantService  interfaces.TenantService
+	agentService   interfaces.CustomAgentService
 
 	// knowledgeService is used for saving IM file messages to knowledge bases.
 	knowledgeService interfaces.KnowledgeService
@@ -959,7 +959,7 @@ func NewService(
 	instanceID := uuid.New().String()
 	s := &Service{
 		db:               db,
-		personalTodos:    personaltodo.NewService(db),
+		accounts:         imaccount.NewStore(db),
 		sessionService:   sessionService,
 		messageService:   messageService,
 		tenantService:    tenantService,
@@ -1864,7 +1864,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 	sessionCtx := context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	sessionCtx = withIMIdentity(sessionCtx, channel, msg)
-	sessionCtx, sessionMsg, handled := s.prepareFeishuTodoTurn(sessionCtx, tenant, channel, msg, adapter)
+	sessionCtx, sessionMsg, handled := s.preparePersonalAccountTurn(sessionCtx, tenant, channel, msg, adapter)
 	if handled {
 		return nil
 	}
@@ -2438,6 +2438,10 @@ func (s *Service) resolveUserSession(ctx context.Context, msg *IncomingMessage, 
 		Title:       title,
 		Description: fmt.Sprintf("Auto-created from %s IM integration", msg.Platform),
 	}
+	if owner := types.PersonalIMSessionOwner(ctx); owner != "" {
+		newSession.UserID = owner
+		newSession.Kind = types.SessionKindPersonalIM
+	}
 
 	createdSession, err := s.sessionService.CreateSession(ctx, newSession)
 	if err != nil {
@@ -2512,6 +2516,10 @@ func (s *Service) resolveThreadSession(ctx context.Context, msg *IncomingMessage
 		TenantID:    tenantID,
 		Title:       title,
 		Description: fmt.Sprintf("Thread-based session from %s IM", msg.Platform),
+	}
+	if owner := types.PersonalIMSessionOwner(ctx); owner != "" {
+		newSession.UserID = owner
+		newSession.Kind = types.SessionKindPersonalIM
 	}
 
 	createdSession, err := s.sessionService.CreateSession(ctx, newSession)

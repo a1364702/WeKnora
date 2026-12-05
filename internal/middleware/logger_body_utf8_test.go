@@ -118,7 +118,7 @@ func TestLoggerSkipsFeishuPairingCodeBodies(t *testing.T) {
 	const secret = "test-pairing-secret-not-for-logs"
 	router := gin.New()
 	router.Use(Logger())
-	for _, path := range []string{"/api/v1/todos/feishu/pairing-code", "/api/v1/im/callback/channel-a"} {
+	for _, path := range []string{"/api/v1/im-channels/channel-a/personal-account/pairing-code", "/api/v1/im/callback/channel-a"} {
 		router.POST(path, func(ctx *gin.Context) {
 			ctx.JSON(http.StatusCreated, gin.H{"code": secret})
 		})

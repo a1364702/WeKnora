@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
 	"github.com/Tencent/WeKnora/internal/agent/operations"
+	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -50,9 +51,8 @@ type personalTodoTool struct {
 	service personalTodoService
 }
 
-// PersonalTodoAllowed checks that the service would see the authenticated web identity and workspace.
 func PersonalTodoAllowed(ctx context.Context) bool {
-	if personaltodo.FeishuTodoTurn(ctx) {
+	if imaccount.HasLinkedAccount(ctx) {
 		binding := collaboration.FromContext(ctx)
 		return types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceIM && types.ActingViaFromContext(ctx) == "" &&
 			(binding == nil || binding.Child == nil)
@@ -74,11 +74,14 @@ func NewPersonalTodoTools(service personalTodoService, access types.AssistantAcc
 	return newPersonalTodoTools(service, access, gate, false)
 }
 
-func NewFeishuTodoTools(service personalTodoService, access types.AssistantAccessLevel) []types.Tool {
+func NewIMTodoTools(service personalTodoService, access types.AssistantAccessLevel, canConfirm bool) []types.Tool {
+	if !canConfirm {
+		access = types.AssistantAccessReadOnly
+	}
 	return newPersonalTodoTools(service, access, nil, true)
 }
 
-func newPersonalTodoTools(service personalTodoService, access types.AssistantAccessLevel, gate approval.BuiltinApproval, feishu bool) []types.Tool {
+func newPersonalTodoTools(service personalTodoService, access types.AssistantAccessLevel, gate approval.BuiltinApproval, viaIM bool) []types.Tool {
 	makeTool := func(name, description, schema string) *personalTodoTool {
 		return &personalTodoTool{BaseTool: NewBaseTool(name, description, json.RawMessage(schema)), service: service}
 	}
@@ -95,11 +98,11 @@ func newPersonalTodoTools(service personalTodoService, access types.AssistantAcc
 		makeTool(ToolPersonalTodoGet, "Read a personal todo and its current revision using the ID from the user's list.",
 			`{"type":"object","properties":{"id":{"type":"string","format":"uuid"}},"required":["id"],"additionalProperties":false}`),
 	}
-	if access == types.AssistantAccessReadOnly || (gate == nil && !feishu) {
+	if access == types.AssistantAccessReadOnly || (gate == nil && !viaIM) {
 		return tools
 	}
 	protect := func(tool *personalTodoTool, risk operations.Risk) types.Tool {
-		if feishu {
+		if viaIM {
 			return tool
 		}
 		return &ConfirmedTool{inner: tool, risk: risk, access: operations.Access{Level: access}, gate: gate, always: true}
@@ -271,7 +274,7 @@ func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage)
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case errors.As(err, &invalid), errors.Is(err, personaltodo.ErrForbidden), errors.Is(err, personaltodo.ErrNotFound), errors.Is(err, personaltodo.ErrConflict), errors.Is(err, personaltodo.ErrFeishuConfirmationBusy):
+		case errors.As(err, &invalid), errors.Is(err, personaltodo.ErrForbidden), errors.Is(err, personaltodo.ErrNotFound), errors.Is(err, personaltodo.ErrConflict), errors.Is(err, imaccount.ErrConfirmationBusy), errors.Is(err, imaccount.ErrForbidden):
 			return operationFailure(err.Error()), nil
 		default:
 			logger.Warnf(ctx, "Personal todo tool %s failed: %v", tool.Name(), err)
@@ -286,7 +289,7 @@ func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage)
 }
 
 func (tool *personalTodoTool) changeSummary(ctx context.Context, action, id string, revision int64) (string, error) {
-	if !personaltodo.FeishuTodoTurn(ctx) {
+	if !imaccount.HasLinkedAccount(ctx) {
 		return action, nil
 	}
 	todo, err := tool.service.Get(ctx, id)
@@ -300,7 +303,7 @@ func (tool *personalTodoTool) changeSummary(ctx context.Context, action, id stri
 }
 
 func (tool *personalTodoTool) change(ctx context.Context, summary string, fields any, apply func(context.Context) (any, error)) (any, error) {
-	if !personaltodo.FeishuTodoTurn(ctx) {
+	if !imaccount.HasLinkedAccount(ctx) {
 		return apply(ctx)
 	}
 	if fields != nil {
@@ -310,11 +313,11 @@ func (tool *personalTodoTool) change(ctx context.Context, summary string, fields
 		}
 		summary += "\n" + string(data)
 	}
-	err := personaltodo.StageFeishuTodoChange(ctx, tool.Name(), summary, func(ctx context.Context) error {
+	err := imaccount.StageChange(ctx, tool.Name(), summary, func(ctx context.Context) error {
 		_, err := apply(ctx)
 		return err
 	})
-	return map[string]string{"status": "awaiting_confirmation", "instruction": "The Feishu bot already sent the preview. Tell the user to confirm there; this change has NOT been applied."}, err
+	return map[string]string{"status": "awaiting_confirmation", "instruction": "The bot already sent the preview. Tell the user to confirm there; this change has NOT been applied."}, err
 }
 
 func decodeTodoArgs(args json.RawMessage, target any) error {

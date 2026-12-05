@@ -330,6 +330,10 @@ func RegisterIMChannelRoutes(r *gin.RouterGroup, imHandler *handler.IMHandler, g
 		channels.DELETE("/:id", g.Admin(), imHandler.DeleteIMChannel)
 		channels.POST("/:id/toggle", g.Admin(), imHandler.ToggleIMChannel)
 	}
+	account := r.Group("/im-channels/:id/personal-account", g.Viewer())
+	account.GET("", imHandler.PersonalAccountStatus)
+	account.POST("/pairing-code", imHandler.IssuePersonalAccountCode)
+	account.DELETE("", imHandler.RevokePersonalAccount)
 
 	// WeChat QR code login (requires authentication) — Admin+: a successful
 	// scan binds a personal WeChat account to the tenant.

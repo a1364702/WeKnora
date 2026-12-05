@@ -1,13 +1,17 @@
 export default {
-  todoFeishu: {
-    title: '绑定飞书',
-    instructions: '生成配对码后，在飞书中私聊当前工作空间的机器人并发送下方命令。请勿分享配对码，有效期为 10 分钟，仅可使用一次。',
+  imPersonalAccount: {
+    title: '个人账号',
+    instructions: '生成配对码后，私聊此渠道的机器人并发送下方命令，即可将聊天账号与 WeKnora 账号关联。配对码 10 分钟内有效，只能使用一次，请勿分享。',
     issue: '生成配对码',
-    unlink: '解除全部飞书绑定',
-    unlinkPrompt: '解除你在当前工作空间内的全部飞书绑定，并使当前配对码失效？',
-    unlinked: '已解除当前工作空间内的飞书绑定。',
+    linked: '你的账号已与此渠道关联。',
+    notLinked: '你的账号尚未与此渠道关联。',
+    checkStatus: '检查关联状态',
+    channelDisabled: '启用此渠道并保存后，才能生成配对码。',
+    requiresWebSocket: '将此渠道切换到 WebSocket 并保存后，才能生成配对码。',
+    unlink: '解除账号关联',
+    unlinkPrompt: '解除你的账号与此渠道的关联，并使尚未使用的配对码失效？',
     expired: '配对码已过期，请重新生成。',
-    failed: '无法更新飞书绑定，请重试。',
+    failed: '无法检查或更新账号关联，请重试。',
   },
   todos: {
     title: '待办',

@@ -49,6 +49,10 @@ var versionedSQLiteTables = []string{
 	"sandbox_user_machines",
 	"credential_vault_items",
 	"personal_todos",
+	"personal_todo_feishu_pairings",
+	"personal_todo_feishu_links",
+	"im_account_pairings",
+	"im_account_links",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -72,10 +76,12 @@ var versionedSQLiteColumns = map[string][]string{
 		"host_workspace_dir",       // 000029
 		"owner_auth_source",        // 000046
 	},
-	"session_sandbox_assignments": {"released_at", "cleanup_due_at"},    // 000047
-	"tenant_invitations":          {"token", "accepted_count"},          // 000054
-	"embed_channels":              {"allow_memory"},                     // 000060
-	"im_channels":                 {"locale"},                           // 000030
+	"session_sandbox_assignments": {"released_at", "cleanup_due_at"}, // 000047
+	"tenant_invitations":          {"token", "accepted_count"},       // 000054
+	"embed_channels":              {"allow_memory"},                  // 000060
+	"im_channels":                 {"locale"},                        // 000030
+	"im_account_pairings":         {"tenant_id", "channel_id", "owner_user_id", "platform", "bot_identity", "code_hash", "expires_at"},
+	"im_account_links":            {"tenant_id", "channel_id", "owner_user_id", "platform", "bot_identity", "sender_id"},
 	"chunks":                      {"source_locators"},                  // 000033
 	"mcp_oauth_tokens":            {"principal_type", "principal_id"},   // 000064
 	"mcp_tool_approvals":          {"enabled", "risk", "observed_risk"}, // 000091, 000126
@@ -90,7 +96,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 55
+const expectedSQLiteMigrationVersion = 56
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

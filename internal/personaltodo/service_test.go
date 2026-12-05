@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -86,6 +87,70 @@ func TestTodoScopeIdempotencyAndRevision(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, Completed, stored.Status)
 	require.Equal(t, todo.Title, stored.Title)
+}
+
+func TestLinkedIMAccountSharesOnlyOwnersTodos(t *testing.T) {
+	svc, db, _ := setupTodos(t)
+	require.NoError(t, db.Exec(`CREATE TABLE im_channels (id TEXT, tenant_id BIGINT, platform TEXT,
+		mode TEXT, bot_identity TEXT, enabled BOOLEAN, deleted_at DATETIME)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO im_channels VALUES ('channel', 7, 'feishu', 'websocket', 'feishu:bot', TRUE, NULL)`).Error)
+	migration, err := os.ReadFile("../../migrations/sqlite/000056_im_account_links.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(migration)).Error)
+	for _, user := range []string{"alice", "bob"} {
+		require.NoError(t, db.Create(&types.TenantMember{TenantID: 7, UserID: user, Status: types.TenantMemberStatusActive}).Error)
+	}
+	store := imaccount.NewStore(db)
+	web := todoContext(7, "alice")
+	sender := imaccount.Sender{TenantID: 7, ChannelID: "channel", Platform: "feishu", BotIdentity: "feishu:bot", SenderID: "sender"}
+	im := types.WithPrincipalAuthSource(types.WithPrincipal(types.WithCaller(t.Context(), types.Caller{TenantID: 7, UserID: "system-7"}),
+		types.Principal{Type: types.PrincipalIMUser, ID: "7:channel:feishu:sender"}), types.AuthSourceIM)
+	_, err = svc.List(im, ListFilter{})
+	require.ErrorIs(t, err, ErrForbidden)
+	issued, err := store.Issue(web, sender.ChannelID)
+	require.NoError(t, err)
+	require.NoError(t, store.Consume(im, sender, issued.Code))
+	linked, owner, err := store.Authorize(im, sender)
+	require.NoError(t, err)
+	require.Equal(t, "alice", owner)
+	require.Equal(t, "system-7", types.CallerFromContext(linked).UserID)
+	other := types.WithPrincipal(linked, types.Principal{Type: types.PrincipalIMUser, ID: "7:channel:feishu:other"})
+	_, err = svc.List(other, ListFilter{})
+	require.ErrorIs(t, err, ErrForbidden)
+
+	queue := &imaccount.Confirmations{}
+	var code string
+	linked = imaccount.WithConfirmations(linked, queue, "agent-a", func(_ context.Context, key, _ string) error { code = key; return nil })
+	var created *Todo
+	require.NoError(t, imaccount.StageChange(linked, "create", "add a task", func(ctx context.Context) error {
+		var err error
+		created, err = svc.Create(ctx, CreateInput{Fields: Fields{Title: value("From Feishu")}})
+		return err
+	}))
+	require.Nil(t, created)
+	allow := func(tool string) bool { return tool == "create" }
+	require.ErrorIs(t, queue.Resolve(other, code, true, allow), imaccount.ErrConfirmation)
+	require.NoError(t, queue.Resolve(linked, code, true, allow))
+	require.ErrorIs(t, queue.Resolve(linked, code, true, allow), imaccount.ErrConfirmation)
+	read, err := svc.Get(web, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "From Feishu", read.Title)
+	_, err = svc.Get(todoContext(7, "bob"), read.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+	require.NoError(t, imaccount.StageChange(linked, "delete", "delete a task", func(ctx context.Context) error {
+		return svc.Delete(ctx, read.ID, read.Revision)
+	}))
+	reassigned := imaccount.WithConfirmations(linked, queue, "agent-b", nil)
+	require.ErrorIs(t, queue.Resolve(reassigned, code, true, func(string) bool { return true }), imaccount.ErrConfirmation)
+	require.NoError(t, imaccount.StageChange(linked, "delete", "delete a task", func(ctx context.Context) error {
+		return svc.Delete(ctx, read.ID, read.Revision)
+	}))
+	require.NoError(t, store.Revoke(web, sender.ChannelID))
+	require.ErrorIs(t, queue.Resolve(linked, code, true, func(string) bool { return true }), imaccount.ErrForbidden)
+	_, err = svc.Get(linked, read.ID)
+	require.ErrorIs(t, err, ErrForbidden)
+	_, err = svc.Get(web, read.ID)
+	require.NoError(t, err)
 }
 
 func TestTodoViewsUseLocalCalendarDate(t *testing.T) {

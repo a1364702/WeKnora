@@ -1,13 +1,17 @@
 export default {
-  todoFeishu: {
-    title: 'Link Feishu',
-    instructions: 'Generate a code and send the command in a direct message to your workspace’s Feishu bot. The code is private, expires after 10 minutes, and works only once.',
+  imPersonalAccount: {
+    title: 'Personal account',
+    instructions: 'Generate a pairing code and send the command to this channel’s bot in a direct message. This links your IM identity to your WeKnora account. Keep the code private; it expires in 10 minutes and works only once.',
     issue: 'Generate pairing code',
-    unlink: 'Unlink all Feishu accounts',
-    unlinkPrompt: 'Remove all your Feishu links and invalidate the current code for this workspace?',
-    unlinked: 'Feishu links removed for this workspace.',
+    linked: 'Your account is already linked to this channel.',
+    notLinked: 'Your account is not linked to this channel.',
+    checkStatus: 'Check link status',
+    channelDisabled: 'Enable and save this channel before generating a pairing code.',
+    requiresWebSocket: 'Switch this channel to WebSocket and save before generating a pairing code.',
+    unlink: 'Unlink account',
+    unlinkPrompt: 'Unlink your account from this channel and invalidate any outstanding pairing code?',
     expired: 'The pairing code expired. Generate a new code to continue.',
-    failed: 'Could not update Feishu pairing. Try again.',
+    failed: 'Could not check or update this account link. Try again.',
   },
   todos: {
     title: 'To-dos',

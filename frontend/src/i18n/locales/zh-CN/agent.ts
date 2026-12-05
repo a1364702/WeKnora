@@ -887,7 +887,7 @@ export default {
       todoWrite: '制定计划',
       todoWriteDesc: '创建结构化的研究计划',
       personalTodoList: '查看待办',
-      personalTodoListDesc: '查看当前用户在此工作空间的个人待办，仅限网页登录后使用',
+      personalTodoListDesc: '查看此工作空间的个人待办，支持登录后的网页和已关联账号的飞书私聊',
       personalTodoGet: '读取待办详情',
       personalTodoGetDesc: '读取一条个人待办的详情',
       personalTodoCreate: '创建待办',

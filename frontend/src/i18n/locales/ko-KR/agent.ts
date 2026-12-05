@@ -887,7 +887,7 @@ export default {
       todoWrite: '계획 수립',
       todoWriteDesc: '구조화된 연구 계획 생성',
       personalTodoList: '할 일 목록',
-      personalTodoListDesc: '이 워크스페이스의 개인 할 일을 조회합니다. 웹 로그인이 필요합니다.',
+      personalTodoListDesc: '로그인한 웹 앱 또는 계정을 연결한 Feishu 다이렉트 메시지에서 개인 할 일을 조회합니다.',
       personalTodoGet: '할 일 상세',
       personalTodoGetDesc: '개인 할 일 한 건의 세부 정보를 조회합니다',
       personalTodoCreate: '할 일 만들기',

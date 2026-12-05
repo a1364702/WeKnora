@@ -98,6 +98,11 @@
 
       <!-- Step 1: Basic -->
       <div v-if="wizardStep === 0" class="im-step-body">
+        <IMPersonalAccountLink
+          v-if="showCreateDialog && editingAccountScope && editingChannel?.platform === 'feishu'"
+          :key="editingChannel.id" :channel-id="editingChannel.id"
+          :enabled="editingChannel.enabled && editingEnabled"
+          :websocket="editingChannel.mode === 'websocket' && formData.mode === 'websocket'" />
         <section class="setting-drawer__section im-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('agentEditor.im.sectionChannel') }}</h4>
 
@@ -603,6 +608,7 @@ import type { IMChannel } from '@/api/agent';
 import { useAuthStore } from '@/stores/auth';
 import SettingDrawer from '@/components/settings/SettingDrawer.vue';
 import IntegrationsAgentFilter from '@/components/IntegrationsAgentFilter.vue';
+import IMPersonalAccountLink from '@/components/IMPersonalAccountLink.vue';
 import wecomLogo from '@/assets/img/im/wecom.svg';
 import feishuLogo from '@/assets/img/im/feishu.svg';
 import larkLogo from '@/assets/img/im/lark.svg';
@@ -652,6 +658,14 @@ const loading = ref(false);
 const saving = ref(false);
 const showCreateDialog = ref(false);
 const editingChannel = ref<IMChannel | null>(null);
+const editingAccountScope = ref('');
+const accountScope = computed(() => authStore.isLoggedIn && authStore.currentUserId && authStore.effectiveTenantId
+  ? `${authStore.currentUserId}:${authStore.effectiveTenantId}` : '');
+let editGeneration = 0;
+watch(accountScope, () => {
+  editGeneration++;
+  editingAccountScope.value = '';
+}, { flush: 'sync' });
 const editingEnabled = ref(true);
 const wizardStep = ref(0);
 const channelNameTouched = ref(false);
@@ -979,6 +993,8 @@ function openDrawer(channel: IMChannel | IMChannelOverview) {
 }
 
 async function editChannel(channel: IMChannel | IMChannelOverview) {
+  const generation = ++editGeneration;
+  editingAccountScope.value = '';
   wizardStep.value = 0;
   let fullChannel: IMChannel | null = null;
   if (!('credentials' in channel)) {
@@ -991,11 +1007,13 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
   } else {
     fullChannel = channel as IMChannel;
   }
+  if (generation !== editGeneration) return;
   if (!fullChannel) {
     MessagePlugin.error(t('common.operationFailed'));
     return;
   }
   editingChannel.value = fullChannel;
+  editingAccountScope.value = accountScope.value;
   editingEnabled.value = fullChannel.enabled;
   channelNameTouched.value = true;
   formData.value = {
@@ -1014,6 +1032,8 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
 }
 
 function resetForm() {
+  editGeneration++;
+  editingAccountScope.value = '';
   editingChannel.value = null;
   editingEnabled.value = true;
   wizardStep.value = 0;

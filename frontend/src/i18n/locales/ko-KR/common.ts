@@ -1,13 +1,17 @@
 export default {
-  todoFeishu: {
-    title: 'Feishu 연결',
-    instructions: '연결 코드를 생성한 뒤 이 작업공간의 Feishu 봇에게 다이렉트 메시지로 명령어를 보내세요. 코드를 공유하지 마세요. 코드는 10분 동안 유효하며 한 번만 사용할 수 있습니다.',
+  imPersonalAccount: {
+    title: '개인 계정',
+    instructions: '연결 코드를 생성한 뒤 이 채널의 봇에게 다이렉트 메시지로 명령어를 보내면 IM 계정이 WeKnora 계정에 연결됩니다. 코드는 공유하지 마세요. 10분 동안 유효하며 한 번만 사용할 수 있습니다.',
     issue: '연결 코드 생성',
-    unlink: '모든 Feishu 연결 해제',
-    unlinkPrompt: '이 작업공간의 Feishu 연결을 모두 해제하고 현재 코드를 무효화하시겠습니까?',
-    unlinked: '이 작업공간의 Feishu 연결을 해제했습니다.',
+    linked: '이 채널에 이미 계정이 연결되어 있습니다.',
+    notLinked: '이 채널에 연결된 계정이 없습니다.',
+    checkStatus: '연결 상태 확인',
+    channelDisabled: '연결 코드를 생성하려면 이 채널을 활성화하고 저장하세요.',
+    requiresWebSocket: '연결 코드를 생성하려면 이 채널을 WebSocket으로 전환하고 저장하세요.',
+    unlink: '계정 연결 해제',
+    unlinkPrompt: '이 채널에서 계정 연결을 해제하고 아직 사용하지 않은 연결 코드를 무효화하시겠습니까?',
     expired: '연결 코드가 만료되었습니다. 새 코드를 생성하세요.',
-    failed: 'Feishu 연결을 변경할 수 없습니다. 다시 시도하세요.',
+    failed: '계정 연결을 확인하거나 변경할 수 없습니다. 다시 시도하세요.',
   },
   todos: {
     title: '할 일',

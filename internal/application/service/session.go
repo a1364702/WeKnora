@@ -46,6 +46,9 @@ func loadSessionForManage(
 	if err != nil {
 		return nil, err
 	}
+	if session.Kind == types.SessionKindPersonalIM {
+		return nil, apperrors.ErrSessionNotFound
+	}
 	imPlatform, err := repo.GetIMPlatform(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
@@ -122,6 +125,9 @@ func loadSessionForRead(
 	s, e := repo.GetByID(ctx, tenantID, sessionID)
 	if e != nil {
 		return nil, err
+	}
+	if s.Kind == types.SessionKindPersonalIM {
+		return nil, apperrors.ErrSessionNotFound
 	}
 	imPlatform, _ := repo.GetIMPlatform(ctx, tenantID, sessionID)
 	if !types.SessionRequiresAdminConsoleRead(s, imPlatform) {

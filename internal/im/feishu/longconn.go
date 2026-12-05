@@ -49,6 +49,9 @@ func NewLongConnClient(
 			if msg == nil {
 				return nil
 			}
+			if msg.VerifiedFeishuPrivate {
+				msg.VerifiedBotIdentity = string(msg.Platform) + ":" + client.appID
+			}
 			return handler(ctx, msg)
 		})
 
@@ -121,7 +124,10 @@ type feishuLoggerAdapter struct {
 }
 
 func (l *feishuLoggerAdapter) Debug(ctx context.Context, args ...interface{}) {
-	logger.Debugf(ctx, "[%s] %s", l.region.Label, fmt.Sprint(args...))
+	msg := fmt.Sprint(args...)
+	if !strings.Contains(msg, "payload:") {
+		logger.Debugf(ctx, "[%s] %s", l.region.Label, msg)
+	}
 }
 
 func (l *feishuLoggerAdapter) Info(ctx context.Context, args ...interface{}) {
