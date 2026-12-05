@@ -306,7 +306,6 @@ type inflightEntry struct {
 type Service struct {
 	db             *gorm.DB
 	accounts       *imaccount.Store
-	confirmations  imaccount.Confirmations
 	sessionService interfaces.SessionService
 	messageService interfaces.MessageService
 	tenantService  interfaces.TenantService
@@ -1864,7 +1863,7 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 	sessionCtx := context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	sessionCtx = withIMIdentity(sessionCtx, channel, msg)
-	sessionCtx, sessionMsg, handled := s.preparePersonalAccountTurn(sessionCtx, tenant, channel, msg, adapter)
+	sessionCtx, sessionMsg, handled := s.preparePersonalAccountTurn(sessionCtx, channel, msg, adapter)
 	if handled {
 		return nil
 	}

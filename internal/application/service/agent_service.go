@@ -741,16 +741,13 @@ func (s *agentService) registerPersonalTodoTools(ctx context.Context, registry *
 	}
 	builtin := cfg.OperationsAgentID == types.BuiltinWeKnoraAssistantID
 	allowed := tools.EffectiveAllowedTools(cfg.AllowedTools)
-	gate, _ := s.toolApprovalGate.(approval.BuiltinApproval)
-	available := tools.NewPersonalTodoTools(s.personalTodo, cfg.AssistantAccess, gate)
+	access := cfg.AssistantAccess
 	if imaccount.HasLinkedAccount(ctx) {
-		access := cfg.AssistantAccess
 		if tenant, ok := ctx.Value(types.TenantInfoContextKey).(*types.Tenant); ok && tenant != nil {
 			access = tenant.AssistantConfig.EffectiveAccessLevel(access)
 		}
-		available = tools.NewIMTodoTools(s.personalTodo, access, imaccount.CanConfirm(ctx))
 	}
-	for _, tool := range available {
+	for _, tool := range tools.NewPersonalTodoTools(s.personalTodo, access) {
 		if builtin || slices.Contains(allowed, tool.Name()) {
 			registry.RegisterTool(tool)
 		}

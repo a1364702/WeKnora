@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
-	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/personaltodo"
@@ -70,18 +68,7 @@ func PersonalTodoAllowed(ctx context.Context) bool {
 	return tenantID == identity.TenantID && userID == identity.UserID
 }
 
-func NewPersonalTodoTools(service personalTodoService, access types.AssistantAccessLevel, gate approval.BuiltinApproval) []types.Tool {
-	return newPersonalTodoTools(service, access, gate, false)
-}
-
-func NewIMTodoTools(service personalTodoService, access types.AssistantAccessLevel, canConfirm bool) []types.Tool {
-	if !canConfirm {
-		access = types.AssistantAccessReadOnly
-	}
-	return newPersonalTodoTools(service, access, nil, true)
-}
-
-func newPersonalTodoTools(service personalTodoService, access types.AssistantAccessLevel, gate approval.BuiltinApproval, viaIM bool) []types.Tool {
+func NewPersonalTodoTools(service personalTodoService, access types.AssistantAccessLevel) []types.Tool {
 	makeTool := func(name, description, schema string) *personalTodoTool {
 		return &personalTodoTool{BaseTool: NewBaseTool(name, description, json.RawMessage(schema)), service: service}
 	}
@@ -98,52 +85,29 @@ func newPersonalTodoTools(service personalTodoService, access types.AssistantAcc
 		makeTool(ToolPersonalTodoGet, "Read a personal todo and its current revision using the ID from the user's list.",
 			`{"type":"object","properties":{"id":{"type":"string","format":"uuid"}},"required":["id"],"additionalProperties":false}`),
 	}
-	if access == types.AssistantAccessReadOnly || (gate == nil && !viaIM) {
+	if access == types.AssistantAccessReadOnly {
 		return tools
 	}
-	protect := func(tool *personalTodoTool, risk operations.Risk) types.Tool {
-		if viaIM {
-			return tool
-		}
-		return &ConfirmedTool{inner: tool, risk: risk, access: operations.Access{Level: access}, gate: gate, always: true}
-	}
 	return append(tools,
-		protect(makeTool(ToolPersonalTodoCreate,
-			"Create one personal todo. Always asks the user to confirm. Use absolute dates; ask for the user's timezone or exact date/time if ambiguous. Do not retry a declined change.",
-			`{"type":"object","properties":{`+todoFieldsSchema+`},"required":["title"],"additionalProperties":false}`), operations.RiskWrite),
-		protect(makeTool(ToolPersonalTodoUpdate,
+		makeTool(ToolPersonalTodoCreate,
+			"Create one personal todo immediately when requested. Use absolute dates; ask for the user's timezone or exact date/time if ambiguous.",
+			`{"type":"object","properties":{`+todoFieldsSchema+`},"required":["title"],"additionalProperties":false}`),
+		makeTool(ToolPersonalTodoUpdate,
 			"Edit, complete, or reopen one personal todo. Read it first for its revision. Send only fields the user wants changed. "+
-				"Always asks the user to confirm; do not retry a declined change or guess an ambiguous date or time. "+
+				"Do not guess an ambiguous date or time. "+
 				"Changing the due date clears the prior reminder unless you provide a different one.",
 			`{"type":"object","properties":{`+todoFieldsSchema+`,
   "id":{"type":"string","format":"uuid"},
   "revision":{"type":"integer","minimum":1},
   "status":{"type":"string","enum":["pending","completed"]}
-},"required":["id","revision"],"additionalProperties":false}`), operations.RiskWrite),
-		protect(makeTool(ToolPersonalTodoDelete,
-			"Permanently delete one personal todo and cancel any pending reminder. Read the todo first for its revision. "+
-				"Always asks the user to confirm; do not retry a declined deletion.",
+},"required":["id","revision"],"additionalProperties":false}`),
+		makeTool(ToolPersonalTodoDelete,
+			"Permanently delete one personal todo and cancel any pending reminder when requested. Read the todo first for its revision.",
 			`{"type":"object","properties":{
   "id":{"type":"string","format":"uuid"},
   "revision":{"type":"integer","minimum":1}
-},"required":["id","revision"],"additionalProperties":false}`), operations.RiskDestructive),
+},"required":["id","revision"],"additionalProperties":false}`),
 	)
-}
-
-func (tool *personalTodoTool) ApprovalDescription(ctx context.Context, args json.RawMessage) string {
-	switch tool.Name() {
-	case ToolPersonalTodoCreate:
-		return "Create a personal todo"
-	case ToolPersonalTodoDelete:
-		var input personalTodoDeleteArgs
-		if PersonalTodoAllowed(ctx) && decodeTodoArgs(args, &input) == nil && input.ID != "" && input.Revision > 0 {
-			if todo, err := tool.service.Get(ctx, input.ID); err == nil && todo.Revision == input.Revision {
-				return "Permanently delete a personal todo: " + todo.Title
-			}
-		}
-		return "Permanently delete a personal todo"
-	}
-	return "Update a personal todo"
 }
 
 func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
@@ -227,9 +191,7 @@ func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage)
 		}
 		call, _ := json.Marshal([3]string{meta.SessionID, meta.AssistantMessageID, meta.ToolCallID})
 		key := fmt.Sprintf("assistant:%x", sha256.Sum256(call))
-		output, err = tool.change(ctx, "新增待办", fields, func(ctx context.Context) (any, error) {
-			return tool.service.Create(ctx, personaltodo.CreateInput{Fields: fields, IdempotencyKey: key})
-		})
+		output, err = tool.service.Create(ctx, personaltodo.CreateInput{Fields: fields, IdempotencyKey: key})
 	case ToolPersonalTodoUpdate:
 		var input struct {
 			ID string `json:"id"`
@@ -244,14 +206,7 @@ func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage)
 		if input.Fields == (personaltodo.Fields{}) && input.Status == nil {
 			return operationFailure("Supply at least one field to update."), nil
 		}
-		summary, previewErr := tool.changeSummary(ctx, "修改待办", input.ID, input.Revision)
-		if previewErr != nil {
-			err = previewErr
-			break
-		}
-		output, err = tool.change(ctx, summary, input.UpdateInput, func(ctx context.Context) (any, error) {
-			return tool.service.Update(ctx, input.ID, input.UpdateInput)
-		})
+		output, err = tool.service.Update(ctx, input.ID, input.UpdateInput)
 	case ToolPersonalTodoDelete:
 		var input personalTodoDeleteArgs
 		if err := decodeTodoArgs(args, &input); err != nil {
@@ -260,21 +215,15 @@ func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage)
 		if input.ID == "" || input.Revision < 1 {
 			return operationFailure("Read the todo first and supply its id and positive revision."), nil
 		}
-		summary, previewErr := tool.changeSummary(ctx, "永久删除待办", input.ID, input.Revision)
-		if previewErr != nil {
-			err = previewErr
-			break
-		}
-		output, err = tool.change(ctx, summary, nil, func(ctx context.Context) (any, error) {
-			return map[string]any{"id": input.ID, "deleted": true}, tool.service.Delete(ctx, input.ID, input.Revision)
-		})
+		err = tool.service.Delete(ctx, input.ID, input.Revision)
+		output = map[string]any{"id": input.ID, "deleted": true}
 	}
 	if err != nil {
 		var invalid personaltodo.InvalidInput
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case errors.As(err, &invalid), errors.Is(err, personaltodo.ErrForbidden), errors.Is(err, personaltodo.ErrNotFound), errors.Is(err, personaltodo.ErrConflict), errors.Is(err, imaccount.ErrConfirmationBusy), errors.Is(err, imaccount.ErrForbidden):
+		case errors.As(err, &invalid), errors.Is(err, personaltodo.ErrForbidden), errors.Is(err, personaltodo.ErrNotFound), errors.Is(err, personaltodo.ErrConflict):
 			return operationFailure(err.Error()), nil
 		default:
 			logger.Warnf(ctx, "Personal todo tool %s failed: %v", tool.Name(), err)
@@ -286,38 +235,6 @@ func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage)
 		return nil, err
 	}
 	return &types.ToolResult{Success: true, Output: string(data)}, nil
-}
-
-func (tool *personalTodoTool) changeSummary(ctx context.Context, action, id string, revision int64) (string, error) {
-	if !imaccount.HasLinkedAccount(ctx) {
-		return action, nil
-	}
-	todo, err := tool.service.Get(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if todo.Revision != revision {
-		return "", personaltodo.ErrConflict
-	}
-	return action + " " + fmt.Sprintf("%q", todo.Title), nil
-}
-
-func (tool *personalTodoTool) change(ctx context.Context, summary string, fields any, apply func(context.Context) (any, error)) (any, error) {
-	if !imaccount.HasLinkedAccount(ctx) {
-		return apply(ctx)
-	}
-	if fields != nil {
-		data, err := json.MarshalIndent(fields, "", "  ")
-		if err != nil {
-			return nil, err
-		}
-		summary += "\n" + string(data)
-	}
-	err := imaccount.StageChange(ctx, tool.Name(), summary, func(ctx context.Context) error {
-		_, err := apply(ctx)
-		return err
-	})
-	return map[string]string{"status": "awaiting_confirmation", "instruction": "The bot already sent the preview. Tell the user to confirm there; this change has NOT been applied."}, err
 }
 
 func decodeTodoArgs(args json.RawMessage, target any) error {

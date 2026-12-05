@@ -620,7 +620,7 @@ func TestRegisterPersonalTodoToolsForCustomAndBuiltinAssistants(t *testing.T) {
 		{name: "API key denied", ctx: types.WithTenantAPIKeyScope(webUser, types.TenantAPIKeyScope{KeyID: 1}), cfg: types.AgentConfig{AllowedTools: all}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			svc := &agentService{personalTodo: personaltodo.NewService(nil), toolApprovalGate: approval.NewGate(nil, nil, nil)}
+			svc := &agentService{personalTodo: personaltodo.NewService(nil)}
 			model := &fakeAgentChatModel{}
 			engine, err := svc.CreateAgentEngine(test.ctx, &test.cfg, model, nil, nil, "sess-1", "msg-1")
 			require.NoError(t, err)

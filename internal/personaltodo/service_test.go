@@ -118,35 +118,26 @@ func TestLinkedIMAccountSharesOnlyOwnersTodos(t *testing.T) {
 	_, err = svc.List(other, ListFilter{})
 	require.ErrorIs(t, err, ErrForbidden)
 
-	queue := &imaccount.Confirmations{}
-	var code string
-	linked = imaccount.WithConfirmations(linked, queue, "agent-a", func(_ context.Context, key, _ string) error { code = key; return nil })
-	var created *Todo
-	require.NoError(t, imaccount.StageChange(linked, "create", "add a task", func(ctx context.Context) error {
-		var err error
-		created, err = svc.Create(ctx, CreateInput{Fields: Fields{Title: value("From Feishu")}})
-		return err
-	}))
-	require.Nil(t, created)
-	allow := func(tool string) bool { return tool == "create" }
-	require.ErrorIs(t, queue.Resolve(other, code, true, allow), imaccount.ErrConfirmation)
-	require.NoError(t, queue.Resolve(linked, code, true, allow))
-	require.ErrorIs(t, queue.Resolve(linked, code, true, allow), imaccount.ErrConfirmation)
+	created, err := svc.Create(linked, CreateInput{Fields: Fields{Title: value("From Feishu")}})
+	require.NoError(t, err)
 	read, err := svc.Get(web, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "From Feishu", read.Title)
 	_, err = svc.Get(todoContext(7, "bob"), read.ID)
 	require.ErrorIs(t, err, ErrNotFound)
-	require.NoError(t, imaccount.StageChange(linked, "delete", "delete a task", func(ctx context.Context) error {
-		return svc.Delete(ctx, read.ID, read.Revision)
-	}))
-	reassigned := imaccount.WithConfirmations(linked, queue, "agent-b", nil)
-	require.ErrorIs(t, queue.Resolve(reassigned, code, true, func(string) bool { return true }), imaccount.ErrConfirmation)
-	require.NoError(t, imaccount.StageChange(linked, "delete", "delete a task", func(ctx context.Context) error {
-		return svc.Delete(ctx, read.ID, read.Revision)
-	}))
+	require.ErrorIs(t, svc.Delete(other, read.ID, read.Revision), ErrForbidden)
+	updated, err := svc.Update(linked, read.ID, UpdateInput{Revision: read.Revision, Fields: Fields{Title: value("Edited in Feishu")}})
+	require.NoError(t, err)
+	read, err = svc.Get(web, updated.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Edited in Feishu", read.Title)
+	second, err := svc.Create(web, CreateInput{Fields: Fields{Title: value("To delete")}})
+	require.NoError(t, err)
+	require.NoError(t, svc.Delete(linked, second.ID, second.Revision))
+	_, err = svc.Get(web, second.ID)
+	require.ErrorIs(t, err, ErrNotFound)
 	require.NoError(t, store.Revoke(web, sender.ChannelID))
-	require.ErrorIs(t, queue.Resolve(linked, code, true, func(string) bool { return true }), imaccount.ErrForbidden)
+	require.ErrorIs(t, svc.Delete(linked, read.ID, read.Revision), ErrForbidden)
 	_, err = svc.Get(linked, read.ID)
 	require.ErrorIs(t, err, ErrForbidden)
 	_, err = svc.Get(web, read.ID)
