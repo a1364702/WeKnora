@@ -1,0 +1,48 @@
+name: Verify production deployment tooling
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - '.github/workflows/deploy-production.yml'
+      - '.github/workflows/publish-fork-images.yml'
+      - '.github/workflows/verify-deploy.yml'
+      - '.env.example'
+      - 'docker-compose.yml'
+      - 'frontend/Dockerfile'
+      - 'frontend/docker-entrypoint.sh'
+      - 'frontend/nginx*.conf'
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Test deployment with mocked Docker
+        run: |
+          bash -n deploy/production.sh
+          python3 -B deploy/production_test.py -v
+
+      - name: Validate the example Compose model offline
+        run: docker compose --env-file .env.example -f docker-compose.yml config --no-env-resolution -q
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Lint the deployment script and workflows
+        run: |
+          shellcheck deploy/production.sh
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.11 -shellcheck shellcheck \
+            .github/workflows/deploy-production.yml \
+            .github/workflows/publish-fork-images.yml \
+            .github/workflows/verify-deploy.yml

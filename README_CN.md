@@ -148,14 +148,19 @@ docker compose up -d    # 用新镜像重建容器
 
 ### 私有分支自动发布
 
-`a1364702/WeKnora` 的 `main` 推送会触发 **Publish WeKnora images**，通过 CI 后发布 `ghcr.io/a1364702/weknora-{app,ui,docreader}:<完整提交 SHA>`。发布镜像不会变更生产环境。首次接入生产需完成以下准备：
+`a1364702/WeKnora` 的 `main` 推送会触发 **Publish WeKnora images**。通过 CI 后，工作流发布 `ghcr.io/a1364702/weknora-{app,ui,docreader}:<完整提交 SHA>`，并上传 `weknora-release-<attempt>/release.json`，记录三张镜像的 digest。发布镜像不会变更生产环境；生产部署只接受指定成功运行的清单，只按 digest 拉取，不回退到 SHA 标签。
 
-1. 服务器需为 Linux x86_64，运行当前 Compose 项目，使用内置 PostgreSQL 和 `/data/files` 本地文件存储。部署脚本使用现有 `docker-compose.yml`、`.env` 和 `config/config.yaml`；如有额外 Compose 覆盖文件，通过 `WEKNORA_COMPOSE_OVERRIDE` 指定。不适用于 Lite 或外部数据库。保留现有 Compose 项目名、数据卷和加密密钥。
-2. 由管理员把 `deploy/production.sh` 安装到服务器上部署用户不可改写的路径。为专用 SSH 密钥设置 `restrict` 和固定部署命令，按实际路径设置 `WEKNORA_DEPLOY_DIR`，并设置 `WEKNORA_GHCR_AUTH=true` 以使用 Actions 的临时令牌拉镜像。部署命令需要访问 Docker；Docker 权限等同宿主机高权限。固定命令需保留 `SSH_ORIGINAL_COMMAND`。
+首次接入生产需完成以下准备：
+
+1. 服务器需为 Linux x86_64，使用本机 Docker、Python 3 和支持 `config --format json`、`start --wait`、`up --wait` 的 Docker Compose v2。脚本使用现有 `docker-compose.yml`、`.env` 和 `config/config.yaml`；如有额外 Compose 覆盖文件，通过 `WEKNORA_COMPOSE_OVERRIDE` 指定。仅支持同一 Compose 项目的内置 PostgreSQL 和 `/data/files` 本地文件存储，不适用于 Lite 或外部数据库。停服前会核对实际容器与候选配置的数据库、挂载和网络；不要在部署同时修改配置、挂载或手动操作 Compose。调整 PostgreSQL、存储路径、网络或数据卷需另行安排。
+2. 由管理员把 `deploy/production.sh` 和 `deploy/check_data_targets.py` 安装在同一个受保护目录，部署用户不可改写这两个文件。为专用 SSH 密钥设置 `restrict` 和固定命令，固定命令需保留 `SSH_ORIGINAL_COMMAND`。切换新版工作流前先更新服务器上的这两个文件，新版命令不接受只有 SHA 的请求。按实际路径设置 `WEKNORA_DEPLOY_DIR`；私有镜像设置 `WEKNORA_GHCR_AUTH=true` 并使用本机 `default` Docker context，以使用 Actions 临时令牌。部署账号拥有的 Docker 权限等同宿主机高权限；部署目录、父目录、Compose 配置、`.env`、引用的文件、覆盖层及 `.production-deploy/` 都不能由不受信任的用户或服务改写。
 3. GitHub 的 `production` 环境中配置变量 `DEPLOY_HOST`、`DEPLOY_USER`、可选 `DEPLOY_PORT`，以及 Secrets `DEPLOY_SSH_KEY`、`DEPLOY_SSH_KNOWN_HOSTS`。主机公钥从可信渠道核验，不要关闭 SSH 主机校验；如仓库支持，启用环境审批并限定 `main`。服务器必须可被部署 Runner 访问。
-4. 在 **Deploy WeKnora production** 中手动选择 `main`，输入通过发布流水线的完整 SHA。发布会短暂停机，并在服务器的 `.production-deploy/` 保留数据库、文件和配置备份；这些备份含敏感数据，需要定期异地备份和演练恢复。常规管理容器时须在原有 `-f` 参数后追加 `-f .production-deploy/compose.yml`，否则 Compose 会读回基础镜像配置。
+4. 在 **Deploy WeKnora production** 中手动选择 `main`，将成功发布页面 URL 中 `runs/` 后的数字填入 `release_run_id`。审批时核对验证任务摘要中的 run、attempt、提交和三个 digest。同一 run 重跑后，只接受当前成功 attempt 的清单；发布失败请重跑全部任务，不要只重跑失败任务。旧 run 未生成清单或清单已过期时，须重新完整发布。
+5. 部署会停服备份，时间取决于数据库和卷的大小。`.production-deploy/` 下保留 PostgreSQL 单库、`/data/files` 和上述主要配置文件的备份，不包含独立对象存储、其他数据库或额外引用文件。这些备份含敏感数据，需单独规划容量、保留周期、异地备份及恢复演练。常规管理已成功部署的容器时，应在原有 `-f` 参数后追加 `-f .production-deploy/compose.yml`，否则 Compose 会使用基础镜像配置。
 
-备份失败会重新启动旧容器。若已经尝试升级数据库或迁移状态不明，失败时不会自动降级或恢复数据库；值班人员应根据 `.production-deploy/interrupted` 指向的备份目录检查状态，再决定修复前进还是恢复备份。验证恢复成功后才能移除中断标记并继续发布。
+在新 App 尚未尝试启动时，备份或 docreader 更新失败会尝试恢复旧服务，恢复启动和页面检查通过才清除中断标记。一旦尝试启动新 App，即使迁移版本未变也可能已写入数据库或文件，不会自动降级或恢复数据。若记录活动覆盖层时中断，也保留中断标记，不自动切回旧容器。
+
+值班人员应根据 `.production-deploy/interrupted` 指向的备份目录，核对运行中的容器以及 `candidate.yml`、`previous.yml`、原有覆盖层备份 `active-before.yml`（若存在），再决定修复前进还是恢复备份。确认服务和活动覆盖层一致且恢复成功后才能移除标记。部署的页面和 API 冒烟检查不替代真实流量或数据恢复验证。
 
 ### 其他部署方式
 

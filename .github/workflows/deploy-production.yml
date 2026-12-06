@@ -3,42 +3,67 @@ name: Deploy WeKnora production
 on:
   workflow_dispatch:
     inputs:
-      release_commit:
-        description: Full commit SHA from a successful Publish WeKnora images run
+      release_run_id:
+        description: Numeric run ID from the successful Publish WeKnora images run URL
         required: true
         type: string
 
-permissions:
-  actions: read
-  contents: read
-  packages: read
+permissions: {}
 
 concurrency:
   group: weknora-production
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  verify:
     if: github.repository == 'a1364702/WeKnora' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      app: ${{ steps.release.outputs.app }}
+      ui: ${{ steps.release.outputs.ui }}
+      docreader: ${{ steps.release.outputs.docreader }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the successful run and download its digest manifest
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.release_run_id }}
+        run: |
+          set -o pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo 'Expected a numeric publish run ID' >&2; exit 1; }
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish-fork-images.yml" --jq .id)
+          run_info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | \
+            python3 deploy/release_manifest.py run "$RUN_ID" "$workflow_id")
+          read -r attempt commit <<< "$run_info"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "weknora-release-$attempt" \
+            --dir "$RUNNER_TEMP/release"
+          digests=$(python3 deploy/release_manifest.py read "$RUN_ID" "$attempt" "$commit" "$RUNNER_TEMP/release")
+          printf 'commit=%s\n%s\n' "$commit" "$digests" >> "$GITHUB_OUTPUT"
+          printf "Publish run \`%s\`, attempt \`%s\`, commit \`%s\`\n\n\`\`\`text\n%s\n\`\`\`\n" \
+            "$RUN_ID" "$attempt" "$commit" "$digests" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: verify
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      packages: read
     steps:
-      - name: Verify the release passed CI and published every image
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ inputs.release_commit }}
-        run: |
-          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA' >&2; exit 1; }
-          published=$(gh api --paginate --method GET \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/publish-fork-images.yml/runs" \
-            -f branch=main -f head_sha="$RELEASE_SHA" \
-            --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .head_sha')
-          grep -Fxq -- "$RELEASE_SHA" <<< "$published" || { echo 'No successful publish run for this commit' >&2; exit 1; }
-
       - name: Request the restricted deployment command
         env:
-          RELEASE_SHA: ${{ inputs.release_commit }}
+          RELEASE_SHA: ${{ needs.verify.outputs.commit }}
+          APP_DIGEST: ${{ needs.verify.outputs.app }}
+          UI_DIGEST: ${{ needs.verify.outputs.ui }}
+          DOCREADER_DIGEST: ${{ needs.verify.outputs.docreader }}
           SSH_HOST: ${{ vars.DEPLOY_HOST }}
           SSH_PORT: ${{ vars.DEPLOY_PORT || '22' }}
           SSH_USER: ${{ vars.DEPLOY_USER }}
@@ -47,6 +72,9 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
         run: |
           [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          for digest in "$APP_DIGEST" "$UI_DIGEST" "$DOCREADER_DIGEST"; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          done
           [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$SSH_PORT" =~ ^[0-9]{1,5}$ ]]
           [[ -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]]
           umask 077
@@ -58,4 +86,4 @@ jobs:
             -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ClearAllForwardings=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
-            -- "$SSH_HOST" "deploy $RELEASE_SHA"
+            -- "$SSH_HOST" "deploy $RELEASE_SHA $APP_DIGEST $UI_DIGEST $DOCREADER_DIGEST"

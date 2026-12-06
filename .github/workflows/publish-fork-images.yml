@@ -27,13 +27,7 @@ jobs:
 
   deploy-ci:
     if: github.repository == 'a1364702/WeKnora' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: bash -n deploy/production.sh && python3 deploy/production_test.py
+    uses: ./.github/workflows/verify-deploy.yml
 
   publish:
     needs: [app-ci, frontend-ci, docreader-ci, deploy-ci]
@@ -82,6 +76,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v7
+        id: image
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -99,3 +94,39 @@ jobs:
             VITE_FRONTEND_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=fork-${{ matrix.image }}
           cache-to: type=gha,scope=fork-${{ matrix.image }},mode=max
+
+      - name: Record the digest returned by the image build
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$IMAGE_DIGEST" > "$RUNNER_TEMP/digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weknora-digest-${{ github.run_attempt }}-${{ matrix.image }}
+          path: ${{ runner.temp }}/digest
+          if-no-files-found: error
+          retention-days: 7
+
+  release-manifest:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: weknora-digest-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/digests
+      - name: Assemble the release manifest from this attempt only
+        run: |
+          python3 deploy/release_manifest.py write "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/digests" > "$RUNNER_TEMP/release.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weknora-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release.json
+          if-no-files-found: error
+          retention-days: 90
