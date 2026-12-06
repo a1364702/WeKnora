@@ -479,7 +479,7 @@ func (h *IMHandler) IMCallback(c *gin.Context) {
 	writeIMCallbackACK(c, channel.Platform)
 
 	// Detach from gin request context
-	asyncCtx := context.WithoutCancel(ctx)
+	asyncCtx := im.WithVerifiedWebhook(context.WithoutCancel(ctx), channel)
 
 	// Process message asynchronously
 	go func() {

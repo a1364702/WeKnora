@@ -162,16 +162,6 @@ test('a due date change only clears the old reminder, not a replacement', () => 
   assert.equal(todoReminderState({ ...todo, status: 'completed' }, todo.due_date, original).completed, true)
 })
 
-test('an already-triggered reminder needs a new time to opt into IM, but not to opt out', () => {
-  const todo = { ...task('linked'), remind_at: '2026-12-05T09:00:00Z', reminder_sent_at: '2026-12-05T09:00:05Z' }
-  const original = toLocalReminder(todo.remind_at)
-  const replacement = toLocalReminder('2026-12-06T09:00:00Z')
-  assert.equal(todoReminderState(todo, '', original).cannotEnableIM, true)
-  assert.equal(todoReminderState(todo, '', replacement).cannotEnableIM, false)
-  assert.equal(todoReminderState({ ...todo, remind_via_im: true }, '', original).cannotEnableIM, false)
-  assert.equal(todoReminderState({ ...todo, reminder_sent_at: null }, '', original).cannotEnableIM, false)
-})
-
 test('a direct link resolves once the account becomes ready', async (testContext) => {
   const { accountId, page, scope } = setup({}, 'linked', '')
   testContext.after(() => scope.stop())

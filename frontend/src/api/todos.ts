@@ -28,6 +28,10 @@ export interface TodoFields {
   source_url?: string
 }
 
+interface TodoPreferences {
+  receive_im_reminders: boolean
+}
+
 type TodoResponse<T> =
   | { success: true; data: T }
   | { success: false; message?: string; error?: { message?: string } | string }
@@ -71,4 +75,16 @@ export const todoApi = {
 
 export async function deleteTodo(id: string, revision: number, signal: AbortSignal, expectedUserId: string) {
   await del(`${base}/${encodeURIComponent(id)}`, undefined, { params: { revision }, signal, expectedUserId })
+}
+
+// 提醒接收偏好属于账号，请求只校验账号，不限制当前空间。
+export const todoPreferencesApi = {
+  async get(signal: AbortSignal, expectedUserId: string) {
+    return unwrap(await get<TodoResponse<TodoPreferences>>(`${base}/preferences`, { signal, expectedUserId }))
+  },
+  async update(receiveIMReminders: boolean, signal: AbortSignal, expectedUserId: string) {
+    return unwrap(await patch<TodoResponse<TodoPreferences>>(`${base}/preferences`, {
+      receive_im_reminders: receiveIMReminders,
+    }, { signal, expectedUserId }))
+  },
 }

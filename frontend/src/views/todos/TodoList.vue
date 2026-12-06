@@ -103,13 +103,6 @@
           </label>
         </div>
         <p v-if="reminderState.clearsOldReminder" class="todo-form__hint" role="status">{{ t('todos.dueClearsReminder') }}</p>
-        <t-checkbox v-if="!reminderState.completed && draft.reminder && !reminderState.clearsOldReminder"
-          v-model="draft.remindViaIM" :disabled="writing || reminderState.cannotEnableIM">
-          {{ t('todos.remindViaIM') }}
-        </t-checkbox>
-        <p v-if="reminderState.cannotEnableIM && !reminderState.clearsOldReminder" class="todo-form__hint" role="status">
-          {{ t('todos.reminderAlreadyTriggered') }}
-        </p>
         <p v-if="editorError" class="todo-form__error" role="alert">{{ editorError }}</p>
         <div class="todo-form__actions">
           <t-button variant="outline" theme="default" :disabled="writing" @click="closeEditor">{{ t('common.cancel') }}</t-button>
@@ -136,7 +129,7 @@ import { generateRandomString } from '@/utils'
 import { TODO_BEFORE_TENANT_RELOAD } from '@/utils/tenantSwitch'
 import { toLocalReminder, todoErrorStatus, todoReminderState, useTodoPage } from './useTodoPage'
 
-const emptyDraft = { title: '', notes: '', due: '', reminder: '', remindViaIM: false }
+const emptyDraft = { title: '', notes: '', due: '', reminder: '' }
 type DeleteConfirmation = { todo: Todo; expectedUserId: string }
 type CreateAttempt = { payload: string; key: string }
 type SwitchState = {
@@ -253,7 +246,6 @@ function openEditor(todo: Todo | null = null) {
   editing.value = todo
   Object.assign(draft, {
     title: todo?.title ?? '', notes: todo?.notes ?? '', due: todo?.due_date ?? '', reminder: toLocalReminder(todo?.remind_at),
-    remindViaIM: todo?.remind_via_im ?? false,
   })
   editorError.value = ''
   editorBlocked.value = false
@@ -288,7 +280,7 @@ function save() {
   editorError.value = ''
   const todo = editing.value
   const fields: TodoFields = { title: draft.title.trim(), notes: draft.notes, due_date: draft.due }
-  const { completed, unchanged, clearsOldReminder, cannotEnableIM } = reminderState.value
+  const { completed, unchanged, clearsOldReminder } = reminderState.value
   if (!completed) {
     const reminder = clearsOldReminder ? '' : draft.reminder
     if (!unchanged || clearsOldReminder) {
@@ -303,8 +295,6 @@ function save() {
         fields.remind_at = ''
       }
     }
-    const remindViaIM = !!reminder && !cannotEnableIM && draft.remindViaIM
-    if (remindViaIM !== (todo?.remind_via_im ?? false)) fields.remind_via_im = remindViaIM
   }
   const onError = (error: unknown) => {
     const status = todoErrorStatus(error)
@@ -323,11 +313,8 @@ function save() {
     const payload = JSON.stringify(fields)
     if (createAttempt?.payload !== payload) createAttempt = { payload, key: generateRandomString(24) }
     const key = createAttempt.key
-    const expectedTenantId = fields.remind_via_im ? auth.effectiveTenantId ?? undefined : undefined
     void write(
-      (signal, expectedUserId) => todoApi.create(
-        { ...fields, idempotency_key: key }, signal, expectedUserId, expectedTenantId,
-      ),
+      (signal, expectedUserId) => todoApi.create({ ...fields, idempotency_key: key }, signal, expectedUserId),
       closeEditor,
       onError,
     )

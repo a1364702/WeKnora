@@ -86,14 +86,15 @@ func parseGatewayPayload(payload *gatewayPayload) (*im.IncomingMessage, error) {
 func parseC2CMessage(event *messageEvent) *im.IncomingMessage {
 	userID := firstNonEmpty(event.Author.UserOpenID, event.Author.ID)
 	return &im.IncomingMessage{
-		Platform:    im.PlatformQQBot,
-		MessageType: im.MessageTypeText,
-		UserID:      userID,
-		UserName:    event.Author.Username,
-		ChatID:      "",
-		ChatType:    im.ChatTypeDirect,
-		Content:     strings.TrimSpace(event.Content),
-		MessageID:   event.ID,
+		Platform:            im.PlatformQQBot,
+		MessageType:         im.MessageTypeText,
+		UserID:              userID,
+		UserName:            event.Author.Username,
+		ChatID:              "",
+		ChatType:            im.ChatTypeDirect,
+		VerifiedPrivateChat: true,
+		Content:             strings.TrimSpace(event.Content),
+		MessageID:           event.ID,
 		Extra: map[string]string{
 			extraKeyMessageID: event.ID,
 			extraKeyChatKind:  "c2c",

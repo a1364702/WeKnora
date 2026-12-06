@@ -40,6 +40,26 @@ func (handler *PersonalTodoHandler) Get(c *gin.Context) {
 	writeTodoResponse(c, http.StatusOK, todo, err)
 }
 
+func (handler *PersonalTodoHandler) GetPreferences(c *gin.Context) {
+	preferences, err := handler.todos.GetPreferences(c.Request.Context())
+	writeTodoResponse(c, http.StatusOK, preferences, err)
+}
+
+func (handler *PersonalTodoHandler) UpdatePreferences(c *gin.Context) {
+	var input struct {
+		ReceiveIMReminders *bool `json:"receive_im_reminders"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+	if err := c.ShouldBindJSON(&input); err != nil || input.ReceiveIMReminders == nil {
+		_ = c.Error(errors.NewBadRequestError("receive_im_reminders must be a boolean"))
+		return
+	}
+	preferences, err := handler.todos.SetPreferences(c.Request.Context(), personaltodo.Preferences{
+		ReceiveIMReminders: *input.ReceiveIMReminders,
+	})
+	writeTodoResponse(c, http.StatusOK, preferences, err)
+}
+
 func (handler *PersonalTodoHandler) Create(c *gin.Context) {
 	var input personaltodo.CreateInput
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024)

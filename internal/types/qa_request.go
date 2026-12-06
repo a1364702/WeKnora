@@ -209,8 +209,7 @@ type QARequest struct {
 	// wait synchronously.
 	Suspendable bool
 	// Mode says whether anyone can answer a prompt the agent raises, such as
-	// an ask_user question or a tool approval. Empty is unattended: API-key,
-	// IM and MCP-server callers cannot answer prompts.
+	// an ask_user question or a tool approval. Empty is unattended.
 	Mode RunMode
 	// GrantSessionID is the session whose "allow for this session" grants
 	// the run uses: the root conversation for a delegated child, empty for

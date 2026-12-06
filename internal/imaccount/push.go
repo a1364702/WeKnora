@@ -71,6 +71,23 @@ func pushLinks(db *gorm.DB) *gorm.DB {
 		Where("c.platform <> 'feishu' OR " + officialFeishu)
 }
 
+// ReminderTenant 优先使用待办来源空间；只有唯一可用空间时才跨空间投递。
+func ReminderTenant(db *gorm.DB, ownerUserID string, preferred uint64) (uint64, error) {
+	var tenants []uint64
+	err := pushLinks(db).Where("a.owner_user_id = ?", ownerUserID).
+		Group("a.tenant_id").Order(clause.OrderBy{Expression: clause.Expr{
+		SQL: "CASE WHEN a.tenant_id = ? THEN 0 ELSE 1 END", Vars: []any{preferred},
+	}}).
+		Limit(2).Pluck("a.tenant_id", &tenants).Error
+	if err != nil || len(tenants) == 0 {
+		return 0, err
+	}
+	if tenants[0] == preferred || len(tenants) == 1 {
+		return tenants[0], nil
+	}
+	return 0, nil
+}
+
 func deliveryLink(db *gorm.DB) *gorm.DB {
 	return pushLinks(db).Select("1").Where(`a.tenant_id = im_push_outbox.tenant_id
 		AND a.channel_id = im_push_outbox.channel_id AND a.platform = im_push_outbox.platform
@@ -128,19 +145,24 @@ func encodePushContent(title, details string) (string, error) {
 }
 
 // RefreshReminderPush 更新待发卡片正文，不重置重试次数或已送达卡片的确认状态。
-func RefreshReminderPush(tx *gorm.DB, tenantID uint64, ownerUserID, sourceKey, title, details string) error {
+func RefreshReminderPush(tx *gorm.DB, ownerUserID, sourceKey, title, details string) error {
 	content, err := encodePushContent(title, details)
 	if err != nil {
 		return err
 	}
 	return tx.Model(&PushDelivery{}).
-		Where("tenant_id = ? AND owner_user_id = ? AND source_key = ?", tenantID, ownerUserID, sourceKey).
+		Where("owner_user_id = ? AND source_key = ?", ownerUserID, sourceKey).
 		Where("reminder_confirmed_at IS NULL AND reminder_sequence BETWEEN 1 AND ?", maxReminderCards).
 		UpdateColumn("content", content).Error
 }
 
-func CancelPush(tx *gorm.DB, tenantID uint64, ownerUserID, sourceKey string) error {
-	return tx.Where("tenant_id = ? AND owner_user_id = ? AND source_key = ?", tenantID, ownerUserID, sourceKey).
+func CancelPush(tx *gorm.DB, ownerUserID, sourceKey string) error {
+	return tx.Where("owner_user_id = ? AND source_key = ?", ownerUserID, sourceKey).
+		Delete(&PushDelivery{}).Error
+}
+
+func CancelPendingTodoPushes(tx *gorm.DB, ownerUserID string) error {
+	return tx.Where("owner_user_id = ? AND source_key LIKE 'todo:%' AND reminder_confirmed_at IS NULL", ownerUserID).
 		Delete(&PushDelivery{}).Error
 }
 
@@ -283,10 +305,12 @@ func (store *Store) ConfirmReminder(ctx context.Context, sender Sender, reminder
 
 func ReminderConfirmedAt(db *gorm.DB, tenantID uint64, ownerUserID, sourceKey string) (*time.Time, error) {
 	var receipt PushDelivery
-	err := db.Select("reminder_confirmed_at").Where(
-		"tenant_id = ? AND owner_user_id = ? AND source_key = ? AND reminder_confirmed_at IS NOT NULL",
-		tenantID, ownerUserID, sourceKey,
-	).Order("reminder_confirmed_at DESC").Take(&receipt).Error
+	query := db.Select("reminder_confirmed_at").Where(
+		"owner_user_id = ? AND source_key = ? AND reminder_confirmed_at IS NOT NULL", ownerUserID, sourceKey)
+	if tenantID != 0 {
+		query = query.Where("tenant_id = ?", tenantID)
+	}
+	err := query.Order("reminder_confirmed_at DESC").Take(&receipt).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}

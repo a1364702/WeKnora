@@ -581,6 +581,17 @@ export default {
     }
   },
   settings: {
+    todos: {
+      description: '提醒時間按待辦個別設定，也可以選擇是否透過 IM 接收提醒。',
+      inAppTitle: '站內提醒',
+      inAppDescription: '新增或編輯待辦時設定提醒時間。時間一到，若待辦尚未完成，通知鈴鐺中會收到提醒。',
+      openTodos: '開啟待辦',
+      imTitle: '接收 IM 提醒',
+      receiveIMDescription: '此設定適用於帳號下的所有空間。開啟後，已設定時間的提醒也可傳送至已連結的私訊。沒有符合條件的私訊時，仍會收到站內提醒。',
+      imDescription: '若要連結帳號，請在 IM 整合中開啟已啟用的飛書 WebSocket 管道，選擇「{personalAccount}」。',
+      preferenceLoadFailed: '無法載入提醒偏好。',
+      manageIM: '開啟 IM 整合',
+    },
     modelManagement: '模型管理',
     webSearchConfig: '網路搜尋',
     autoCheckUpdate: '自動下載更新',

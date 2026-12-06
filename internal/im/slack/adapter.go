@@ -153,7 +153,9 @@ func (a *Adapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, error) {
 			if threadTs == "" {
 				threadTs = ev.TimeStamp
 			}
-			return parseIncomingMessage(ev.User, ev.Channel, ev.Text, threadTs, im.ChatTypeGroup, files), nil
+			incoming := parseIncomingMessage(ev.User, ev.Channel, ev.Text, threadTs, im.ChatTypeGroup, files)
+			incoming.MessageID = ev.TimeStamp
+			return incoming, nil
 		case *slackevents.MessageEvent:
 			if ev.BotID != "" || (ev.SubType != "" && ev.SubType != "file_share") {
 				return nil, nil
@@ -166,7 +168,10 @@ func (a *Adapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, error) {
 			if threadTs == "" {
 				threadTs = ev.TimeStamp
 			}
-			return parseIncomingMessage(ev.User, ev.Channel, ev.Text, threadTs, chatType, files), nil
+			incoming := parseIncomingMessage(ev.User, ev.Channel, ev.Text, threadTs, chatType, files)
+			incoming.MessageID = ev.TimeStamp
+			incoming.VerifiedPrivateChat = ev.ChannelType == "im"
+			return incoming, nil
 		}
 	}
 

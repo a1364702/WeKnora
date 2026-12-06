@@ -121,6 +121,14 @@
           <AssistantSettings />
         </div>
 
+        <div v-if="currentSection === 'todos'" class="section">
+          <TodoSettings
+            :im-available="!!imNavItem"
+            @open-todos="openTodoList"
+            @open-im="imNavItem && handleNavClick(imNavItem)"
+          />
+        </div>
+
         <!-- 我的记忆（个人记忆管理） -->
         <div v-if="currentSection === 'mymemory'" class="section">
           <MemorySettings />
@@ -235,6 +243,7 @@ import CredentialVaultSettings from './CredentialVaultSettings.vue'
 import MemoryWorkspaceSettings from './MemoryWorkspaceSettings.vue'
 import DefaultSettings from './DefaultSettings.vue'
 import AssistantSettings from './AssistantSettings.vue'
+import TodoSettings from './TodoSettings.vue'
 import VectorStoreSettings from './VectorStoreSettings.vue'
 import ParserEngineSettings from './ParserEngineSettings.vue'
 import StorageBackendSettings from './StorageBackendSettings.vue'
@@ -393,6 +402,7 @@ const navItems = computed(() => {
     { key: 'userprofile', icon: 'user', label: t('userProfile.title') },
     { key: 'mymemory', icon: 'bookmark', label: t('memorySettings.title') },
     { key: 'assistant', icon: 'assistant', label: t('assistantSettings.title') },
+    { key: 'todos', icon: 'task', label: t('todos.title') },
     { key: 'envvars', icon: 'key', label: envNavLabel() },
     { key: 'credentialvault', icon: 'lock-on', label: t('credentialVault.title') },
     { key: 'tenant', icon: 'user-circle', label: t('settings.tenantInfo') },
@@ -408,6 +418,8 @@ const navItems = computed(() => {
   return all.filter((it) => canSeeSection(it.key) && isSectionSupported(it.key))
 })
 
+const imNavItem = computed(() => navItems.value.find((item) => item.key === integrationSectionKey('im')))
+
 const navGroups = computed<NavGroup[]>(() => {
   const itemMap = new Map(navItems.value.map((item) => [item.key, item]))
   const pickItems = (keys: string[]) => keys.map((key) => itemMap.get(key)).filter(Boolean) as NavItem[]
@@ -419,7 +431,7 @@ const navGroups = computed<NavGroup[]>(() => {
     {
       key: 'account',
       label: t('settings.navGroups.account'),
-      items: pickItems(['general', 'userprofile', 'assistant', 'mymemory', 'envvars', 'credentialvault']),
+      items: pickItems(['general', 'userprofile', 'assistant', 'todos', 'mymemory', 'envvars', 'credentialvault']),
     },
     {
       key: 'workspace',
@@ -530,6 +542,11 @@ const handleClose = () => {
       }
     }
   }
+}
+
+function openTodoList() {
+  uiStore.closeSettings()
+  void router.push({ name: 'todoList' })
 }
 
 // Existing in-product shortcuts can still call openSettings; moved tools

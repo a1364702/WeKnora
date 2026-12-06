@@ -37,3 +37,7 @@ test('system administration settings stay explicitly system-admin-only', () => {
     ['system-global', 'model-catalog', 'runtime-queues', 'platform-api-keys', 'system-audit-log'],
   )
 })
+
+test('personal to-do settings are visible to every workspace member', () => {
+  assert.equal(SETTINGS_SECTION_MIN_ROLE.todos, 'viewer')
+})

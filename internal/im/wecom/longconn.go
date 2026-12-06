@@ -640,6 +640,7 @@ func (c *LongConnClient) handleCallback(ctx context.Context, conn *ws.Conn, fram
 		}
 	}
 
+	incoming.VerifiedPrivateChat = msg.ChatType == "single"
 	if err := c.handler(ctx, incoming); err != nil {
 		logger.Errorf(ctx, "[WeCom] Handle message error: %v", err)
 	}

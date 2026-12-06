@@ -424,7 +424,10 @@ func (g *Gate) awaitToolApproval(ctx context.Context, req PendingRequest) (Decis
 	}
 	wait, fallback := g.timeout, g.timeout
 	var suspend *hitl.SuspendSpec
-	if req.Snapshot != nil {
+	if mode == types.RunModeIMApproval {
+		wait = min(wait, 2*time.Minute)
+	}
+	if req.Snapshot != nil && mode != types.RunModeIMApproval {
 		wait = g.hotWait
 		suspend = &hitl.SuspendSpec{Snapshot: req.Snapshot, SnapshotVersion: req.SnapshotVersion}
 	}

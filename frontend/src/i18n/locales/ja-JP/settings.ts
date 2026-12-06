@@ -59,6 +59,17 @@ export default {
     }
   },
   settings: {
+    todos: {
+      description: 'リマインダーの日時は ToDo ごとに設定します。IM でも通知を受け取るかどうかを選べます。',
+      inAppTitle: 'アプリ内リマインダー',
+      inAppDescription: 'ToDo を作成または編集するときにリマインダーの日時を設定します。その時点で ToDo が未完了の場合は、通知ベルにリマインダーが表示されます。',
+      openTodos: 'ToDo を開く',
+      imTitle: 'IM でリマインダーを受け取る',
+      receiveIMDescription: 'この設定はすべてのワークスペースに適用されます。有効にすると、設定したリマインダーを連携済みのダイレクトチャットでも受け取れます。対象のチャットがなくても、アプリ内には表示されます。',
+      imDescription: 'アカウントを連携するには、IM 連携で有効な Feishu WebSocket チャネルを開き、「{personalAccount}」を選択します。',
+      preferenceLoadFailed: 'リマインダーの設定を読み込めませんでした。',
+      manageIM: 'IM 連携を開く',
+    },
     modelManagement: 'モデル管理',
     webSearchConfig: 'Web検索',
     autoCheckUpdate: '更新の自動ダウンロード',

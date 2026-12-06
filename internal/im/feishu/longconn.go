@@ -29,6 +29,7 @@ type LongConnClient struct {
 	region            Region
 	appID             string
 	trustedPersonal   bool
+	trustedApproval   bool
 	wsClient          *larkws.Client
 	botOpenIDProvider botOpenIDProvider
 }
@@ -43,6 +44,7 @@ func NewLongConnClient(
 	botOpenIDProvider botOpenIDProvider,
 	handler MessageHandler,
 	confirmReminder im.AccountReminderConfirmer,
+	resolveApproval ...func(context.Context, string, string, bool) error,
 ) *LongConnClient {
 	client := &LongConnClient{
 		region:            region,
@@ -56,7 +58,8 @@ func NewLongConnClient(
 		apiBaseURL = region.OpenBaseURL
 	}
 	client.trustedPersonal = region.Platform == im.PlatformFeishu && imaccount.IsOfficialFeishuAPIOrigin(apiBaseURL)
-	eventHandler := client.newEventDispatcher(handler, confirmReminder)
+	client.trustedApproval = client.trustedPersonal || (region.Platform == im.PlatformLark && apiBaseURL == larkOpenBaseURL)
+	eventHandler := client.newEventDispatcher(handler, confirmReminder, resolveApproval...)
 
 	// WithDomain points the SDK at the region's cloud (open.feishu.cn by
 	// default). apiBaseURL overrides it for deployments that reach Feishu
@@ -72,13 +75,17 @@ func NewLongConnClient(
 	return client
 }
 
-// newEventDispatcher 将长连接的消息和提醒卡片回执分开处理。
+// newEventDispatcher 分发长连接消息和卡片回调；只有可信连接能处理个人卡片。
 func (c *LongConnClient) newEventDispatcher(
 	handler MessageHandler,
 	confirmReminder im.AccountReminderConfirmer,
+	resolveApproval ...func(context.Context, string, string, bool) error,
 ) *dispatcher.EventDispatcher {
+	var resolve func(context.Context, string, string, bool) error
 	if !c.trustedPersonal {
 		confirmReminder = nil
+	} else if len(resolveApproval) > 0 {
+		resolve = resolveApproval[0]
 	}
 	// 长连接不需要用于 Webhook 验签和解密的令牌及密钥。
 	return dispatcher.NewEventDispatcher("", "").
@@ -86,6 +93,9 @@ func (c *LongConnClient) newEventDispatcher(
 			msg := convertEvent(c.region, c.botOpenID(ctx), event)
 			if msg == nil {
 				return nil
+			}
+			if msg.VerifiedFeishuPrivate && c.trustedApproval {
+				msg.VerifiedPrivateChat = true
 			}
 			if msg.VerifiedFeishuPrivate {
 				msg.VerifiedFeishuPrivate = c.trustedPersonal
@@ -95,7 +105,7 @@ func (c *LongConnClient) newEventDispatcher(
 			}
 			return handler(ctx, msg)
 		}).
-		OnP2CardActionTrigger(reminderCardActionHandler(confirmReminder))
+		OnP2CardActionTrigger(personalCardActionHandler(confirmReminder, resolve))
 }
 
 // Start begins the WebSocket long connection. It blocks until ctx is cancelled.

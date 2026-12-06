@@ -750,14 +750,16 @@ func (s *agentService) registerPersonalTodoTools(
 	allowed := tools.EffectiveAllowedTools(cfg.AllowedTools)
 	accessLevel := cfg.AssistantAccess
 	var gate approval.BuiltinApproval
-	if imaccount.HasLinkedAccount(ctx) {
-		// IM 会话仍受空间权限上限约束；待办工具审批尚未接入 IM 卡片回调。
+	linkedIM := imaccount.HasLinkedAccount(ctx)
+	if linkedIM {
+		// IM 会话仍受空间权限上限约束。
 		var assistantConfig *types.AssistantConfig
 		if tenant, ok := ctx.Value(types.TenantInfoContextKey).(*types.Tenant); ok && tenant != nil {
 			assistantConfig = tenant.AssistantConfig
 		}
 		accessLevel = assistantConfig.EffectiveAccessLevel(accessLevel)
-	} else {
+	}
+	if !linkedIM || types.RunModeFromContext(ctx) == types.RunModeIMApproval {
 		gate, _ = s.toolApprovalGate.(approval.BuiltinApproval)
 	}
 

@@ -53,6 +53,10 @@ test('settings nav writes section, and keeps a system-settings panel only there'
     }),
     { section: 'integration-api', agentId: 'agt_1' },
   )
+  assert.deepEqual(
+    buildSettingsRouteQuery('todos', { section: 'integration-im', agentId: 'agt_1' }),
+    { section: 'todos' },
+  )
 })
 
 test('legacy api / integrations / bare-tab query strings normalize to nav keys', () => {
@@ -67,6 +71,7 @@ test('legacy api / integrations / bare-tab query strings normalize to nav keys',
   assert.equal(normalizeSettingsSection('integrations'), 'integration-im')
   assert.equal(normalizeSettingsSection('integration-chrome'), 'integration-chrome')
   assert.equal(normalizeSettingsSection('system-global'), 'system-global')
+  assert.equal(normalizeSettingsSection('todos'), 'todos')
   assert.equal(isIntegrationSection('integration-chrome'), true)
   assert.equal(isIntegrationSection('integration-cli'), true)
   assert.equal(isIntegrationSection('models'), false)

@@ -205,13 +205,14 @@ func (c *LongPollClient) parseMessage(msg *weixinMessage) *im.IncomingMessage {
 			return nil
 		}
 		return &im.IncomingMessage{
-			Platform:    im.PlatformWeChat,
-			MessageType: im.MessageTypeText,
-			UserID:      msg.FromUserID,
-			ChatType:    im.ChatTypeDirect,
-			Content:     content,
-			MessageID:   fmt.Sprintf("%d", msg.MessageID),
-			Extra:       map[string]string{"context_token": contextToken},
+			Platform:            im.PlatformWeChat,
+			MessageType:         im.MessageTypeText,
+			UserID:              msg.FromUserID,
+			ChatType:            im.ChatTypeDirect,
+			VerifiedPrivateChat: msg.MessageType == 1,
+			Content:             content,
+			MessageID:           fmt.Sprintf("%d", msg.MessageID),
+			Extra:               map[string]string{"context_token": contextToken},
 		}
 
 	case 2: // IMAGE
@@ -233,13 +234,14 @@ func (c *LongPollClient) parseMessage(msg *weixinMessage) *im.IncomingMessage {
 			aesKey = item.ImageItem.Media.AESKey
 		}
 		return &im.IncomingMessage{
-			Platform:    im.PlatformWeChat,
-			MessageType: im.MessageTypeImage,
-			UserID:      msg.FromUserID,
-			ChatType:    im.ChatTypeDirect,
-			MessageID:   fmt.Sprintf("%d", msg.MessageID),
-			FileKey:     downloadURL,
-			FileName:    fmt.Sprintf("%d.png", msg.MessageID),
+			Platform:            im.PlatformWeChat,
+			MessageType:         im.MessageTypeImage,
+			UserID:              msg.FromUserID,
+			ChatType:            im.ChatTypeDirect,
+			VerifiedPrivateChat: msg.MessageType == 1,
+			MessageID:           fmt.Sprintf("%d", msg.MessageID),
+			FileKey:             downloadURL,
+			FileName:            fmt.Sprintf("%d.png", msg.MessageID),
 			Extra: map[string]string{
 				"context_token": contextToken,
 				"aes_key":       aesKey,
@@ -249,13 +251,14 @@ func (c *LongPollClient) parseMessage(msg *weixinMessage) *im.IncomingMessage {
 	case 3: // VOICE (speech-to-text)
 		if item.VoiceItem != nil && item.VoiceItem.Text != "" {
 			return &im.IncomingMessage{
-				Platform:    im.PlatformWeChat,
-				MessageType: im.MessageTypeText,
-				UserID:      msg.FromUserID,
-				ChatType:    im.ChatTypeDirect,
-				Content:     strings.TrimSpace(item.VoiceItem.Text),
-				MessageID:   fmt.Sprintf("%d", msg.MessageID),
-				Extra:       map[string]string{"context_token": contextToken},
+				Platform:            im.PlatformWeChat,
+				MessageType:         im.MessageTypeText,
+				UserID:              msg.FromUserID,
+				ChatType:            im.ChatTypeDirect,
+				VerifiedPrivateChat: msg.MessageType == 1,
+				Content:             strings.TrimSpace(item.VoiceItem.Text),
+				MessageID:           fmt.Sprintf("%d", msg.MessageID),
+				Extra:               map[string]string{"context_token": contextToken},
 			}
 		}
 		return nil
@@ -279,14 +282,15 @@ func (c *LongPollClient) parseMessage(msg *weixinMessage) *im.IncomingMessage {
 			fmt.Sscanf(item.FileItem.Len, "%d", &fileSize)
 		}
 		return &im.IncomingMessage{
-			Platform:    im.PlatformWeChat,
-			MessageType: im.MessageTypeFile,
-			UserID:      msg.FromUserID,
-			ChatType:    im.ChatTypeDirect,
-			MessageID:   fmt.Sprintf("%d", msg.MessageID),
-			FileKey:     downloadURL,
-			FileName:    fileName,
-			FileSize:    fileSize,
+			Platform:            im.PlatformWeChat,
+			MessageType:         im.MessageTypeFile,
+			UserID:              msg.FromUserID,
+			ChatType:            im.ChatTypeDirect,
+			VerifiedPrivateChat: msg.MessageType == 1,
+			MessageID:           fmt.Sprintf("%d", msg.MessageID),
+			FileKey:             downloadURL,
+			FileName:            fileName,
+			FileSize:            fileSize,
 			Extra: map[string]string{
 				"context_token": contextToken,
 				"aes_key":       item.FileItem.Media.AESKey,

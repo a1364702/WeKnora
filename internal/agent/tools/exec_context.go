@@ -35,8 +35,7 @@ type ToolExecContext struct {
 	// it raised, now answered. The tool acts on the answer instead of
 	// raising the prompt again.
 	Answered *types.AgentPrompt
-	// Mode says whether the client can show and answer prompts; IM and
-	// MCP-server runs have no such surface.
+	// Mode says whether the client can show and answer prompts.
 	Mode types.RunMode
 }
 

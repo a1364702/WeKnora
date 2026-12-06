@@ -59,6 +59,17 @@ export default {
     }
   },
   settings: {
+    todos: {
+      description: 'Set a reminder time on each task and choose whether to also receive reminders in IM.',
+      inAppTitle: 'In-app reminders',
+      inAppDescription: 'Set a reminder time when creating or editing a task. If the task is still open at that time, a reminder appears in the notification bell.',
+      openTodos: 'Open To-dos',
+      imTitle: 'Receive reminders in IM',
+      receiveIMDescription: 'This setting applies across workspaces. When enabled, scheduled reminders can also arrive in a linked direct chat. Without an eligible chat, reminders still appear in the app.',
+      imDescription: 'To link your account, open an enabled Feishu WebSocket channel in IM Integration and select “{personalAccount}”.',
+      preferenceLoadFailed: 'Could not load your reminder preference.',
+      manageIM: 'Open IM Integration',
+    },
     modelManagement: 'Model Management',
     webSearchConfig: 'Web Search',
     autoCheckUpdate: 'Auto Download Updates',

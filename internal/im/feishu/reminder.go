@@ -21,7 +21,7 @@ const (
 func (a *Adapter) SendAccountReminder(
 	ctx context.Context, recipientID, deliveryID, reminderID, title, details string,
 ) (string, error) {
-	if !validReminderRecipient(recipientID) {
+	if !validPersonalOpenID(recipientID) {
 		return "", fmt.Errorf("invalid Feishu reminder recipient")
 	}
 	if strings.TrimSpace(deliveryID) == "" || !validReminderID(reminderID) {
@@ -145,7 +145,7 @@ func reminderCard(title, details, reminderID string) map[string]any {
 	}
 }
 
-func validReminderRecipient(recipientID string) bool {
+func validPersonalOpenID(recipientID string) bool {
 	return len(recipientID) > len("ou_") && strings.HasPrefix(recipientID, "ou_") && feishuSafePathParam(recipientID)
 }
 
@@ -161,36 +161,36 @@ func reminderCardActionHandler(confirm im.AccountReminderConfirmer) func(
 		ctx context.Context, event *callback.CardActionTriggerEvent,
 	) (*callback.CardActionTriggerResponse, error) {
 		if event == nil || event.Event == nil || event.Event.Action == nil || event.Event.Operator == nil {
-			return reminderActionToast("error", "无效的待办确认请求"), nil
+			return cardActionToast("error", "无效的待办确认请求"), nil
 		}
 
 		action := event.Event.Action
 		kind, _ := action.Value["action"].(string)
 		if action.Tag != "button" || kind != confirmReminderAction {
-			return reminderActionToast("error", "无效的待办确认请求"), nil
+			return cardActionToast("error", "无效的待办确认请求"), nil
 		}
 
 		// 收件人取自飞书回调的操作者，而不是按钮自带的值。
 		reminderID, idOK := action.Value["reminder_id"].(string)
 		recipientID := event.Event.Operator.OpenID
-		if !idOK || !validReminderID(reminderID) || !validReminderRecipient(recipientID) {
-			return reminderActionToast("error", "无效的待办确认请求"), nil
+		if !idOK || !validReminderID(reminderID) || !validPersonalOpenID(recipientID) {
+			return cardActionToast("error", "无效的待办确认请求"), nil
 		}
 
 		if confirm == nil {
-			return reminderActionToast("error", "待办确认服务暂不可用"), nil
+			return cardActionToast("error", "待办确认服务暂不可用"), nil
 		}
 
 		confirmed, err := confirm(ctx, recipientID, reminderID)
 		if err != nil {
 			logger.Errorf(ctx, "[IM] Feishu reminder confirmation failed: %v", err)
-			return reminderActionToast("error", "确认失败，请稍后重试"), nil
+			return cardActionToast("error", "确认失败，请稍后重试"), nil
 		}
 		if !confirmed {
-			return reminderActionToast("warning", "该提醒已失效，或不属于当前账号"), nil
+			return cardActionToast("warning", "该提醒已失效，或不属于当前账号"), nil
 		}
 
-		response := reminderActionToast("success", "已确认收到")
+		response := cardActionToast("success", "已确认收到")
 		response.Card = &callback.Card{
 			Type: "raw",
 			Data: reminderCard(reminderConfirmedText, "", ""),
@@ -199,7 +199,7 @@ func reminderCardActionHandler(confirm im.AccountReminderConfirmer) func(
 	}
 }
 
-func reminderActionToast(kind, content string) *callback.CardActionTriggerResponse {
+func cardActionToast(kind, content string) *callback.CardActionTriggerResponse {
 	return &callback.CardActionTriggerResponse{
 		Toast: &callback.Toast{
 			Type:    kind,

@@ -581,6 +581,17 @@ export default {
     }
   },
   settings: {
+    todos: {
+      description: '알림 시간은 할 일마다 설정하며, IM으로도 알림을 받을지 선택할 수 있습니다.',
+      inAppTitle: '앱 내 알림',
+      inAppDescription: '할 일을 만들거나 편집할 때 알림 시간을 설정하세요. 설정한 시간에 할 일이 미완료 상태면 알림 벨에 알림이 표시됩니다.',
+      openTodos: '할 일 열기',
+      imTitle: 'IM으로 알림 받기',
+      receiveIMDescription: '이 설정은 모든 작업 공간에 적용됩니다. 설정을 켜면 예약한 알림을 연결된 개인 채팅으로도 받을 수 있습니다. 조건에 맞는 채팅이 없어도 앱 내 알림은 계속 표시됩니다.',
+      imDescription: '계정을 연결하려면 IM 통합에서 활성화된 Feishu WebSocket 채널을 열고 ‘{personalAccount}’을 선택하세요.',
+      preferenceLoadFailed: '알림 설정을 불러오지 못했습니다.',
+      manageIM: 'IM 통합 열기',
+    },
     modelManagement: '모델 관리',
     webSearchConfig: '웹 검색',
     autoCheckUpdate: '업데이트 자동 다운로드',

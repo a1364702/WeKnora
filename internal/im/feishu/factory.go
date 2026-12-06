@@ -41,8 +41,10 @@ func NewFactory(region Region) im.AdapterFactory {
 			return adapter, nil, nil
 
 		case "websocket":
+			resolveApproval := im.ToolApprovalCardResolverFromContext(factoryCtx)
 			client := NewLongConnClient(region, appID, appSecret, apiBaseURL, adapter, msgHandler,
-				im.AccountReminderConfirmerFromContext(factoryCtx))
+				im.AccountReminderConfirmerFromContext(factoryCtx), resolveApproval)
+			adapter.toolApprovalCardsEnabled = client.trustedPersonal && resolveApproval != nil
 
 			wsCtx, wsCancel := context.WithCancel(context.Background())
 			go func() {

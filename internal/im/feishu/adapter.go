@@ -64,6 +64,9 @@ type Adapter struct {
 	// deployments that cannot reach open.feishu.cn directly.
 	apiBaseURL string
 
+	// 只有接入审批回调的官方飞书长连接才能发送个人审批卡。
+	toolApprovalCardsEnabled bool
+
 	// Token cache
 	tokenMu    sync.Mutex
 	tokenCache string
@@ -362,7 +365,8 @@ type feishuMessage struct {
 }
 
 type feishuSender struct {
-	SenderID *feishuSenderID `json:"sender_id"`
+	SenderID   *feishuSenderID `json:"sender_id"`
+	SenderType string          `json:"sender_type"`
 }
 
 type feishuSenderID struct {
@@ -451,6 +455,8 @@ func (a *Adapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, error) {
 	if eventBody.Event.Sender != nil && eventBody.Event.Sender.SenderID != nil {
 		openID = eventBody.Event.Sender.SenderID.OpenID
 	}
+	verifiedPrivate := msg.ChatType == "p2p" && eventBody.Event.Sender != nil &&
+		eventBody.Event.Sender.SenderType == "user" && a.apiBaseURL == a.region.OpenBaseURL
 
 	switch msg.MessageType {
 	case "text":
@@ -465,14 +471,15 @@ func (a *Adapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, error) {
 		content := renderTextMentions(textContent.Text, msg.Mentions, botOpenID, chatType)
 
 		return &im.IncomingMessage{
-			Platform:    a.region.Platform,
-			MessageType: im.MessageTypeText,
-			UserID:      openID,
-			ChatID:      chatID,
-			ChatType:    chatType,
-			Content:     strings.TrimSpace(content),
-			MessageID:   msg.MessageID,
-			ThreadID:    threadID,
+			Platform:            a.region.Platform,
+			MessageType:         im.MessageTypeText,
+			UserID:              openID,
+			ChatID:              chatID,
+			ChatType:            chatType,
+			Content:             strings.TrimSpace(content),
+			VerifiedPrivateChat: verifiedPrivate,
+			MessageID:           msg.MessageID,
+			ThreadID:            threadID,
 		}, nil
 
 	case "file":
@@ -532,16 +539,17 @@ func (a *Adapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, error) {
 			return nil, nil
 		}
 		return &im.IncomingMessage{
-			Platform:    a.region.Platform,
-			MessageType: im.MessageTypeAudio,
-			UserID:      openID,
-			ChatID:      chatID,
-			ChatType:    chatType,
-			MessageID:   msg.MessageID,
-			ThreadID:    threadID,
-			FileKey:     audioContent.FileKey,
-			FileName:    audioContent.FileName,
-			Extra:       map[string]string{"raw_msgtype": "audio"},
+			Platform:            a.region.Platform,
+			MessageType:         im.MessageTypeAudio,
+			UserID:              openID,
+			ChatID:              chatID,
+			ChatType:            chatType,
+			MessageID:           msg.MessageID,
+			ThreadID:            threadID,
+			FileKey:             audioContent.FileKey,
+			FileName:            audioContent.FileName,
+			Extra:               map[string]string{"raw_msgtype": "audio"},
+			VerifiedPrivateChat: verifiedPrivate,
 		}, nil
 
 	case "post":
@@ -804,6 +812,12 @@ type feishuMessageResult struct {
 func (a *Adapter) requestFeishuMessage(
 	ctx context.Context, method, accessToken, url string, payload map[string]any,
 ) (feishuMessageResult, error) {
+	return requestFeishuMessageWithClient(ctx, httpClient, method, accessToken, url, payload)
+}
+
+func requestFeishuMessageWithClient(
+	ctx context.Context, client *http.Client, method, accessToken, url string, payload map[string]any,
+) (feishuMessageResult, error) {
 	var result feishuMessageResult
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -816,7 +830,7 @@ func (a *Adapter) requestFeishuMessage(
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return result, fmt.Errorf("send request: %w", err)
 	}

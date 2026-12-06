@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/agent/approval"
 	agenttools "github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/config"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -300,12 +301,14 @@ type inflightEntry struct {
 // 4. Calls the WeKnora QA pipeline for normal messages
 // 5. Collects the streaming answer and sends it back via the Adapter
 type Service struct {
-	db             *gorm.DB
-	accounts       *imaccount.Store
-	sessionService interfaces.SessionService
-	messageService interfaces.MessageService
-	tenantService  interfaces.TenantService
-	agentService   interfaces.CustomAgentService
+	db               *gorm.DB
+	accounts         *imaccount.Store
+	toolApproval     *approval.Gate
+	pendingApprovals sync.Map
+	sessionService   interfaces.SessionService
+	messageService   interfaces.MessageService
+	tenantService    interfaces.TenantService
+	agentService     interfaces.CustomAgentService
 
 	// knowledgeService is used for saving IM file messages to knowledge bases.
 	knowledgeService interfaces.KnowledgeService
@@ -939,6 +942,7 @@ func NewService(
 	storageResolver interfaces.StorageBackendResolver,
 	resourceCatalog interfaces.ResourceCatalog,
 	kbShareService interfaces.KBShareService,
+	toolApproval *approval.Gate,
 ) *Service {
 	// Resolve IM configuration with defaults.
 	workers, maxQueue, maxPerUser, globalMaxWorkers, rlWindow, rlMax := resolveIMConfig(appCfg)
@@ -955,6 +959,7 @@ func NewService(
 	s := &Service{
 		db:               db,
 		accounts:         imaccount.NewStore(db),
+		toolApproval:     toolApproval,
 		sessionService:   sessionService,
 		messageService:   messageService,
 		tenantService:    tenantService,
@@ -1230,10 +1235,15 @@ func (s *Service) StartChannel(channel *IMChannel) error {
 func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactory) error {
 	// Build the message handler that delegates to HandleMessage with this channel's config
 	msgHandler := func(msgCtx context.Context, msg *IncomingMessage) error {
-		return s.HandleMessage(msgCtx, msg, channel.ID)
+		return s.HandleMessage(context.WithValue(msgCtx, verifiedIMChannelKey{}, channel), msg, channel.ID)
 	}
 
 	ctx := context.Background()
+	if s.toolApproval != nil {
+		ctx = context.WithValue(ctx, toolApprovalCardResolverKey{}, ToolApprovalCardResolver(func(ctx context.Context, recipientID, approvalID string, approved bool) error {
+			return s.resolveToolApproval(ctx, channel, recipientID, "", approvalID, approved, true)
+		}))
+	}
 	if s.accounts != nil {
 		// 渠道和机器人身份由服务端配置绑定，接收人只能由适配器从已认证的回调提取。
 		sender := imaccount.Sender{
@@ -1731,6 +1741,10 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		}
 	}
 
+	if s.handleToolApprovalReply(ctx, channel, msg, adapter) {
+		return nil
+	}
+
 	// Resolve threadID for key building — only include in thread mode to avoid
 	// leaking thread scope into user-mode rate limit / inflight keys.
 	threadID := ""
@@ -1962,6 +1976,9 @@ func (s *Service) persistIMLastRequestState(ctx context.Context, sessionID, agen
 func (s *Service) executeQARequest(req *qaRequest) {
 	ctx := req.ctx
 	defer req.finish()
+	if s.toolApproval != nil && canUseIMApproval(ctx, req.channel, req.msg) {
+		ctx = context.WithValue(ctx, imApprovalTurnKey{}, imApprovalTurn{channel: req.channel, msg: req.msg, adapter: req.adapter})
+	}
 	s.registerStopTurn(req, stopTurnRunning)
 
 	// Track in-flight request so /stop can cancel it.
@@ -2534,6 +2551,8 @@ func (s *Service) handleMessageStream(
 
 	useAgent := customAgent != nil && customAgent.IsAgentMode()
 	eventBus := event.NewEventBus()
+	approvalMode, cleanupApprovals := s.bindToolApprovals(qaCtx, eventBus, session.ID, customAgent, useAgent)
+	defer cleanupApprovals()
 
 	var (
 		bufMu           sync.Mutex
@@ -2825,6 +2844,7 @@ func (s *Service) handleMessageStream(
 		}
 		var err error
 		req := buildIMQARequest(session, msg.Content, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, msg.Quote, attachments)
+		req.Mode = approvalMode
 		req.ImageURLs = imageURLs
 		if req.QuotedContext != "" {
 			logger.Debugf(qaCtx, "[IM] QuotedContext set: length=%d", len(req.QuotedContext))
@@ -2990,6 +3010,8 @@ func (s *Service) runQA(
 	defer cancel()
 
 	eventBus := event.NewEventBus()
+	approvalMode, cleanupApprovals := s.bindToolApprovals(ctx, eventBus, session.ID, customAgent, customAgent != nil && customAgent.IsAgentMode())
+	defer cleanupApprovals()
 
 	// Thread-safe answer collection
 	var answerMu sync.Mutex
@@ -3107,6 +3129,7 @@ func (s *Service) runQA(
 		}
 		var err error
 		req := buildIMQARequest(session, query, assistantMsg.ID, userMsg.ID, customAgent, kbIDs, quote, attachments)
+		req.Mode = approvalMode
 		req.ImageURLs = imageURLs
 		if req.QuotedContext != "" {
 			logger.Debugf(ctx, "[IM] QuotedContext set: length=%d", len(req.QuotedContext))

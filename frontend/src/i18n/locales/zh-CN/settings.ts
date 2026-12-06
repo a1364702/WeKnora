@@ -581,6 +581,17 @@ export default {
     }
   },
   settings: {
+    todos: {
+      description: '提醒时间按待办单独设置，也可以选择是否通过 IM 接收提醒。',
+      inAppTitle: '站内提醒',
+      inAppDescription: '新建或编辑待办时设置提醒时间。到时，若待办尚未完成，通知铃铛中会收到提醒。',
+      openTodos: '打开待办',
+      imTitle: '接收 IM 提醒',
+      receiveIMDescription: '此设置适用于账号下的所有空间。开启后，已设置时间的提醒也可发送到已关联的私聊。没有符合条件的私聊时，仍会收到站内提醒。',
+      imDescription: '要关联账号，请在 IM 集成中打开已启用的飞书 WebSocket 渠道，选择「{personalAccount}」。',
+      preferenceLoadFailed: '无法加载提醒偏好。',
+      manageIM: '打开 IM 集成',
+    },
     modelManagement: '模型管理',
     webSearchConfig: '网络搜索',
     autoCheckUpdate: '自动下载更新',

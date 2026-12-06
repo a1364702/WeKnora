@@ -30,10 +30,7 @@ const todoFieldsSchema = `
   "title": {"type":"string","maxLength":250},
   "notes": {"type":"string","maxLength":8000,"description":"Empty string clears notes."},
   "due_date": {"type":"string","description":"Absolute date YYYY-MM-DD in the user's calendar, or an empty string to clear."},
-  "remind_at": {"type":"string","description":"RFC3339 timestamp with explicit offset, or an empty string to clear."},
-  "remind_via_im": {"type":"boolean",
-    "description":"` + "Send the title and notes to linked private IM chats. " +
-	"Enable only when explicitly requested." + `"},
+  "remind_at": {"type":"string","description":"RFC3339 timestamp with explicit offset, or an empty string to clear. IM delivery follows the user's reminder settings."},
   "source_url": {"type":"string","description":"HTTP(S) or /platform/ link, or an empty string to clear."}`
 
 type personalTodoService interface {
@@ -87,7 +84,7 @@ func NewPersonalTodoTools(
 	}
 	tools := []types.Tool{
 		makeTool(operations.RiskRead, ToolPersonalTodoList,
-			"List personal todos for the signed-in or linked account. 'today' includes overdue pending tasks. "+
+			"List personal todos for the signed-in or linked account. 'inbox' includes all pending tasks; 'today' includes overdue pending tasks. "+
 				"Supply the user's IANA timezone for today or upcoming; ask if unknown. "+
 				"With a timezone, returns local_now for resolving relative dates.",
 			`{"type":"object","properties":{

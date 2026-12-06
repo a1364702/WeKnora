@@ -202,6 +202,5 @@ export function todoReminderState(todo: Todo | null, due: string, reminder: stri
     completed,
     unchanged,
     clearsOldReminder: !completed && !!original && due !== (todo?.due_date ?? '') && (!reminder || unchanged),
-    cannotEnableIM: !completed && !!original && unchanged && !!todo?.reminder_sent_at && !todo.remind_via_im,
   }
 }

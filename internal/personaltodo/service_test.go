@@ -48,8 +48,8 @@ func setupTodos(t *testing.T) (*Service, *gorm.DB, *time.Time) {
 		require.NoError(t, db.Exec(string(migration)).Error)
 	}
 	require.NoError(t, db.AutoMigrate(&types.TenantMember{}, &types.Notification{}))
-	require.NoError(t, db.Exec(`CREATE TABLE users (id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME);
-		INSERT INTO users VALUES ('alice', TRUE, NULL), ('bob', TRUE, NULL), ('inactive', FALSE, NULL)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE users (id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME, preferences TEXT DEFAULT '{}');
+		INSERT INTO users (id, is_active) VALUES ('alice', TRUE), ('bob', TRUE), ('inactive', FALSE)`).Error)
 	trustMigration, err := os.ReadFile("../../migrations/sqlite/000062_im_account_trust.up.sql")
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(string(trustMigration)).Error)
@@ -338,8 +338,19 @@ func TestTodoViewsUseLocalCalendarDate(t *testing.T) {
 		_, err := svc.Create(ctx, CreateInput{Fields: Fields{Title: value("Todo"), DueDate: value(date)}})
 		require.NoError(t, err)
 	}
+	completed, err := svc.Create(ctx, CreateInput{Fields: Fields{Title: value("Completed"), DueDate: value("2026-12-05")}})
+	require.NoError(t, err)
+	_, err = svc.Update(ctx, completed.ID, UpdateInput{Revision: completed.Revision, Status: value(Completed)})
+	require.NoError(t, err)
+	inbox, err := svc.List(ctx, ListFilter{View: "inbox"})
+	require.NoError(t, err)
+	var inboxDates []string
+	for _, todo := range inbox {
+		inboxDates = append(inboxDates, todo.DueDate)
+	}
+	require.ElementsMatch(t, []string{"", "2026-12-02", "2026-12-03", "2026-12-04"}, inboxDates)
 	for view, dates := range map[string][]string{
-		"inbox": {""}, "today": {"2026-12-02", "2026-12-03"}, "upcoming": {"2026-12-04"},
+		"today": {"2026-12-02", "2026-12-03"}, "upcoming": {"2026-12-04"},
 	} {
 		items, err := svc.List(ctx, ListFilter{View: view, Timezone: "America/Los_Angeles"})
 		require.NoError(t, err)

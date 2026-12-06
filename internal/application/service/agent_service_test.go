@@ -782,6 +782,33 @@ func TestPersonalTodoApprovalForWebAndLinkedIM(t *testing.T) {
 	require.ErrorIs(t, err, personaltodo.ErrNotFound)
 	countPushes()
 	require.Zero(t, count)
+
+	imApproval := ctxFor(types.AssistantAccessConfirm, types.RunModeIMApproval)
+	for _, approved := range []bool{false, true} {
+		bus = event.NewEventBus()
+		raised = false
+		bus.On(event.EventToolApprovalRequired, func(ctx context.Context, evt event.Event) error {
+			raised = true
+			prompt := evt.Data.(event.ToolApprovalRequiredData)
+			require.Equal(t, tools.ToolPersonalTodoCreate, prompt.RegisteredToolName)
+			require.False(t, prompt.Suspendable)
+			return approvalGate.Resolve(ctx, approval.ResolveRequest{
+				PendingID: prompt.PendingID, TenantID: 7, UserID: "im_user:7:channel:feishu:sender", SessionID: "session",
+				Decision: approval.Decision{Approved: approved},
+			})
+		})
+		result := execute(imApproval, register(imApproval), tools.ToolPersonalTodoCreate, createArgs)
+		require.True(t, raised, "linked IM with an approval surface uses the built-in gate")
+		require.Equal(t, approved, result.Success, result.Error)
+		items, err := svc.personalTodo.List(web, personaltodo.ListFilter{})
+		require.NoError(t, err)
+		if approved {
+			require.Len(t, items, 1)
+			require.Equal(t, "From linked IM", items[0].Title)
+		} else {
+			require.Empty(t, items)
+		}
+	}
 }
 
 func TestRegisterOperationToolsOffersPageToolsByAccessLevel(t *testing.T) {

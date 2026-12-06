@@ -37,12 +37,11 @@ test('changing the due date clears the visible reminder and saves that removal',
   assert.equal(vm.reminderState.clearsOldReminder, true)
   vm.updateDue(task.due_date)
   assert.equal(vm.draft.reminder, todoPage.toLocalReminder(task.remind_at))
-  assert.equal(vm.draft.remindViaIM, true)
   vm.updateDue('2026-12-06')
   vm.save()
   await flush()
   assert.equal(update.mock.calls[0]?.arguments[1].remind_at, '')
-  assert.equal(update.mock.calls[0]?.arguments[1].remind_via_im, false)
+  assert.equal(update.mock.calls[0]?.arguments[1].remind_via_im, undefined)
 })
 
 test('editing a completed task does not submit reminder fields', async t => {
@@ -130,13 +129,10 @@ function scopedPage(t: TestContext, switchAt?: 'account-before-refresh' | 'accou
   }
 }
 
-async function saveNewTodo(vm: ReturnType<typeof scopedPage>['vm'], remindViaIM = false) {
+async function saveNewTodo(vm: ReturnType<typeof scopedPage>['vm'], withReminder = false) {
   vm.openEditor()
   vm.draft.title = 'New task'
-  if (remindViaIM) {
-    vm.draft.reminder = '2030-01-15T09:00'
-    vm.draft.remindViaIM = true
-  }
+  if (withReminder) vm.draft.reminder = '2030-01-15T09:00'
   vm.save()
   await flush()
 }
@@ -174,39 +170,38 @@ test('ordinary Todo actions dispatch all routes with the active account', async 
   }
 })
 
-for (const [switchAt, tenantId, requestCount] of [
-  ['never', 6, 2], ['tenant-during-refresh', 7, 1], ['tenant-cleared', 6, 2],
+for (const [switchAt, retryTenant] of [
+  ['never', '7'], ['tenant-during-refresh', '8'], ['tenant-cleared', undefined],
 ] as const) {
-  test(`IM Todo create keeps its delivery workspace across refresh (${switchAt})`, async t => {
-    const { vm, auth, storage, requests, refresh } = scopedPage(t, switchAt)
-    if (switchAt === 'never') storage.delete('weknora_selected_tenant_id')
-    if (switchAt === 'tenant-cleared') storage.set('weknora_selected_tenant_id', '6')
-    auth.effectiveTenantId = tenantId
+  test(`a Todo with a reminder has no workspace fence during refresh (${switchAt})`, async t => {
+    const { vm, requests, refresh } = scopedPage(t, switchAt)
     await flush()
 
     await saveNewTodo(vm, true)
 
     const creates = requests().filter(call => call.method === 'post')
     assert.equal(refresh.mock.callCount(), 1)
-    assert.equal(creates.length, requestCount)
+    assert.equal(creates.length, 2)
     assert.deepEqual(creates.map(call => [call.expectedTenantId, call.headers.get('X-Tenant-ID')]),
-      Array.from({ length: requestCount }, () => [tenantId, String(tenantId)]))
-    assert.equal(JSON.parse(creates[0]!.data).remind_via_im, true)
-    if (requestCount === 2) {
-      assert.equal(creates[1]!.headers.get('Authorization'), 'Bearer renewed-token')
-      assert.equal(creates[1]!.data, creates[0]!.data)
-    }
+      [[undefined, '7'], [undefined, retryTenant]])
+    const payload = JSON.parse(creates[0]!.data)
+    assert.equal(payload.remind_at, new Date('2030-01-15T09:00').toISOString())
+    assert.equal(payload.remind_via_im, undefined)
+    assert.equal(creates[1]!.headers.get('Authorization'), 'Bearer renewed-token')
+    assert.equal(creates[1]!.data, creates[0]!.data)
   })
 }
 
-test('a storage-only workspace switch blocks IM Todo create before dispatch', async t => {
+test('a storage-only workspace switch does not block Todo creation with a reminder', async t => {
   const { vm, storage, requests } = scopedPage(t)
   await flush()
   storage.set('weknora_selected_tenant_id', '8')
 
   await saveNewTodo(vm, true)
 
-  assert.equal(requests().some(call => call.method === 'post'), false)
+  const create = requests().find(call => call.method === 'post')
+  assert.equal(create?.headers.get('X-Tenant-ID'), '8')
+  assert.equal(vm.editorVisible, false)
 })
 
 test('a storage-only account switch blocks every ordinary Todo route before dispatch', async t => {
@@ -231,9 +226,9 @@ test('a same-account workspace switch keeps linked state, a draft, and pending d
   const { vm, auth, storage, requests } = scopedPage(t)
   await flush()
   vm.confirmDelete(task)
-  vm.openEditor({ ...task, remind_via_im: false })
+  vm.openEditor(task)
   vm.draft.title = 'Unsaved title'
-  vm.draft.remindViaIM = true
+  vm.draft.reminder = '2030-01-15T09:00'
   const initialCount = requests().length
   storage.set('weknora_selected_tenant_id', '8')
   await vm.loadLinked()
@@ -249,7 +244,8 @@ test('a same-account workspace switch keeps linked state, a draft, and pending d
   await flush()
   const update = requests().find(call => call.method === 'patch')
   assert.ok(update)
-  assert.equal(JSON.parse(update.data).remind_via_im, true)
+  assert.equal(JSON.parse(update.data).remind_at, new Date('2030-01-15T09:00').toISOString())
+  assert.equal(JSON.parse(update.data).remind_via_im, undefined)
   assert.equal(update.expectedTenantId, undefined)
   assert.equal(update.headers.get('X-Tenant-ID'), '8')
   await vm.removeTodo()

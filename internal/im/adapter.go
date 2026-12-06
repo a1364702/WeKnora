@@ -59,6 +59,7 @@ type IncomingMessage struct {
 	ChatID string
 	// ChatType distinguishes direct message from group chat.
 	ChatType              ChatType
+	VerifiedPrivateChat   bool
 	VerifiedFeishuPrivate bool
 	VerifiedBotIdentity   string
 	// HasOriginalMessageRelation 只表示平台原始事件中的消息关系，不包括为会话路由补出的 ThreadID。

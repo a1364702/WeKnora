@@ -165,15 +165,16 @@ func parseTelegramMessage(msg *telegramMsg) *im.IncomingMessage {
 	}
 
 	incoming := &im.IncomingMessage{
-		Platform:    im.PlatformTelegram,
-		UserID:      userID,
-		UserName:    userName,
-		ChatID:      chatID,
-		ChatType:    chatType,
-		MessageID:   fmt.Sprintf("%d", msg.MessageID),
-		ThreadID:    threadID,
-		MessageType: im.MessageTypeText,
-		Content:     msg.Text,
+		Platform:            im.PlatformTelegram,
+		UserID:              userID,
+		UserName:            userName,
+		ChatID:              chatID,
+		ChatType:            chatType,
+		VerifiedPrivateChat: msg.Chat.Type == "private" && msg.From != nil && msg.From.ID == msg.Chat.ID,
+		MessageID:           fmt.Sprintf("%d", msg.MessageID),
+		ThreadID:            threadID,
+		MessageType:         im.MessageTypeText,
+		Content:             msg.Text,
 	}
 
 	// For group messages, strip bot mention prefix (e.g., "/command@botname text" -> "text")

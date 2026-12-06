@@ -15,6 +15,8 @@ func RegisterPersonalTodoRoutes(routerGroup *gin.RouterGroup, todoHandler *handl
 	todos := routerGroup.Group("/todos")
 	{
 		todos.GET("", todoHandler.List)
+		todos.GET("/preferences", todoHandler.GetPreferences)
+		todos.PATCH("/preferences", todoHandler.UpdatePreferences)
 		todos.GET("/:id", todoHandler.Get)
 		todos.POST("", todoHandler.Create)
 		todos.PATCH("/:id", todoHandler.Update)

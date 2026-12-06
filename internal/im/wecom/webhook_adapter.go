@@ -252,14 +252,15 @@ func (a *WebhookAdapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, err
 			textContent = stripAtMentionBasic(textContent)
 		}
 		return &im.IncomingMessage{
-			Platform:    im.PlatformWeCom,
-			MessageType: im.MessageTypeText,
-			UserID:      msg.FromUserName,
-			UserName:    msg.FromUserName,
-			ChatID:      chatID,
-			ChatType:    chatType,
-			Content:     strings.TrimSpace(textContent),
-			MessageID:   msg.MsgID,
+			Platform:            im.PlatformWeCom,
+			MessageType:         im.MessageTypeText,
+			UserID:              msg.FromUserName,
+			UserName:            msg.FromUserName,
+			ChatID:              chatID,
+			ChatType:            chatType,
+			Content:             strings.TrimSpace(textContent),
+			VerifiedPrivateChat: !isGroup,
+			MessageID:           msg.MsgID,
 		}, nil
 
 	case "image":
@@ -272,15 +273,16 @@ func (a *WebhookAdapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, err
 			fileKey = msg.MediaId
 		}
 		return &im.IncomingMessage{
-			Platform:    im.PlatformWeCom,
-			MessageType: im.MessageTypeImage,
-			UserID:      msg.FromUserName,
-			UserName:    msg.FromUserName,
-			ChatID:      chatID,
-			ChatType:    chatType,
-			MessageID:   msg.MsgID,
-			FileKey:     fileKey,
-			FileName:    msg.MsgID + ".png",
+			Platform:            im.PlatformWeCom,
+			MessageType:         im.MessageTypeImage,
+			UserID:              msg.FromUserName,
+			UserName:            msg.FromUserName,
+			ChatID:              chatID,
+			ChatType:            chatType,
+			MessageID:           msg.MsgID,
+			FileKey:             fileKey,
+			FileName:            msg.MsgID + ".png",
+			VerifiedPrivateChat: !isGroup,
 		}, nil
 
 	default:

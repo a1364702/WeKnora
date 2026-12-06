@@ -112,9 +112,9 @@ func (c *LongConnClient) handleEvent(ctx context.Context, eventsAPIEvent slackev
 			if threadTs == "" {
 				threadTs = ev.TimeStamp
 			}
-			c.processMessage(ctx, ev.User, ev.Channel, ev.Text, threadTs, im.ChatTypeGroup, files)
+			c.processMessage(ctx, ev.User, ev.Channel, ev.Text, ev.TimeStamp, threadTs, im.ChatTypeGroup, files, false)
 		case *slackevents.MessageEvent:
-			logger.Infof(ctx, "[Slack] MessageEvent: user=%s channel=%s text=%s subtype=%s bot_id=%s", ev.User, ev.Channel, ev.Text, ev.SubType, ev.BotID)
+			logger.Infof(ctx, "[Slack] MessageEvent: user=%s channel=%s subtype=%s bot_id=%s", ev.User, ev.Channel, ev.SubType, ev.BotID)
 			if ev.BotID != "" {
 				return
 			}
@@ -132,7 +132,7 @@ func (c *LongConnClient) handleEvent(ctx context.Context, eventsAPIEvent slackev
 				threadTs = ev.TimeStamp
 			}
 
-			c.processMessage(ctx, ev.User, ev.Channel, ev.Text, threadTs, chatType, files)
+			c.processMessage(ctx, ev.User, ev.Channel, ev.Text, ev.TimeStamp, threadTs, chatType, files, ev.ChannelType == "im")
 		default:
 			logger.Warnf(ctx, "[Slack] Unhandled inner event type: %T", innerEvent.Data)
 		}
@@ -141,8 +141,10 @@ func (c *LongConnClient) handleEvent(ctx context.Context, eventsAPIEvent slackev
 	}
 }
 
-func (c *LongConnClient) processMessage(ctx context.Context, user, channel, text, ts string, chatType im.ChatType, files []slack.File) {
-	incoming := parseIncomingMessage(user, channel, text, ts, chatType, files)
+func (c *LongConnClient) processMessage(ctx context.Context, user, channel, text, messageTS, threadTS string, chatType im.ChatType, files []slack.File, private bool) {
+	incoming := parseIncomingMessage(user, channel, text, threadTS, chatType, files)
+	incoming.MessageID = messageTS
+	incoming.VerifiedPrivateChat = private
 
 	if err := c.handler(ctx, incoming); err != nil {
 		logger.Errorf(ctx, "[Slack] Handle message error: %v", err)

@@ -9,11 +9,12 @@ const (
 	// RunModeAttended is a run whose client renders prompt cards and answers
 	// them: the web chat and the assistant panel.
 	RunModeAttended RunMode = "attended"
+	// RunModeIMApproval 只允许当前私聊回答工具审批，不开启网页专属交互。
+	RunModeIMApproval RunMode = "im_approval"
 	// RunModeDeferred is a run nobody watches now whose owner can answer
 	// later: a prompt suspends the run until it is answered.
 	RunModeDeferred RunMode = "deferred"
-	// RunModeUnattended is a run nobody can answer, such as an API, embed or
-	// IM request: a prompt is refused at once.
+	// RunModeUnattended is a run without an approval surface: a prompt is refused at once.
 	RunModeUnattended RunMode = "unattended"
 )
 
@@ -21,7 +22,7 @@ const (
 // unattended: a run is only answerable when its caller says so.
 func (m RunMode) Normalize() RunMode {
 	switch m {
-	case RunModeAttended, RunModeDeferred:
+	case RunModeAttended, RunModeDeferred, RunModeIMApproval:
 		return m
 	default:
 		return RunModeUnattended

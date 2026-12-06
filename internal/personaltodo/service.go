@@ -114,7 +114,7 @@ func (svc *Service) List(ctx context.Context, filter ListFilter) ([]Todo, error)
 	switch filter.View {
 	case "", "all":
 	case "inbox":
-		query = query.Where("status = ? AND due_date = ''", Pending)
+		query = query.Where("status = ?", Pending)
 	case "today":
 		query = query.Where("status = ? AND due_date <> '' AND due_date <= ?", Pending, today).Order("due_date ASC")
 	case "upcoming":
@@ -141,11 +141,11 @@ func (svc *Service) Get(ctx context.Context, id string) (*Todo, error) {
 		return nil, err
 	}
 	todo, err := find(query, id)
-	if err != nil || !todo.RemindViaIM || todo.ReminderSentAt == nil {
+	if err != nil || todo.ReminderSentAt == nil {
 		return todo, err
 	}
 	todo.ReminderConfirmedAt, err = imaccount.ReminderConfirmedAt(
-		svc.db.WithContext(ctx), todo.TenantID, userID, "todo:"+todo.ID,
+		svc.db.WithContext(ctx), 0, userID, "todo:"+todo.ID,
 	)
 	return todo, err
 }
@@ -281,12 +281,12 @@ func (svc *Service) Update(ctx context.Context, id string, input UpdateInput) (*
 		if result.RowsAffected != 1 {
 			return ErrConflict
 		}
-		if previous.RemindViaIM && (!todo.RemindViaIM || reminderChanged) {
-			return cancelReminderPush(tx.Session(&gorm.Session{NewDB: true}), todo.TenantID, todo.OwnerUserID, todo.ID)
+		if reminderChanged || (previous.RemindViaIM && !todo.RemindViaIM) {
+			return cancelReminderPush(tx.Session(&gorm.Session{NewDB: true}), todo.OwnerUserID, todo.ID)
 		}
-		if todo.RemindViaIM && (previous.Title != todo.Title || previous.Notes != todo.Notes) {
+		if todo.RemindAt != nil && (previous.Title != todo.Title || previous.Notes != todo.Notes) {
 			return imaccount.RefreshReminderPush(tx.Session(&gorm.Session{NewDB: true}),
-				todo.TenantID, todo.OwnerUserID, "todo:"+todo.ID, todo.Title, reminderDetails(*todo))
+				todo.OwnerUserID, "todo:"+todo.ID, todo.Title, reminderDetails(*todo))
 		}
 		return nil
 	}); err != nil {
@@ -310,15 +310,12 @@ func (svc *Service) Delete(ctx context.Context, id string, revision int64) error
 	}
 
 	return query.Transaction(func(tx *gorm.DB) error {
-		var todo Todo
-		result := tx.Session(&gorm.Session{}).Where("id = ? AND revision = ?", id, revision).
-			Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}}}).Delete(&todo)
+		result := tx.Session(&gorm.Session{}).Where("id = ? AND revision = ?", id, revision).Delete(&Todo{})
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 1 {
-			// 即使从其他空间删除，也要撤销待办原投递空间里的提醒。
-			return cancelReminderPush(tx.Session(&gorm.Session{NewDB: true}), todo.TenantID, userID, id)
+			return cancelReminderPush(tx.Session(&gorm.Session{NewDB: true}), userID, id)
 		}
 		if _, err := find(tx, id); err != nil {
 			return err
@@ -327,8 +324,8 @@ func (svc *Service) Delete(ctx context.Context, id string, revision int64) error
 	})
 }
 
-func cancelReminderPush(tx *gorm.DB, tenantID uint64, owner, id string) error {
-	return imaccount.CancelPush(tx, tenantID, owner, "todo:"+id)
+func cancelReminderPush(tx *gorm.DB, owner, id string) error {
+	return imaccount.CancelPush(tx, owner, "todo:"+id)
 }
 
 func sameTime(left, right *time.Time) bool {
@@ -451,12 +448,30 @@ func (svc *Service) DeliverReminders(ctx context.Context) error {
 			}).Error; err != nil {
 				return fmt.Errorf("create todo reminder notification: %w", err)
 			}
-			if !todo.RemindViaIM || todo.TenantID == 0 {
+			preference, err := reminderPreference(tx, todo.OwnerUserID, true)
+			if errors.Is(err, ErrForbidden) {
 				return nil
+			}
+			if err != nil {
+				return err
+			}
+			tenantID := todo.TenantID
+			if preference == nil {
+				// 兼容旧客户端已单独勾选的提醒；账号偏好一旦保存，优先使用账号设置。
+				if !todo.RemindViaIM || tenantID == 0 {
+					return nil
+				}
+			} else if !*preference {
+				return nil
+			} else {
+				tenantID, err = imaccount.ReminderTenant(tx, todo.OwnerUserID, tenantID)
+				if err != nil || tenantID == 0 {
+					return err
+				}
 			}
 
 			return imaccount.EnqueuePush(tx, imaccount.PushRequest{
-				TenantID:            todo.TenantID,
+				TenantID:            tenantID,
 				OwnerUserID:         todo.OwnerUserID,
 				SourceKey:           "todo:" + todo.ID,
 				Content:             todo.Title,
