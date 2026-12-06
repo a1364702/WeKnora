@@ -9655,6 +9655,8 @@ definitions:
           UI hides self-service password rotation until the user sets a known
           password via ChangePassword (which clears this flag).
         type: boolean
+      receive_im_todo_reminders:
+        type: boolean
     type: object
   github_com_Tencent_WeKnora_internal_types.UserResourceFavorite:
     properties:
