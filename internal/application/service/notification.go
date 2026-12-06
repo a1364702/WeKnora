@@ -10,6 +10,7 @@ import (
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 )
@@ -68,12 +69,24 @@ type notificationCursor struct {
 	ID        string    `json:"id"`
 }
 
-// history excludes approval events: their live prompts are returned separately.
+// history 不查询审批事件，因为待处理审批由单独的接口逻辑提供。
+// 待办提醒保留来源空间，仅允许网页用户以本人身份跨空间查询；代理调用不能读取待办提醒。
 func (s *NotificationService) history(ctx context.Context) *gorm.DB {
 	tenantID, userID := notificationOwner(ctx)
-	return s.db.WithContext(ctx).Model(&types.Notification{}).
-		Where("tenant_id = ? AND user_id = ? AND kind <> ?",
-			tenantID, userID, types.NotificationAutomationAwaitingApproval)
+	query := s.db.WithContext(ctx).Model(&types.Notification{}).
+		Where("user_id = ? AND kind <> ?", userID, types.NotificationAutomationAwaitingApproval)
+	_, hasCaller := ctx.Value(types.CallerContextKey).(types.Caller)
+	principal, hasPrincipal := ctx.Value(types.PrincipalContextKey).(types.Principal)
+	_, hasAPIKey := types.TenantAPIKeyScopeFromContext(ctx)
+	if hasCaller && hasPrincipal && !hasAPIKey && tenantID != 0 && userID != "" &&
+		types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceWeb &&
+		principal.Type == types.PrincipalWebUser && principal.ID == userID && types.ActingViaFromContext(ctx) == "" {
+		return query.Where(
+			"(tenant_id = ? OR (kind = ? AND source_type = ?))",
+			tenantID, personaltodo.ReminderKind, "todo",
+		)
+	}
+	return query.Where("tenant_id = ? AND kind <> ?", tenantID, personaltodo.ReminderKind)
 }
 
 // List pages history in stable descending order and always includes current work.

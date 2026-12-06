@@ -180,6 +180,45 @@ func TestFeishuPrivateTodoIdentityRequiresExplicitP2PUser(t *testing.T) {
 	}
 }
 
+func TestLongConnOriginalMessageRelations(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantThread     string
+		thread, root, parent *string
+	}{
+		{name: "top level", wantThread: "om_current"},
+		{name: "root", root: stringPtr("om_root"), wantThread: "om_root"},
+		{name: "parent without root", parent: stringPtr("om_parent"), wantThread: "om_parent"},
+		{name: "topic without root", thread: stringPtr("omt_topic"), wantThread: "omt_topic"},
+		{
+			name: "topic reply", thread: stringPtr("omt_topic"), root: stringPtr("om_root"),
+			parent: stringPtr("om_parent"), wantThread: "omt_topic",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for msgType, content := range map[string]string{
+				"text": `{"text":"/im-bind code"}`, "audio": `{"file_key":"file_voice"}`,
+			} {
+				event := &larkim.P2MessageReceiveV1{Event: &larkim.P2MessageReceiveV1Data{
+					Message: &larkim.EventMessage{
+						ChatType: stringPtr("p2p"), MessageId: stringPtr("om_current"), MessageType: &msgType,
+						Content: &content, RootId: tc.root, ParentId: tc.parent, ThreadId: tc.thread,
+					},
+					Sender: &larkim.EventSender{
+						SenderType: stringPtr("user"), SenderId: &larkim.UserId{OpenId: stringPtr("ou_user")},
+					},
+				}}
+				got := convertEvent(RegionFeishu, "ou_bot", event)
+				wantRelated := tc.wantThread != "om_current"
+				if got == nil || got.ThreadID != tc.wantThread ||
+					got.HasOriginalMessageRelation != wantRelated || !got.VerifiedFeishuPrivate {
+					t.Fatalf("%s: got %+v, want thread %q, relation %t and verified sender",
+						msgType, got, tc.wantThread, wantRelated)
+				}
+			}
+		})
+	}
+}
+
 func TestConvertPostEventPreservesEmbeddedImage(t *testing.T) {
 	content := `{"title":"","content":[[{"tag":"at","user_id":"ou_bot"},` +
 		`{"tag":"text","text":"请描述这张图"},{"tag":"img","image_key":"img_v3_abc"}]]}`

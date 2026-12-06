@@ -189,17 +189,23 @@ func RequestID() gin.HandlerFunc {
 	}
 }
 
-// skipsBodyLogging reports routes whose bodies carry credentials, page
-// content or screenshots. Their access metadata is still logged; their
-// bodies are never read or buffered. sanitizeBody is no substitute: it only
-// knows fixed key names, and a value containing \" ends its match early.
+// skipsBodyLogging 识别正文可能含凭据、截图或个人待办详情的路由。
+// 这些路由仍记录访问元数据，但不读取或缓存正文。按字段脱敏无法覆盖任意正文结构。
 func skipsBodyLogging(path string) bool {
+	// 审批答复也可能在 modified_args 中带回待办标题和备注。
 	return strings.HasPrefix(path, "/api/v1/local-browser/") ||
 		(strings.HasPrefix(path, "/api/v1/im-channels/") && strings.HasSuffix(path, "/personal-account/pairing-code")) ||
 		strings.HasPrefix(path, "/api/v1/im/callback/") ||
 		path == "/api/v1/me/browser" || strings.HasSuffix(path, "/local-browser") ||
 		strings.HasPrefix(path, "/api/v1/agent/secure-forms/") ||
-		path == "/api/v1/me/credential-vault" || strings.HasPrefix(path, "/api/v1/me/credential-vault/")
+		strings.HasPrefix(path, "/api/v1/agent/tool-approvals/") ||
+		strings.HasPrefix(path, "/api/v1/agent/prompts/") ||
+		path == "/api/v1/todos" ||
+		strings.HasPrefix(path, "/api/v1/todos/") ||
+		path == "/api/v1/notifications" ||
+		path == "/api/v1/notifications/" ||
+		path == "/api/v1/me/credential-vault" ||
+		strings.HasPrefix(path, "/api/v1/me/credential-vault/")
 }
 
 // Logger middleware logs request details with request ID, input and output
@@ -215,21 +221,18 @@ func Logger() gin.HandlerFunc {
 			return
 		}
 
-		browserTraffic := skipsBodyLogging(path)
+		skipBody := skipsBodyLogging(path)
 		// 读取请求体（在Next之前读取，因为Next会消费body）
 		var requestBody string
-		if !browserTraffic && (c.Request.Method == "POST" || c.Request.Method == "PUT" || c.Request.Method == "PATCH") {
+		if !skipBody && (c.Request.Method == "POST" || c.Request.Method == "PUT" || c.Request.Method == "PATCH") {
 			requestBody = readRequestBody(c)
 		}
 
 		// 创建响应体捕获器
-		responseBody := &bytes.Buffer{}
-		responseWriter := &loggerResponseBodyWriter{
-			ResponseWriter: c.Writer,
-			body:           responseBody,
-		}
-		if !browserTraffic {
-			c.Writer = responseWriter
+		var responseBody *bytes.Buffer
+		if !skipBody {
+			responseBody = &bytes.Buffer{}
+			c.Writer = &loggerResponseBodyWriter{ResponseWriter: c.Writer, body: responseBody}
 		}
 
 		// Process request
@@ -259,7 +262,7 @@ func Logger() gin.HandlerFunc {
 
 		// 读取响应体
 		responseBodyStr := ""
-		if responseBody.Len() > 0 {
+		if responseBody != nil && responseBody.Len() > 0 {
 			contentType := c.Writer.Header().Get("Content-Type")
 			if strings.Contains(contentType, "text/event-stream") {
 				responseBodyStr = "[SSE流式响应，已跳过]"

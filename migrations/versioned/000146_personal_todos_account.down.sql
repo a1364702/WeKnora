@@ -1,0 +1,2 @@
+DROP INDEX idx_personal_todos_account;
+DROP INDEX idx_personal_todos_account_request;

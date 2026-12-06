@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/operations"
 	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/personaltodo"
@@ -29,6 +31,9 @@ const todoFieldsSchema = `
   "notes": {"type":"string","maxLength":8000,"description":"Empty string clears notes."},
   "due_date": {"type":"string","description":"Absolute date YYYY-MM-DD in the user's calendar, or an empty string to clear."},
   "remind_at": {"type":"string","description":"RFC3339 timestamp with explicit offset, or an empty string to clear."},
+  "remind_via_im": {"type":"boolean",
+    "description":"` + "Send the title and notes to linked private IM chats. " +
+	"Enable only when explicitly requested." + `"},
   "source_url": {"type":"string","description":"HTTP(S) or /platform/ link, or an empty string to clear."}`
 
 type personalTodoService interface {
@@ -49,6 +54,8 @@ type personalTodoTool struct {
 	service personalTodoService
 }
 
+type guardedPersonalTodoTool struct{ types.Tool }
+
 func PersonalTodoAllowed(ctx context.Context) bool {
 	if imaccount.HasLinkedAccount(ctx) {
 		binding := collaboration.FromContext(ctx)
@@ -68,32 +75,44 @@ func PersonalTodoAllowed(ctx context.Context) bool {
 	return tenantID == identity.TenantID && userID == identity.UserID
 }
 
-func NewPersonalTodoTools(service personalTodoService, access types.AssistantAccessLevel) []types.Tool {
-	makeTool := func(name, description, schema string) *personalTodoTool {
-		return &personalTodoTool{BaseTool: NewBaseTool(name, description, json.RawMessage(schema)), service: service}
+func NewPersonalTodoTools(
+	service personalTodoService, access types.AssistantAccessLevel, gate approval.BuiltinApproval,
+) []types.Tool {
+	makeTool := func(risk operations.Risk, name, description, schema string) types.Tool {
+		tool := &personalTodoTool{BaseTool: NewBaseTool(name, description, json.RawMessage(schema)), service: service}
+		if risk.Mutates() {
+			return &guardedPersonalTodoTool{Tool: NewConfirmedTool(tool, risk, operations.Access{Level: access}, gate)}
+		}
+		return tool
 	}
 	tools := []types.Tool{
-		makeTool(ToolPersonalTodoList,
-			"List the signed-in user's personal todos in this workspace. 'today' includes overdue pending tasks. "+
-				"Supply the user's IANA timezone for today or upcoming; ask if unknown. With a timezone, returns local_now for resolving relative dates.",
+		makeTool(operations.RiskRead, ToolPersonalTodoList,
+			"List personal todos for the signed-in or linked account. 'today' includes overdue pending tasks. "+
+				"Supply the user's IANA timezone for today or upcoming; ask if unknown. "+
+				"With a timezone, returns local_now for resolving relative dates.",
 			`{"type":"object","properties":{
   "view":{"type":"string","enum":["all","inbox","today","upcoming","completed"]},
-  "timezone":{"type":"string","description":"IANA timezone provided by the user, e.g. Asia/Shanghai; never guess from language or server time."},
+  "timezone":{"type":"string","description":"`+"User-provided IANA timezone, e.g. Asia/Shanghai. "+
+				"Never guess from language or server time."+`"},
   "limit":{"type":"integer","minimum":1,"maximum":100},
   "offset":{"type":"integer","minimum":0}
 },"additionalProperties":false}`),
-		makeTool(ToolPersonalTodoGet, "Read a personal todo and its current revision using the ID from the user's list.",
-			`{"type":"object","properties":{"id":{"type":"string","format":"uuid"}},"required":["id"],"additionalProperties":false}`),
+		makeTool(operations.RiskRead, ToolPersonalTodoGet,
+			"Read a personal todo and its current revision using the ID from the user's list.",
+			`{"type":"object","properties":{"id":{"type":"string","format":"uuid"}},
+  "required":["id"],"additionalProperties":false}`),
 	}
 	if access == types.AssistantAccessReadOnly {
 		return tools
 	}
 	return append(tools,
-		makeTool(ToolPersonalTodoCreate,
-			"Create one personal todo immediately when requested. Use absolute dates; ask for the user's timezone or exact date/time if ambiguous.",
+		makeTool(operations.RiskWrite, ToolPersonalTodoCreate,
+			"Create one personal todo, subject to the conversation's approval policy. "+
+				"Use absolute dates; ask for the user's timezone or exact date/time if ambiguous.",
 			`{"type":"object","properties":{`+todoFieldsSchema+`},"required":["title"],"additionalProperties":false}`),
-		makeTool(ToolPersonalTodoUpdate,
-			"Edit, complete, or reopen one personal todo. Read it first for its revision. Send only fields the user wants changed. "+
+		makeTool(operations.RiskWrite, ToolPersonalTodoUpdate,
+			"Edit, complete, or reopen one personal todo, subject to the conversation's approval policy. "+
+				"Read it first for its revision. Send only fields the user wants changed. "+
 				"Do not guess an ambiguous date or time. "+
 				"Changing the due date clears the prior reminder unless you provide a different one.",
 			`{"type":"object","properties":{`+todoFieldsSchema+`,
@@ -101,13 +120,25 @@ func NewPersonalTodoTools(service personalTodoService, access types.AssistantAcc
   "revision":{"type":"integer","minimum":1},
   "status":{"type":"string","enum":["pending","completed"]}
 },"required":["id","revision"],"additionalProperties":false}`),
-		makeTool(ToolPersonalTodoDelete,
-			"Permanently delete one personal todo and cancel any pending reminder when requested. Read the todo first for its revision.",
+		makeTool(operations.RiskDestructive, ToolPersonalTodoDelete,
+			"Permanently delete one personal todo and cancel any pending reminder. "+
+				"Always requires approval. Read the todo first for its revision.",
 			`{"type":"object","properties":{
   "id":{"type":"string","format":"uuid"},
   "revision":{"type":"integer","minimum":1}
 },"required":["id","revision"],"additionalProperties":false}`),
 	)
+}
+
+func (tool *guardedPersonalTodoTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
+	// Check before opening a prompt as well as when executing after approval.
+	if !PersonalTodoAllowed(ctx) {
+		return operationFailure(personaltodo.ErrForbidden.Error()), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return tool.Tool.Execute(ctx, args)
 }
 
 func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage) (*types.ToolResult, error) {
@@ -159,8 +190,10 @@ func (tool *personalTodoTool) Execute(ctx context.Context, args json.RawMessage)
 			}
 			rows := make([]summary, 0, len(items))
 			for _, item := range items {
-				rows = append(rows, summary{ID: item.ID, Title: item.Title, DueDate: item.DueDate,
-					RemindAt: item.RemindAt, Status: item.Status, Revision: item.Revision})
+				rows = append(rows, summary{
+					ID: item.ID, Title: item.Title, DueDate: item.DueDate,
+					RemindAt: item.RemindAt, Status: item.Status, Revision: item.Revision,
+				})
 			}
 			result := map[string]any{"todos": rows}
 			if len(rows) == input.Limit {

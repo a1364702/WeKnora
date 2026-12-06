@@ -20,6 +20,12 @@ func TestTenantOptionalAPISurface(t *testing.T) {
 		{http.MethodPost, "/api/v1/tenants", true},
 		{http.MethodGet, "/api/v1/me/invitations", true},
 		{http.MethodPost, "/api/v1/me/invitations/12/accept", true},
+		{http.MethodGet, "/api/v1/todos", true},
+		{http.MethodPost, "/api/v1/todos", true},
+		{http.MethodGet, "/api/v1/todos/id", true},
+		{http.MethodPatch, "/api/v1/todos/id", true},
+		{http.MethodDelete, "/api/v1/todos/id", true},
+		{http.MethodGet, "/api/v1/todos-extra", false},
 		{http.MethodGet, "/api/v1/knowledge-bases", false},
 		{http.MethodGet, "/api/v1/tenants", false},
 	}

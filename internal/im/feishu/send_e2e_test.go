@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/stretchr/testify/require"
 )
 
 func useTestHTTPClient(t *testing.T) {
@@ -44,7 +45,8 @@ type fakeOpenPlatform struct {
 	// sendQuery is the raw query string of the fallback send call.
 	sendQuery string
 	// replyCode is returned from the reply endpoint (0 = success).
-	replyCode int
+	replyCode   int
+	replyStatus int
 }
 
 func (f *fakeOpenPlatform) handler() http.Handler {
@@ -65,6 +67,9 @@ func (f *fakeOpenPlatform) handler() http.Handler {
 			_ = json.NewDecoder(r.Body).Decode(&f.replyBody)
 			code := f.replyCode
 			f.mu.Unlock()
+			if f.replyStatus != 0 {
+				w.WriteHeader(f.replyStatus)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "msg": "mock"})
 
 		case r.URL.Path == "/open-apis/im/v1/messages":
@@ -72,7 +77,9 @@ func (f *fakeOpenPlatform) handler() http.Handler {
 			f.sendQuery = r.URL.RawQuery
 			_ = json.NewDecoder(r.Body).Decode(&f.sendBody)
 			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "ok"})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "ok", "data": map[string]string{"message_id": "om_sent"},
+			})
 
 		default:
 			http.NotFound(w, r)
@@ -89,6 +96,75 @@ func (f *fakeOpenPlatform) sawPath(want string) bool {
 		}
 	}
 	return false
+}
+
+func TestAccountPushSendsNewPrivateMessage(t *testing.T) {
+	useTestHTTPClient(t)
+	fake := &fakeOpenPlatform{}
+	server := httptest.NewServer(fake.handler())
+	t.Cleanup(server.Close)
+	adapter, err := NewAdapter(testRegion(server.URL), "cli_app", "secret", "", "", "")
+	require.NoError(t, err)
+
+	err = adapter.SendAccountPush(t.Context(), "oc_group", "push-id", "reminder")
+	require.ErrorContains(t, err, "invalid Feishu push recipient")
+
+	require.NoError(t, adapter.SendAccountPush(t.Context(), "ou_alice", "push-id", "Review the report"))
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	require.Equal(t, []string{
+		"/open-apis/auth/v3/tenant_access_token/internal",
+		"/open-apis/im/v1/messages",
+	}, fake.paths)
+	require.Equal(t, "receive_id_type=open_id", fake.sendQuery)
+	require.Equal(t, map[string]any{
+		"receive_id": "ou_alice",
+		"msg_type":   "text",
+		"uuid":       "push-id",
+		"content":    `{"text":"Review the report"}`,
+	}, fake.sendBody)
+}
+
+func TestAccountPushReportsMessageFailures(t *testing.T) {
+	useTestHTTPClient(t)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{
+			name:   "business error",
+			status: http.StatusOK,
+			body:   `{"code":230002,"msg":"private-content"}`,
+			want:   "account push: API code 230002",
+		},
+		{
+			name:   "non-JSON gateway error",
+			status: http.StatusBadGateway,
+			body:   `<html>private-content</html>`,
+			want:   "account push: decode message response (HTTP 502)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeOpenPlatform{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/open-apis/im/v1/messages" {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				fake.handler().ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			adapter, err := NewAdapter(testRegion(server.URL), "cli_app", "secret", "", "", "")
+			require.NoError(t, err)
+
+			err = adapter.SendAccountPush(t.Context(), "ou_alice", "push-id", "private-content")
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "private-content")
+		})
+	}
 }
 
 // SendReply must fetch a token from the region's cloud and reply under the
@@ -191,5 +267,40 @@ func TestSendReply_EndToEnd_HardErrorSurfaces(t *testing.T) {
 	// The plain send API must not be tried for a hard error.
 	if fake.sawPath("/open-apis/im/v1/messages") {
 		t.Errorf("fell back to send-message API on a non-retryable error; paths = %v", fake.paths)
+	}
+}
+
+func TestSendReply_EndToEnd_NonSuccessStatusPreservesAPIErrorPolicy(t *testing.T) {
+	useTestHTTPClient(t)
+	for _, test := range []struct {
+		name         string
+		status, code int
+		wantFallback bool
+		wantErr      string
+	}{
+		{"hard error", http.StatusForbidden, 99991663, false, "HTTP 403, code 99991663"},
+		{"thread unsupported", http.StatusBadRequest, 230071, true, ""},
+		{"no API error code", http.StatusBadGateway, 0, true, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := &fakeOpenPlatform{replyCode: test.code, replyStatus: test.status}
+			server := httptest.NewServer(fake.handler())
+			defer server.Close()
+			adapter, err := NewAdapter(testRegion(server.URL), "cli_app", "secret", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			incoming := &im.IncomingMessage{
+				Platform: im.PlatformLark, UserID: "ou_user1", ChatType: im.ChatTypeDirect, MessageID: "om_msg1",
+			}
+			err = adapter.SendReply(t.Context(), incoming, &im.ReplyMessage{Content: "reply"})
+			if test.wantErr == "" && err != nil || test.wantErr != "" &&
+				(err == nil || !strings.Contains(err.Error(), test.wantErr)) {
+				t.Fatalf("SendReply error = %v, want %q", err, test.wantErr)
+			}
+			if fake.sawPath("/open-apis/im/v1/messages") != test.wantFallback {
+				t.Fatalf("fallback = %v, paths = %v", test.wantFallback, fake.paths)
+			}
+		})
 	}
 }

@@ -1,29 +1,30 @@
-// Tenant-switch navigation helper.
+// 租户切换后的导航辅助函数。
 //
-// Switching the active tenant always lands the user on the platform's KB
-// list. 之前是「在当前路径 reload」+ 个别敏感路径回退到 KB 列表，但即便不带
-// resource id 的页面（设置、Agent 列表等）reload 后也常常因为新空间下没有
-// 对应数据出现空状态，体验跟跳到固定首页其实差不多——干脆统一跳到 KB 列表，
-// 用一次 full navigation 把所有 store / SSE / 请求都重置一遍。
+// 使用完整导航重置租户范围内的 store、流和请求。
+// 个人待办属于账号范围，可以保留在当前 URL 并重新加载。
 
 import { updateMyPreferences } from '@/api/auth'
 import { getApiBaseUrl } from '@/utils/api-base'
 
 const SAFE_FALLBACK_PATH = '/platform/knowledge-bases'
+export const TODO_BEFORE_TENANT_RELOAD = 'weknora:todo-before-tenant-reload'
 
-/**
- * Return the URL to navigate to after a tenant switch. 目前始终返回 KB 列表
- * 作为登录页，保留函数签名是为了未来需要按路由做特殊处理时留个口子。
- */
-export function tenantSwitchTargetPath(_currentPath: string): string {
-  return SAFE_FALLBACK_PATH
+export function tenantSwitchTargetPath(currentPath: string): string {
+  return /^\/platform\/todos\/?$/i.test(currentPath) ? currentPath : SAFE_FALLBACK_PATH
 }
 
-/**
- * Perform the post-switch navigation. 统一跳到 KB 列表。
- */
 export function navigateAfterTenantSwitch(): void {
-  window.location.href = `${getApiBaseUrl()}${tenantSwitchTargetPath(window.location.pathname)}`
+  const base = getApiBaseUrl()
+  const currentPath = window.location.pathname
+  const routePath = currentPath.startsWith(`${base}/`) ? currentPath.slice(base.length) : ''
+  const target = tenantSwitchTargetPath(routePath)
+  if (target === routePath && target !== SAFE_FALLBACK_PATH) {
+    // 待办页在整页刷新前暂存草稿和待确认操作；reload 保留查询参数和锚点。
+    window.dispatchEvent(new CustomEvent(TODO_BEFORE_TENANT_RELOAD))
+    window.location.reload()
+  } else {
+    window.location.href = `${base}${target}`
+  }
 }
 
 // 切换成功后的 toast 跨 hard reload 传递：调用方在 reload 前把信息塞进

@@ -1,0 +1,2 @@
+DROP TRIGGER IF EXISTS revoke_im_account_access_on_feishu_origin_change;
+DROP TRIGGER IF EXISTS revoke_im_account_access_on_user_disable;

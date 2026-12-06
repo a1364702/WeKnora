@@ -100,6 +100,7 @@ export default {
     edgeStoreInstall: 'Edge 추가 기능',
     extensionMinVersion: 'BrowserSkill v{version} 이상이 필요합니다. Chrome과 Edge를 지원합니다.',
     extensionOutdated: '확장 프로그램 v{current}이(가) 오래되었습니다. v{version} 이상으로 업데이트하세요.',
+    extensionUpdateHint: '실행 중인 작업을 종료한 뒤 ZIP을 압축 해제하세요. 수동 설치한 확장 프로그램은 기존 폴더의 파일을 교체하고 다시 로드하세요. 확장 프로그램 ID가 바뀌면 다시 페어링해야 합니다.',
     manualInstall: '수동 설치 (대안)',
     storeInstallHint: 'Chrome 웹 스토어 또는 Edge 추가 기능에서 BrowserSkill을 설치한 후 여기로 돌아와 페어링하세요.',
     installHint: '스토어에 접근할 수 없거나 버전이 호환되지 않으면 호환 패키지를 다운로드하여 수동으로 설치할 수 있습니다.',

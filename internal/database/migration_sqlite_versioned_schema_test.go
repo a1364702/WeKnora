@@ -53,6 +53,8 @@ var versionedSQLiteTables = []string{
 	"personal_todo_feishu_links",
 	"im_account_pairings",
 	"im_account_links",
+	"im_push_outbox",
+	"im_reminder_messages",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -80,13 +82,21 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenant_invitations":          {"token", "accepted_count"},       // 000054
 	"embed_channels":              {"allow_memory"},                  // 000060
 	"im_channels":                 {"locale"},                        // 000030
-	"im_account_pairings":         {"tenant_id", "channel_id", "owner_user_id", "platform", "bot_identity", "code_hash", "expires_at"},
-	"im_account_links":            {"tenant_id", "channel_id", "owner_user_id", "platform", "bot_identity", "sender_id"},
-	"chunks":                      {"source_locators"},                  // 000033
-	"mcp_oauth_tokens":            {"principal_type", "principal_id"},   // 000064
-	"mcp_tool_approvals":          {"enabled", "risk", "observed_risk"}, // 000091, 000126
-	"mcp_services":                {"usage_instructions"},               // 000092
-	"message_artifacts":           {"deleted_at"},                       // 000107
+	"im_account_pairings": {
+		"tenant_id", "channel_id", "owner_user_id", "platform", "bot_identity", "code_hash", "expires_at",
+	},
+	"im_account_links": {"tenant_id", "channel_id", "owner_user_id", "platform", "bot_identity", "sender_id"},
+	"personal_todos":   {"remind_via_im"},
+	"im_push_outbox": {
+		"id", "tenant_id", "owner_user_id", "channel_id", "platform", "bot_identity", "sender_id",
+		"source_key", "content", "due_at", "attempts", "reminder_sequence", "reminder_confirmed_at",
+	},
+	"im_reminder_messages": {"delivery_id", "message_id", "attempts", "retry_at"},
+	"chunks":               {"source_locators"},                  // 000033
+	"mcp_oauth_tokens":     {"principal_type", "principal_id"},   // 000064
+	"mcp_tool_approvals":   {"enabled", "risk", "observed_risk"}, // 000091, 000126
+	"mcp_services":         {"usage_instructions"},               // 000092
+	"message_artifacts":    {"deleted_at"},                       // 000107
 	"tenant_skills": {
 		"envs", "served", "catalog_id", "install_session_id", "install_message_id",
 	}, // 000028
@@ -96,7 +106,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 56
+const expectedSQLiteMigrationVersion = 62
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -204,6 +214,34 @@ func TestSQLiteMigrationsUpgradeV4PreservesData(t *testing.T) {
 	).Scan(&relationCount))
 	require.Equal(t, 1, relationCount)
 	require.False(t, sqliteColumnExists(t, db, "knowledges", "tag_id"))
+}
+
+func TestSQLiteAccountTodoMigrationPreservesTasksWithDuplicateRequestKeys(t *testing.T) {
+	repoRoot := sqliteRepoRoot(t)
+	chdirAndRestore(t, copySQLiteMigrationsThrough(t, repoRoot, 60))
+
+	dbPath := filepath.Join(t.TempDir(), "account-todos.db")
+	options := MigrationOptions{SQLiteDBPath: dbPath}
+	require.NoError(t, RunMigrationsWithOptions("sqlite3://unused", options))
+	db := openSQLiteDB(t, dbPath)
+	_, err := db.Exec(`INSERT INTO personal_todos
+		(id, tenant_id, owner_user_id, title, status, revision, idempotency_key, created_at, updated_at)
+		VALUES ('first', 1, 'alice', 'keep first', 'pending', 1, 'same-key', '2026-01-01', '2026-01-01'),
+		       ('second', 2, 'alice', 'keep second', 'pending', 1, 'same-key', '2026-01-02', '2026-01-02'),
+		       ('third', 2, 'bob', 'keep third', 'pending', 1, 'same-key', '2026-01-03', '2026-01-03')`)
+	require.NoError(t, err)
+
+	chdirAndRestore(t, repoRoot)
+	require.NoError(t, RunMigrationsWithOptions("sqlite3://unused", options))
+	var tasks, retainedKeys int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*), COUNT(idempotency_key) FROM personal_todos`).
+		Scan(&tasks, &retainedKeys))
+	require.Equal(t, 3, tasks)
+	require.Equal(t, 2, retainedKeys)
+	var kept string
+	require.NoError(t, db.QueryRow(`SELECT id FROM personal_todos WHERE owner_user_id = 'alice'
+		AND idempotency_key = 'same-key'`).Scan(&kept))
+	require.Equal(t, "first", kept)
 }
 
 func TestSQLiteMigrationsUpgradeV16AddsSessionForkColumns(t *testing.T) {

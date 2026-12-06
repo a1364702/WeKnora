@@ -3,7 +3,9 @@ package im
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -62,7 +64,7 @@ func TestQAQueueUserReservationOwnership(t *testing.T) {
 					require.Error(t, err)
 				case "removed":
 					require.NoError(t, err)
-					require.True(t, q.Remove(user))
+					require.True(t, q.Remove(user, ""))
 				default:
 					require.NoError(t, err)
 					if path == "canceled" {
@@ -96,11 +98,60 @@ func TestQAQueueLocalUserLimitAfterRemoval(t *testing.T) {
 	require.NoError(t, err)
 	_, err = q.Enqueue(newRequest())
 	require.Error(t, err, "the existing local per-user limit must remain enforced")
-	require.True(t, q.Remove("user"))
+	require.True(t, q.Remove("user", ""))
 	_, err = q.Enqueue(newRequest())
 	require.NoError(t, err)
 	q.Stop()
 	q.runWorker(0)
 	require.Equal(t, 1, calls)
 	require.Zero(t, q.Metrics().Depth)
+}
+
+func TestQAQueueRemovalDoesNotBlockAnotherUserDuringCleanup(t *testing.T) {
+	queue := newQAQueue(1, 1, 1, 0, nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started, release, removed := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	request := &qaRequest{
+		ctx: ctx, cancel: cancel, userKey: "first", releaseStopTurn: func() {
+			close(started)
+			<-release
+		},
+	}
+	_, err := queue.Enqueue(request)
+	require.NoError(t, err)
+	go func() { removed <- queue.Remove(request.userKey, "") }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("removal did not reach cleanup")
+	}
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	otherCtx, otherCancel := context.WithCancel(t.Context())
+	defer otherCancel()
+	enqueued := make(chan error, 1)
+	go func() {
+		_, err := queue.Enqueue(&qaRequest{ctx: otherCtx, cancel: otherCancel, userKey: "second"})
+		enqueued <- err
+	}()
+	select {
+	case err := <-enqueued:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("other user blocked behind remote cleanup")
+	}
+	select {
+	case <-removed:
+		t.Fatal("removal finished before cleanup was released")
+	default:
+	}
+	unblock()
+	select {
+	case result := <-removed:
+		require.True(t, result)
+	case <-time.After(time.Second):
+		t.Fatal("removal did not finish after cleanup was released")
+	}
 }

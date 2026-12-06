@@ -28,6 +28,7 @@ on:
       - "docker/Dockerfile.app"
       - "scripts/docker-entrypoint.sh"
       - "scripts/docker-entrypoint_test.sh"
+      - "scripts/migrate.sh"
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.md"
       - "licenses/**"
@@ -64,6 +65,7 @@ on:
       - "docker/Dockerfile.app"
       - "scripts/docker-entrypoint.sh"
       - "scripts/docker-entrypoint_test.sh"
+      - "scripts/migrate.sh"
       - "LICENSE"
       - "THIRD_PARTY_NOTICES.md"
       - "licenses/**"
@@ -173,6 +175,9 @@ jobs:
 
       - name: Verify Git hook test coverage
         run: bash ./scripts/test-git-hooks.sh
+
+      - name: Check migration wrapper syntax
+        run: bash -n scripts/migrate.sh
 
       - name: Prepare PostgreSQL test databases
         shell: bash

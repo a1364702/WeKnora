@@ -61,6 +61,8 @@ type IncomingMessage struct {
 	ChatType              ChatType
 	VerifiedFeishuPrivate bool
 	VerifiedBotIdentity   string
+	// HasOriginalMessageRelation 只表示平台原始事件中的消息关系，不包括为会话路由补出的 ThreadID。
+	HasOriginalMessageRelation bool
 	// Content is the text content of the message (empty for file messages).
 	Content string
 	// MessageID is the IM-platform message identifier (for dedup).
@@ -74,7 +76,7 @@ type IncomingMessage struct {
 	// ThreadID is the platform-specific thread identifier.
 	// - Slack: thread_ts (top-level message uses its own timestamp)
 	// - Mattermost: root_id, or post_id if top-level
-	// - Feishu/Lark: root_id, or message_id if top-level
+	// - Feishu/Lark: topic or root message ID, or message_id if top-level
 	// - Telegram: message_thread_id (Forum Topics only)
 	// Empty for platforms without thread support (WeCom, DingTalk).
 	// In thread mode, top-level messages use their own ID as ThreadID,
@@ -144,6 +146,21 @@ type Adapter interface {
 	// HandleURLVerification handles the initial URL verification challenge from the IM platform.
 	// Returns true if this request is a verification request and has been handled.
 	HandleURLVerification(c *gin.Context) bool
+}
+
+// AccountPushSender 向经过验证的绑定接收人发送新私聊，不得回退为回复、群聊或其他接收人。
+// 同一次投递重试时沿用 deliveryID，供平台去重。
+type AccountPushSender interface {
+	SendAccountPush(ctx context.Context, recipientID, deliveryID, content string) error
+}
+
+// AccountReminderSender 发送私聊提醒卡，并使用平台返回的消息 ID 更新已发送的卡片。
+// deliveryID 用于单张卡片去重，reminderID 在同一提醒的多张卡片间保持不变。
+type AccountReminderSender interface {
+	SendAccountReminder(
+		ctx context.Context, recipientID, deliveryID, reminderID, title, details string,
+	) (messageID string, err error)
+	MarkAccountReminderConfirmed(ctx context.Context, messageID string) error
 }
 
 // StreamSender is an optional interface that adapters can implement to support streaming replies.

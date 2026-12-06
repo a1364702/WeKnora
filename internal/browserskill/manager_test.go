@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,6 +104,52 @@ func TestRejectUnauthenticatedExtension(t *testing.T) {
 	}
 }
 
+func TestNativeDaemonRejectsLegacyExtension(t *testing.T) {
+	m, ctx := sharedTestManager(t)
+	scope := Scope{1, "legacy-extension"}
+	archive := filepath.Join(t.TempDir(), "extension.zip")
+	require.NoError(t, os.WriteFile(archive, []byte("fixture"), 0o600))
+	t.Setenv("BROWSERSKILL_EXTENSION_PATH", archive)
+
+	link, err := m.Pair(ctx, scope, "")
+	require.NoError(t, err)
+	parts := strings.SplitN(redeemTestPair(ctx, t, m, link), "#", 2)
+	require.Len(t, parts, 2, "pairing endpoint must separate the socket address and ticket")
+
+	dialer := websocket.Dialer{Subprotocols: []string{AuthProtocol + parts[1]}}
+	ws, _, err := dialer.DialContext(ctx, parts[0], http.Header{
+		"Origin": []string{"chrome-extension://" + strings.Repeat("a", 32)},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+	require.NoError(t, ws.SetReadDeadline(time.Now().Add(10*time.Second)))
+
+	require.NoError(t, ws.WriteJSON(map[string]any{
+		"id":     "hs-legacy",
+		"method": "system.handshake",
+		"params": map[string]any{
+			"client":                  "browser-skill-extension",
+			"version":                 "0.4.1",
+			"protocol_version":        "1.8",
+			"min_compatible_protocol": "1.6",
+			"instance_id":             "legacy",
+			"label":                   "Protocol 1.x fixture",
+			"browser":                 map[string]string{"name": "chrome", "version": "125"},
+		},
+	}))
+
+	_, _, err = ws.ReadMessage()
+	var closed *websocket.CloseError
+	require.ErrorAs(t, err, &closed, "a legacy handshake must close the connection without publishing readiness")
+
+	account, err := m.Account(ctx, scope)
+	require.NoError(t, err)
+	require.NotNil(t, account.Device, "a failed handshake must not revoke pairing")
+	require.False(t, account.Connected)
+	require.Empty(t, account.ExtensionVersion)
+	require.True(t, account.ExtensionAvailable)
+}
+
 // Uses the released native daemon with a protocol fixture, not a real Chrome.
 // Run with BROWSERSKILL_TEST_BINARY=/absolute/path/bsk.
 func TestNativeDaemonRelay(t *testing.T) {
@@ -164,6 +211,10 @@ func TestNativeDaemonRelay(t *testing.T) {
 	}
 	if handshake["error"] != nil {
 		t.Fatalf("handshake: %v", handshake)
+	}
+	result, ok := handshake["result"].(map[string]any)
+	if !ok || result["protocol_version"] != "2.0" {
+		t.Fatalf("expected daemon protocol 2.0, got %v", handshake)
 	}
 	if version := m.Status(scope, "").ExtensionVersion; version != "0.6.0" {
 		t.Fatalf("extension version = %q, want 0.6.0", version)

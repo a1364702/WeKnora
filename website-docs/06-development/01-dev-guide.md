@@ -240,16 +240,20 @@ make lint            # go vet
 仓库根 `.golangci.yml`（golangci-lint v2 配置格式）：
 
 ```yaml
-version: 2
-linters-settings:
-  lll:
-    line-length: 120
-    tab-width: 4
+version: "2"
 linters:
   enable:
     - lll           # 控制行宽（120 列）
     - govet
     - revive
+  settings:
+    lll:
+      line-length: 120
+      tab-width: 4
+  exclusions:
+    rules:
+      - linters: [lll]
+        source: '^\s*// @(Param|Success|Failure|x-)|(swaggertype|extensions):"'
 formatters:
   enable:
     - gofmt
@@ -278,6 +282,7 @@ make fmt && make lint && make test
 | `workflows/go-lint.yml` / `go-lint-cache.yml` | PR / main | golangci-lint 只报告 PR 相对合并基线新增的问题；`go-lint-cache.yml` 在 main 上预热缓存 |
 | `workflows/frontend.yml` | `frontend/`、`scripts/build_frontend_dist.sh` | Node 24：`npm test` + `npm run type-check` + `npm run build`；另构建 `frontend/Dockerfile` 多阶段镜像（不推送），并验证镜像内嵌入页与 MCP 代理路由（`scripts/test_embed_nginx.py`） |
 | `workflows/docreader.yml` | `docreader/`、`testdata/`、`packages/`、相关 Dockerfile | uv 装依赖 → `compileall` → `unittest discover docreader/tests`；再拉起 docreader gRPC 服务跑 `go test ./docreader/client ./docreader/proto` |
+| `workflows/verify-deploy.yml` | `deploy/`、发布与部署工作流、Compose 和前端代理配置 | 独立 PR 检查，发布流程也复用：模拟部署测试、离线 Compose 校验、ShellCheck 和 actionlint，不发布镜像或连接生产环境 |
 | `workflows/mcp-server.yml` | `mcp-server/` | Python 3.10-3.13 矩阵测试；合入 main 后按 `pyproject.toml` 里的版本号用 PyPI Trusted Publishing 自动发布（版本已存在则跳过上传，不依赖打 tag） |
 | `workflows/cli.yml` | `cli/` | ubuntu/macos/windows 三平台矩阵，Go 1.26，`go build` + `go test -race -coverprofile` + `go vet` + skill wire 词表检查 |
 | `workflows/cli-e2e.yml` | 手动 / label | CLI 端到端验收（label `acceptance-e2e` 或手动触发，见 4.3） |
@@ -289,7 +294,7 @@ make fmt && make lint && make test
 | `ISSUE_TEMPLATE/` | — | Issue 模板 |
 | `dependabot.yml` | — | 依赖升级机器人 |
 
-四条按路径触发的检查（app / frontend / docreader / mcp-server）覆盖了主要模块，但本地先跑一遍仍然更省时间。前端可以直接用 `scripts/verify_frontend_pr.sh`，它按 CI 同样的顺序执行 `npm test` → `npm run type-check` → `npm run build`。
+按路径触发的检查覆盖主要模块，但本地先跑一遍仍然更省时间。前端可以直接用 `scripts/verify_frontend_pr.sh`，它按 CI 同样的顺序执行 `npm test` → `npm run type-check` → `npm run build`。部署脚本可在 Linux 中用 `python3 -B deploy/production_test.py -v` 运行模拟测试，无需 Docker daemon 或生产凭据。
 
 提交流程：fork / 分支 → 本地 `fmt + lint + test` → PR（按模板填写）→ 相关路径触发 CI。
 

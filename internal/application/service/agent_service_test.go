@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +16,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/skills"
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/config"
+	"github.com/Tencent/WeKnora/internal/event"
+	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/sandbox"
@@ -21,6 +25,8 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 type fakeAgentKnowledgeBaseService struct {
@@ -631,6 +637,151 @@ func TestRegisterPersonalTodoToolsForCustomAndBuiltinAssistants(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPersonalTodoApprovalForWebAndLinkedIM(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, db.Exec(`
+		CREATE TABLE im_channels (id TEXT PRIMARY KEY, tenant_id INT, platform TEXT, mode TEXT,
+			bot_identity TEXT, enabled BOOLEAN, deleted_at DATETIME, credentials TEXT DEFAULT '{}');
+		CREATE TABLE users (id TEXT PRIMARY KEY, is_active BOOLEAN, deleted_at DATETIME);
+		INSERT INTO users VALUES ('alice', TRUE, NULL);
+		CREATE TABLE tenant_members (tenant_id INT, user_id TEXT, status TEXT, deleted_at DATETIME);`).Error)
+	for _, name := range []string{
+		"000054_personal_todos", "000056_im_account_links", "000057_im_push",
+		"000058_im_reminder_cards", "000059_im_reminder_confirmation", "000060_im_reminder_messages",
+		"000061_personal_todos_account",
+	} {
+		sql, readErr := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "sqlite", name+".up.sql"))
+		require.NoError(t, readErr)
+		require.NoError(t, db.Exec(string(sql)).Error)
+	}
+	require.NoError(t, db.Exec(`
+		INSERT INTO im_channels (id, tenant_id, platform, mode, bot_identity, enabled)
+		VALUES ('channel', 7, 'feishu', 'websocket', 'feishu:bot', TRUE);
+		INSERT INTO im_account_links VALUES (7, 'channel', 'feishu', 'feishu:bot', 'sender', 'alice');
+		INSERT INTO tenant_members VALUES (7, 'alice', 'active', NULL);`).Error)
+
+	im := types.WithCaller(t.Context(), types.Caller{TenantID: 7, UserID: "system-7"})
+	im = types.WithPrincipal(im, types.Principal{Type: types.PrincipalIMUser, ID: "7:channel:feishu:sender"})
+	im = types.WithPrincipalAuthSource(im, types.AuthSourceIM)
+	sender := imaccount.Sender{
+		TenantID: 7, ChannelID: "channel", Platform: "feishu", BotIdentity: "feishu:bot", SenderID: "sender",
+	}
+	linked, owner, err := imaccount.NewStore(db).Authorize(im, sender)
+	require.NoError(t, err)
+	require.Equal(t, "alice", owner)
+
+	approvalGate := approval.NewGate(&config.Config{
+		Agent: &config.AgentConfig{ToolApprovalTimeoutSeconds: 1},
+	}, nil, nil)
+	svc := &agentService{personalTodo: personaltodo.NewService(db), toolApprovalGate: approvalGate}
+	cfg := &types.AgentConfig{
+		OperationsAgentID: types.BuiltinWeKnoraAssistantID, AssistantAccess: types.AssistantAccessAutoWrite,
+	}
+	register := func(ctx context.Context) *tools.ToolRegistry {
+		registry := tools.NewToolRegistry()
+		svc.registerPersonalTodoTools(ctx, registry, cfg)
+		return registry
+	}
+	require.Empty(t, register(im).ListTools())
+	ctxFor := func(ceiling types.AssistantAccessLevel, mode types.RunMode) context.Context {
+		ctx := context.WithValue(linked, types.TenantInfoContextKey, &types.Tenant{
+			AssistantConfig: &types.AssistantConfig{MaxAccessLevel: ceiling},
+		})
+		return types.WithRunMode(ctx, mode)
+	}
+	require.ElementsMatch(t, []string{tools.ToolPersonalTodoList, tools.ToolPersonalTodoGet},
+		register(ctxFor(types.AssistantAccessReadOnly, types.RunModeUnattended)).ListTools())
+
+	bus := event.NewEventBus()
+	bus.On(event.EventToolApprovalRequired, func(context.Context, event.Event) error {
+		t.Error("IM must not raise an unanswerable approval")
+		return nil
+	})
+	execute := func(ctx context.Context, registry *tools.ToolRegistry, name, args string) *types.ToolResult {
+		tool, err := registry.GetTool(name)
+		require.NoError(t, err)
+		principal, _ := types.PrincipalFromContext(ctx)
+		meta := &tools.ToolExecContext{
+			SessionID: "session", AssistantMessageID: "turn", ToolCallID: name,
+			UserID: principal.StorageID(), EventBus: bus, Mode: types.RunModeFromContext(ctx),
+		}
+		result, err := tool.Execute(tools.WithToolExecContext(ctx, meta), json.RawMessage(args))
+		require.NoError(t, err)
+		return result
+	}
+	assertBlocked := func(result *types.ToolResult) {
+		require.False(t, result.Success)
+		require.Nil(t, result.Suspend)
+		require.Contains(t, result.Error, "cannot be shown here")
+	}
+	const createArgs = `{"title":"From linked IM"}`
+	confirm := ctxFor(types.AssistantAccessConfirm, types.RunModeAttended)
+	confirmTools := register(confirm)
+	assertBlocked(execute(confirm, confirmTools, tools.ToolPersonalTodoCreate, createArgs))
+	items, err := svc.personalTodo.List(linked, personaltodo.ListFilter{})
+	require.NoError(t, err)
+	require.Empty(t, items)
+
+	auto := ctxFor(types.AssistantAccessAutoWrite, types.RunModeUnattended)
+	autoTools := register(auto)
+	created := execute(auto, autoTools, tools.ToolPersonalTodoCreate, createArgs)
+	require.True(t, created.Success, created.Error)
+	var todo personaltodo.Todo
+	require.NoError(t, json.Unmarshal([]byte(created.Output), &todo))
+	stored, err := svc.personalTodo.Get(linked, todo.ID)
+	require.NoError(t, err)
+	require.Equal(t, "alice", stored.OwnerUserID)
+	updateArgs := fmt.Sprintf(`{"id":%q,"revision":1,"status":"completed"}`, todo.ID)
+	assertBlocked(execute(confirm, confirmTools, tools.ToolPersonalTodoUpdate, updateArgs))
+	updated := execute(auto, autoTools, tools.ToolPersonalTodoUpdate, updateArgs)
+	require.True(t, updated.Success, updated.Error)
+	deleteArgs := fmt.Sprintf(`{"id":%q,"revision":2}`, todo.ID)
+	assertBlocked(execute(auto, autoTools, tools.ToolPersonalTodoDelete, deleteArgs))
+	stored, err = svc.personalTodo.Get(linked, todo.ID)
+	require.NoError(t, err)
+	require.Equal(t, personaltodo.Completed, stored.Status)
+	sourceKey := "todo:" + todo.ID
+	require.NoError(t, imaccount.EnqueuePush(db, imaccount.PushRequest{
+		TenantID: 7, OwnerUserID: "alice", SourceKey: sourceKey, Content: "Reminder", RequireConfirmation: true,
+	}, time.Now()))
+	var count int64
+	countPushes := func() {
+		require.NoError(t, db.Table("im_push_outbox").Where("source_key = ?", sourceKey).Count(&count).Error)
+	}
+	countPushes()
+	require.EqualValues(t, 1, count)
+
+	web := types.WithCaller(t.Context(), types.Caller{TenantID: 7, UserID: "alice"})
+	web = context.WithValue(web, types.TenantIDContextKey, uint64(7))
+	web = context.WithValue(web, types.UserIDContextKey, "alice")
+	web = types.WithPrincipal(web, types.Principal{Type: types.PrincipalWebUser, ID: "alice"})
+	web = types.WithPrincipalAuthSource(web, types.AuthSourceWeb)
+	web = types.WithRunMode(web, types.RunModeAttended)
+	bus = event.NewEventBus()
+	raised := false
+	bus.On(event.EventToolApprovalRequired, func(ctx context.Context, evt event.Event) error {
+		raised = true
+		prompt := evt.Data.(event.ToolApprovalRequiredData)
+		require.Equal(t, tools.ToolPersonalTodoDelete, prompt.RegisteredToolName)
+		return approvalGate.Resolve(ctx, approval.ResolveRequest{
+			PendingID: prompt.PendingID, TenantID: 7, UserID: "web_user:alice",
+			Decision: approval.Decision{Approved: true},
+		})
+	})
+	deleted := execute(web, register(web), tools.ToolPersonalTodoDelete, deleteArgs)
+	require.True(t, raised, "web deletion uses the built-in approval gate")
+	require.True(t, deleted.Success, deleted.Error)
+	_, err = svc.personalTodo.Get(linked, todo.ID)
+	require.ErrorIs(t, err, personaltodo.ErrNotFound)
+	countPushes()
+	require.Zero(t, count)
 }
 
 func TestRegisterOperationToolsOffersPageToolsByAccessLevel(t *testing.T) {

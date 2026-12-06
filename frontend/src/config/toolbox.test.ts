@@ -16,7 +16,7 @@ const access = (role: string | null, unsupported: string[] = [], superuser = fal
 })
 
 test('toolbox contains only the agreed tools; infrastructure and secrets stay in settings', () => {
-  assert.deepEqual(TOOLBOX_ITEMS.map((item) => item.key), ['skills', 'mcp', 'browserconnection'])
+  assert.deepEqual(TOOLBOX_ITEMS.map((item) => item.key), ['skills', 'mcp', 'browserconnection', 'local-test'])
   const lookup = (key: string) => key.split('.').reduce<any>((node, part) => node?.[part], zhCN)
   for (const item of TOOLBOX_ITEMS) {
     for (const key of [item.title, item.description, 'help' in item ? item.help : undefined,
@@ -41,6 +41,9 @@ test('toolbox preserves role and deployment gates, including workspace switches'
   assert.equal(canAccessToolboxSection('mcp', access(null)), false)
   assert.equal(canAccessToolboxSection('mcp', access(null, [], true)), true)
   assert.equal(canAccessToolboxSection('mcp', access(null, ['settings.mcp'], true)), false)
+  assert.equal(canAccessToolboxSection('local-test', access('admin')), false)
+  assert.equal(canAccessToolboxSection('local-test', { ...access('viewer'), localTestEnabled: true }), true)
+  assert.equal(canAccessToolboxSection('local-test', { ...access(null), localTestEnabled: true }), false)
   const role = ref('admin')
   const allowed = computed(() => canAccessToolboxSection('skills', access(role.value)))
   assert.equal(allowed.value, true)

@@ -44,7 +44,7 @@ func newResolutionService(t *testing.T) *Service {
 	require.NoError(t, err)
 	root, err := filepath.Abs(filepath.Join("..", "..", "migrations", "sqlite"))
 	require.NoError(t, err)
-	m, err := migrate.NewWithDatabaseInstance("file://"+root, "sqlite3", driver)
+	m, err := migrate.NewWithDatabaseInstance("file://"+filepath.ToSlash(root), "sqlite3", driver)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = m.Close() })
 	require.NoError(t, m.Up())

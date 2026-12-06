@@ -735,19 +735,33 @@ func (s *agentService) registerOperationTools(
 	}
 }
 
-func (s *agentService) registerPersonalTodoTools(ctx context.Context, registry *tools.ToolRegistry, cfg *types.AgentConfig) {
+// registerPersonalTodoTools 为已登录的网页用户和已绑定账号的 IM 会话注册个人待办工具。
+// 待办归账号所有，只读共享助手不注册这些工具。
+func (s *agentService) registerPersonalTodoTools(
+	ctx context.Context,
+	registry *tools.ToolRegistry,
+	cfg *types.AgentConfig,
+) {
 	if s.personalTodo == nil || cfg == nil || cfg.SharedAgentReadOnly || !tools.PersonalTodoAllowed(ctx) {
 		return
 	}
+
 	builtin := cfg.OperationsAgentID == types.BuiltinWeKnoraAssistantID
 	allowed := tools.EffectiveAllowedTools(cfg.AllowedTools)
-	access := cfg.AssistantAccess
+	accessLevel := cfg.AssistantAccess
+	var gate approval.BuiltinApproval
 	if imaccount.HasLinkedAccount(ctx) {
+		// IM 会话仍受空间权限上限约束；待办工具审批尚未接入 IM 卡片回调。
+		var assistantConfig *types.AssistantConfig
 		if tenant, ok := ctx.Value(types.TenantInfoContextKey).(*types.Tenant); ok && tenant != nil {
-			access = tenant.AssistantConfig.EffectiveAccessLevel(access)
+			assistantConfig = tenant.AssistantConfig
 		}
+		accessLevel = assistantConfig.EffectiveAccessLevel(accessLevel)
+	} else {
+		gate, _ = s.toolApprovalGate.(approval.BuiltinApproval)
 	}
-	for _, tool := range tools.NewPersonalTodoTools(s.personalTodo, access) {
+
+	for _, tool := range tools.NewPersonalTodoTools(s.personalTodo, accessLevel, gate) {
 		if builtin || slices.Contains(allowed, tool.Name()) {
 			registry.RegisterTool(tool)
 		}

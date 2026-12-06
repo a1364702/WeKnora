@@ -41,7 +41,8 @@ func NewFactory(region Region) im.AdapterFactory {
 			return adapter, nil, nil
 
 		case "websocket":
-			client := NewLongConnClient(region, appID, appSecret, apiBaseURL, adapter, msgHandler)
+			client := NewLongConnClient(region, appID, appSecret, apiBaseURL, adapter, msgHandler,
+				im.AccountReminderConfirmerFromContext(factoryCtx))
 
 			wsCtx, wsCancel := context.WithCancel(context.Background())
 			go func() {

@@ -47,6 +47,8 @@
             :initial-sandbox-id="sandboxId" @count="counts.skills = $event" />
           <McpSettings v-else-if="selectedItem.key === 'mcp'" ref="panel" @count="counts.mcp = $event" />
           <BrowserConnectionSettings v-else-if="selectedItem.key === 'browserconnection'" />
+          <LocalTestConsole v-else-if="selectedItem.key === 'local-test' && LocalTestConsole && testScope"
+            :key="`${testScope.userId}:${testScope.tenantId}`" v-bind="testScope" />
         </div>
       </section>
     </template>
@@ -56,7 +58,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -80,7 +82,13 @@ import BrowserConnectionSettings from '@/views/settings/BrowserConnectionSetting
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+// 测试台会触发真实 IM 提醒，只在显式启用的构建中加载。
+const LocalTestConsole = import.meta.env.VITE_LOCAL_TEST_CONSOLE === 'true'
+  ? defineAsyncComponent(() => import('@/views/local-test/LocalTestConsole.vue'))
+  : null
 const authStore = useAuthStore()
+const testScope = computed(() => authStore.isLoggedIn && authStore.currentUserId && authStore.effectiveTenantId
+  ? { userId: authStore.currentUserId, tenantId: authStore.effectiveTenantId } : null)
 const browserConnection = useBrowserConnectionStore()
 const capabilities = useDeploymentCapabilitiesStore()
 const panel = ref<{ openAdd?: () => void } | null>(null)
@@ -92,6 +100,7 @@ const visibleItems = computed(() => TOOLBOX_ITEMS.filter((item) => canAccessTool
   canAccessAllTenants: authStore.canAccessAllTenants,
   hasRole: (role) => authStore.hasRole(role),
   isSupported: (capability) => capabilities.isSupported(capability),
+  localTestEnabled: !!LocalTestConsole && !!testScope.value,
 })))
 const selectedItem = computed(() => visibleItems.value.find((item) => item.key === requestedSection.value))
 
@@ -113,15 +122,15 @@ watch([selectedItem, visibleItems], () => {
   if (!selectedItem.value && fallback) void router.replace(toolboxLocation(fallback.key))
 }, { immediate: true })
 
-// Tab badges for tools that are not open; the open panel keeps its own badge current.
-const summaries: Record<ToolboxSection, () => Promise<void>> = {
+// 仅为有摘要的工具预取标签数量；当前面板自行更新。
+const summaries: Partial<Record<ToolboxSection, () => Promise<void>>> = {
   skills: async () => { counts.skills = (await listSkillCatalog())?.data?.length ?? 0 },
   mcp: async () => { counts.mcp = (await listMCPServices()).length },
   browserconnection: async () => { if (!browserConnection.loaded) await browserConnection.refresh() },
 }
 watch(() => visibleItems.value.map((item) => item.key), (keys, previous = []) => {
   for (const key of keys) {
-    if (!previous.includes(key)) summaries[key]().catch(() => {})
+    if (!previous.includes(key)) summaries[key]?.().catch(() => {})
   }
 }, { immediate: true })
 </script>

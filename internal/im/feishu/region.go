@@ -1,11 +1,14 @@
 package feishu
 
-import "github.com/Tencent/WeKnora/internal/im"
+import (
+	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/imaccount"
+)
 
 // Open Platform API origins. Feishu and Lark are the same product deployed on
 // two isolated clouds; the API surface is identical, only the host differs.
 const (
-	feishuOpenBaseURL = "https://open.feishu.cn"
+	feishuOpenBaseURL = imaccount.OfficialFeishuAPIOrigin
 	larkOpenBaseURL   = "https://open.larksuite.com"
 )
 

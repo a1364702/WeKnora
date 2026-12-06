@@ -797,26 +797,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewMemoryHandler))
 	must(container.Provide(handler.NewAutomationHandler))
 	must(container.Provide(handler.NewPersonalTodoHandler))
-	must(container.Invoke(func(todos *personaltodo.Service, cleaner interfaces.ResourceCleaner) {
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		cleaner.RegisterWithName("PersonalTodoReminders", func() error { cancel(); <-done; return nil })
-		go func() {
-			defer close(done)
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for ctx.Err() == nil {
-				if err := todos.DeliverReminders(ctx); err != nil && ctx.Err() == nil {
-					logger.Warnf(ctx, "Deliver personal todo reminders: %v", err)
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
-			}
-		}()
-	}))
+	must(container.Invoke(startPersonalTodoReminders))
 
 	// Data source handler
 	must(container.Provide(handler.NewDataSourceHandler))
@@ -826,6 +807,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	logger.Debugf(ctx, "[Container] Registering IM integration...")
 	must(container.Provide(imPkg.NewService))
 	must(container.Invoke(registerIMService))
+	must(container.Invoke(startIMAccountPushWorker))
 	must(container.Provide(handler.NewIMHandler))
 	must(container.Provide(handler.NewEmbedChannelHandler))
 	must(container.Provide(handler.NewMCPEndpointHandler))
@@ -2116,6 +2098,14 @@ func registerIMService(imService *imPkg.Service, cleaner interfaces.ResourceClea
 		imService.Stop()
 		return nil
 	})
+}
+
+func startIMAccountPushWorker(imService *imPkg.Service, cleaner interfaces.ResourceCleaner) {
+	startManagedWorker(cleaner, "IMAccountPush", imService.StartAccountPushWorker)
+}
+
+func startPersonalTodoReminders(todos *personaltodo.Service, cleaner interfaces.ResourceCleaner) {
+	startManagedWorker(cleaner, "PersonalTodoReminders", todos.StartReminderWorker)
 }
 
 // initConnectorRegistry creates and populates the connector registry with all available connectors.

@@ -52,6 +52,7 @@ func PersonalOwner(ctx context.Context) (tenantID uint64, userID string, err err
 		}
 		return account.sender.TenantID, account.userID, nil
 	}
-	caller, err := webCaller(ctx)
+	// 网页端个人数据属于登录账号，没有当前工作区时也可识别归属。
+	caller, err := webAccountCaller(ctx)
 	return caller.TenantID, caller.UserID, err
 }

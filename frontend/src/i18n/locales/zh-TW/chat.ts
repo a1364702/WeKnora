@@ -100,6 +100,7 @@ export default {
     edgeStoreInstall: 'Edge 載入項',
     extensionMinVersion: '需要 BrowserSkill v{version} 及以上版本，支援 Chrome 和 Edge。',
     extensionOutdated: '當前擴展版本 v{current} 過低，請升級到 v{version} 及以上。',
+    extensionUpdateHint: '結束執行中的任務後解壓縮 ZIP。若原擴充功能為手動安裝，請替換原目錄中的檔案並重新載入。擴充功能 ID 變更後需重新配對。',
     manualInstall: '手動安裝（備用）',
     storeInstallHint: '在 Chrome 應用商店或 Edge 載入項中安裝 BrowserSkill，再回到這裡配對。',
     installHint: '無法存取商店或商店版本不相容時，可下載配套擴展並手動安裝。',

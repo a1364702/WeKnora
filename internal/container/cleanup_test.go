@@ -74,3 +74,30 @@ func TestCleanupAlreadyCanceledContextStillRunsHooks(t *testing.T) {
 		t.Fatalf("ran %d hooks, want 2", n)
 	}
 }
+
+func TestManagedWorkerCleanupCancelsAndJoins(t *testing.T) {
+	cleaner := NewResourceCleaner()
+	done := make(chan struct{})
+
+	// 清理按注册顺序逆序执行，先退出工作协程，再关闭它依赖的资源。
+	cleaner.RegisterWithName("dependent", func() error {
+		select {
+		case <-done:
+			return nil
+		default:
+			return errors.New("dependent cleanup ran before worker stopped")
+		}
+	})
+
+	startManagedWorker(cleaner, "worker", func(ctx context.Context) <-chan struct{} {
+		go func() {
+			<-ctx.Done()
+			close(done)
+		}()
+		return done
+	})
+
+	if errs := cleaner.Cleanup(t.Context()); len(errs) != 0 {
+		t.Fatalf("cleanup errors: %v", errs)
+	}
+}

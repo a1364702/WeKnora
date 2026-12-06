@@ -38,7 +38,9 @@ func (s *Service) preparePersonalAccountTurn(ctx context.Context, channel *IMCha
 		}
 	}
 	sender, safe := verifiedPersonalSender(channel, msg)
-	if !safe || s.accounts == nil || (isCommand && (msg.MessageType != MessageTypeText || msg.Quote != nil)) {
+	// 只允许在新文字消息中消费验证码，不能把引用或话题回复当成绑定指令。
+	if !safe || s.accounts == nil ||
+		(isCommand && (msg.MessageType != MessageTypeText || msg.Quote != nil || msg.HasOriginalMessageRelation)) {
 		if isCommand {
 			send("个人账号指令只能通过飞书长连接机器人的私聊，以新文字消息发送。")
 		}

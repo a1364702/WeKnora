@@ -240,8 +240,6 @@ const (
 	wsLeaderRenewInterval = 5 * time.Second
 	// wsLeaderRetryInterval is how often non-leader instances try to acquire the lock.
 	wsLeaderRetryInterval = 10 * time.Second
-	// stopMarkerTTL is the TTL for cross-instance /stop markers in Redis.
-	stopMarkerTTL = 30 * time.Second
 	// stopPollInterval is how often in-flight workers check for remote /stop signals.
 	stopPollInterval = 500 * time.Millisecond
 )
@@ -252,8 +250,7 @@ const (
 const (
 	RedisKeyLeader     = "im:ws:leader:"    // + channelID — WebSocket leader election
 	RedisKeyDedup      = "im:dedup:"        // + messageID — message deduplication
-	RedisKeyStop       = "im:stop:"         // + userKey   — cross-instance /stop marker (pre-execution)
-	RedisKeyInflight   = "im:inflight:"     // + userKey   — maps userKey → sessionID:messageID for cross-instance /stop
+	RedisKeyStopTurns  = "im:stop:turns:"   // + userKey — registered QA turns
 	RedisKeyQueueUser  = "im:queue:user:"   // + userKey   — global per-user queue counter
 	RedisKeyRateLimit  = "im:ratelimit:"    // + key       — sliding-window rate limiting
 	RedisKeyGlobalGate = "im:global:active" // global concurrent worker counter
@@ -292,9 +289,8 @@ type AdapterFactory func(ctx context.Context, channel *IMChannel, msgHandler fun
 
 // inflightEntry tracks a running QA request, keyed by userKey in the inflight map.
 type inflightEntry struct {
-	cancel             context.CancelFunc
-	sessionID          string // set after assistant message is created
-	assistantMessageID string // set after assistant message is created
+	cancel context.CancelFunc
+	turnID string
 }
 
 // Service orchestrates IM message handling:
@@ -357,7 +353,7 @@ type Service struct {
 
 	// inflight tracks in-progress QA requests, keyed by userKey
 	// ("channelID:userID:chatID"). Allows /stop to abort a running request
-	// on this instance and look up (sessionID, messageID) for StreamManager.
+	// on this instance without waiting for the Redis watcher.
 	inflight sync.Map // userKey -> *inflightEntry
 
 	// qaQueue manages bounded queuing and worker-pool execution of QA requests,
@@ -1238,6 +1234,21 @@ func (s *Service) startChannelInternal(channel *IMChannel, factory AdapterFactor
 	}
 
 	ctx := context.Background()
+	if s.accounts != nil {
+		// 渠道和机器人身份由服务端配置绑定，接收人只能由适配器从已认证的回调提取。
+		sender := imaccount.Sender{
+			TenantID:    channel.TenantID,
+			ChannelID:   channel.ID,
+			Platform:    channel.Platform,
+			BotIdentity: channel.BotIdentity,
+		}
+		confirm := AccountReminderConfirmer(func(ctx context.Context, recipientID, reminderID string) (bool, error) {
+			actor := sender
+			actor.SenderID = recipientID
+			return s.accounts.ConfirmReminder(ctx, actor, reminderID)
+		})
+		ctx = context.WithValue(ctx, accountReminderConfirmerKey{}, confirm)
+	}
 	adapter, cancelFn, err := factory(ctx, channel, msgHandler)
 	if err != nil {
 		s.releaseWSLeader(channel.ID) // release lock on failure
@@ -1534,86 +1545,6 @@ func (s *Service) wsLeaderRetryLoop(ctx context.Context, channel *IMChannel, sta
 		case <-s.stopCh:
 			return
 		}
-	}
-}
-
-// ── Cross-instance /stop via StreamManager ───────────────────────────────────
-//
-// The mechanism mirrors the web StopSession flow:
-//   1. /stop writes a stop StreamEvent to StreamManager (keyed by sessionID + messageID)
-//   2. A per-request watcher polls StreamManager and cancels the context on detection
-//
-// A Redis marker (im:stop:{userKey}) is kept as a lightweight pre-execution
-// check for requests that haven't created an assistant message yet.
-
-// checkAndClearStopMarker checks if a pre-execution /stop marker exists for
-// the given userKey. If found, it deletes the marker and returns true.
-func (s *Service) checkAndClearStopMarker(ctx context.Context, userKey string) bool {
-	if s.redis == nil {
-		return false
-	}
-	stopKey := RedisKeyStop + userKey
-	deleted, err := s.redis.Del(ctx, stopKey).Result()
-	if err != nil {
-		return false
-	}
-	return deleted > 0
-}
-
-// storeInflightMapping writes the (sessionID, assistantMessageID) to Redis so
-// that /stop on any instance can look it up and write to StreamManager.
-func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, messageID string) {
-	if s.redis == nil {
-		return
-	}
-	val := sessionID + ":" + messageID
-	if err := s.redis.Set(ctx, RedisKeyInflight+userKey, val, 10*time.Minute).Err(); err != nil {
-		logger.Warnf(ctx, "[IM] Failed to store inflight mapping: %v", err)
-	}
-}
-
-// clearInflightMapping removes the inflight mapping from Redis.
-func (s *Service) clearInflightMapping(ctx context.Context, userKey string) {
-	if s.redis == nil {
-		return
-	}
-	s.redis.Del(ctx, RedisKeyInflight+userKey)
-}
-
-// loadInflightMapping retrieves (sessionID, messageID) from Redis.
-func (s *Service) loadInflightMapping(ctx context.Context, userKey string) (sessionID, messageID string, ok bool) {
-	if s.redis == nil {
-		return "", "", false
-	}
-	val, err := s.redis.Get(ctx, RedisKeyInflight+userKey).Result()
-	if err != nil {
-		return "", "", false
-	}
-	parts := strings.SplitN(val, ":", 2)
-	if len(parts) != 2 {
-		return "", "", false
-	}
-	return parts[0], parts[1], true
-}
-
-// writeStopEvent writes a stop event to StreamManager, matching the web
-// StopSession pattern. The QA watcher goroutine detects it and cancels.
-func (s *Service) writeStopEvent(ctx context.Context, sessionID, messageID string) {
-	stopEvt := interfaces.StreamEvent{
-		ID:        fmt.Sprintf("stop-%d", time.Now().UnixNano()),
-		Type:      types.ResponseType(event.EventStop),
-		Content:   "",
-		Done:      true,
-		Timestamp: time.Now(),
-		Data: map[string]interface{}{
-			"session_id": sessionID,
-			"message_id": messageID,
-			"reason":     "user_requested",
-			"source":     "im",
-		},
-	}
-	if err := s.streamManager.AppendEvent(ctx, sessionID, messageID, stopEvt); err != nil {
-		logger.Warnf(ctx, "[IM] Failed to write stop event to StreamManager: %v", err)
 	}
 }
 
@@ -1959,10 +1890,11 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 		tenant:    tenant,
 		userKey:   userKey,
 	}
+	s.registerQueuedStopTurn(req)
 
 	pos, enqueueErr := s.qaQueue.Enqueue(req)
 	if enqueueErr != nil {
-		qaCancel()
+		req.finish()
 		logger.Warnf(ctx, "[IM] Queue rejected: user=%s reason=%v", msg.UserID, enqueueErr)
 		_ = adapter.SendReply(ctx, msg, &ReplyMessage{
 			Content: "当前排队人数较多，请稍后再试。",
@@ -2029,27 +1961,37 @@ func (s *Service) persistIMLastRequestState(ctx context.Context, sessionID, agen
 // It is called by qaQueue workers and must not block indefinitely.
 func (s *Service) executeQARequest(req *qaRequest) {
 	ctx := req.ctx
-	defer req.cancel()
+	defer req.finish()
+	s.registerStopTurn(req, stopTurnRunning)
 
 	// Track in-flight request so /stop can cancel it.
-	entry := &inflightEntry{cancel: req.cancel}
+	entry := &inflightEntry{cancel: req.cancel, turnID: req.stopTurnID}
 	s.inflight.Store(req.userKey, entry)
-	defer s.inflight.Delete(req.userKey)
+	// 仅删除本轮登记，避免同一作用域的新轮次失去本地取消入口。
+	defer s.inflight.CompareAndDelete(req.userKey, entry)
 
-	// Check if a pre-execution /stop was issued while this request was queued.
-	if s.checkAndClearStopMarker(ctx, req.userKey) {
-		logger.Infof(ctx, "[IM] Request cancelled by remote /stop before execution: %s", req.userKey)
+	if ctx.Err() != nil || s.stopTurnRequested(req) {
 		return
 	}
-
-	// NOTE: StreamManager-based stop detection is started inside handleMessageStream /
-	// runQA after the assistant message is created (that's when we have the
-	// sessionID + messageID needed to poll StreamManager).
+	if types.PersonalIMSessionOwner(ctx) != "" {
+		// 入队后可能解除绑定；读取私有会话历史前重新校验个人授权。
+		if _, _, err := imaccount.PersonalOwner(ctx); err != nil {
+			return
+		}
+	}
+	if req.stopTurnID != "" {
+		go s.watchTurnStop(req)
+	}
 
 	// kbIDs is left empty so the QA pipeline resolves them from the agent config.
 	var kbIDs []string
 	if req.msg.MessageType == MessageTypeAudio {
-		if err := s.transcribeIMAudio(ctx, req.msg, req.adapter, req.agent); err != nil {
+		err := s.transcribeIMAudio(ctx, req.msg, req.adapter, req.agent)
+		// ASR 可能先于轮询返回；进入问答前重新检查取消状态，避免发送误导性的失败回复。
+		if ctx.Err() != nil || s.stopTurnRequested(req) {
+			return
+		}
+		if err != nil {
 			logger.Warnf(ctx, "[IM] audio transcription failed: %v", err)
 			if sendErr := req.adapter.SendReply(ctx, req.msg, &ReplyMessage{
 				Content: "❌ 无法识别这条语音，请确认智能体已开启语音上传并配置 ASR 模型后重试。",
@@ -2087,7 +2029,7 @@ func (s *Service) executeQARequest(req *qaRequest) {
 			// sent; the placeholder is replaced only after QA completes.
 			if err := s.handleMessageFullOutput(
 				ctx, req.msg, req.session, req.agent, kbIDs, attachments, imageURLs,
-				progressSender, req.adapter, req.userKey, req.tenant,
+				progressSender, req.adapter, req.tenant,
 			); err != nil {
 				logger.Errorf(ctx, "[IM] Full-output QA failed: %v", err)
 			}
@@ -2097,7 +2039,7 @@ func (s *Service) executeQARequest(req *qaRequest) {
 		// Stream mode sends intermediate reasoning and answer updates.
 		if err := s.handleMessageStream(
 			ctx, req.msg, req.session, req.agent, kbIDs, attachments, imageURLs,
-			streamer, req.adapter, req.userKey, req.tenant,
+			streamer, req.adapter, req.tenant,
 		); err != nil {
 			logger.Errorf(ctx, "[IM] Stream QA failed: %v", err)
 		}
@@ -2105,7 +2047,7 @@ func (s *Service) executeQARequest(req *qaRequest) {
 	}
 
 	// Non-streaming fallback: collect full answer then send.
-	answer, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, kbIDs, attachments, imageURLs, req.userKey, req.msg.Quote)
+	answer, err := s.runQA(ctx, req.session, req.msg.Content, req.agent, kbIDs, attachments, imageURLs, req.msg.Quote)
 	if err != nil {
 		logger.Errorf(ctx, "[IM] QA failed: %v, sending fallback reply", err)
 		answer = imQAFailureReply(err)
@@ -2140,19 +2082,18 @@ func (s *Service) handleMessageFullOutput(
 	imageURLs []string,
 	streamer FullOutputProgressSender,
 	adapter Adapter,
-	userKey string,
 	tenant *types.Tenant,
 ) error {
 	streamID, err := streamer.StartStream(ctx, msg)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] StartStream failed for full output, falling back to plain reply: %v", err)
 		return s.fallbackNonStream(
-			ctx, msg, session, customAgent, kbIDs, attachments, imageURLs, adapter, userKey, tenant,
+			ctx, msg, session, customAgent, kbIDs, attachments, imageURLs, adapter, tenant,
 		)
 	}
 
 	answer, qaErr := s.runQA(
-		ctx, session, msg.Content, customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote,
+		ctx, session, msg.Content, customAgent, kbIDs, attachments, imageURLs, msg.Quote,
 	)
 	if qaErr != nil {
 		logger.Errorf(ctx, "[IM] Full-output QA failed: %v, sending fallback reply", qaErr)
@@ -2247,44 +2188,7 @@ func (s *Service) handleCommand(
 		if channel.SessionMode == string(SessionModeThread) {
 			stopThreadID = msg.ThreadID
 		}
-		inflightKey := makeUserKey(channel.ID, msg.UserID, msg.ChatID, stopThreadID)
-
-		// 1. Try local cancel: remove from queue or cancel in-flight.
-		var localSessionID, localMessageID string
-		localStopped := s.qaQueue.Remove(inflightKey)
-		if localStopped {
-			logger.Infof(ctx, "[IM] Cancelled queued QA: key=%s", inflightKey)
-		} else if raw, loaded := s.inflight.LoadAndDelete(inflightKey); loaded {
-			e := raw.(*inflightEntry)
-			e.cancel()
-			localStopped = true
-			localSessionID = e.sessionID
-			localMessageID = e.assistantMessageID
-			logger.Infof(ctx, "[IM] Cancelled in-flight QA: key=%s", inflightKey)
-		}
-
-		// 2. Write stop event to StreamManager (same as web StopSession).
-		//    For local stop with known IDs, write directly.
-		//    For cross-instance, look up Redis inflight mapping to get IDs.
-		sessionID, messageID := localSessionID, localMessageID
-		if sessionID == "" || messageID == "" {
-			// Try cross-instance lookup.
-			sessionID, messageID, _ = s.loadInflightMapping(ctx, inflightKey)
-		}
-		if sessionID != "" && messageID != "" {
-			s.writeStopEvent(ctx, sessionID, messageID)
-			logger.Infof(ctx, "[IM] Wrote stop event to StreamManager: session=%s message=%s", sessionID, messageID)
-		}
-
-		// 3. Set Redis marker as fallback for requests not yet executing
-		//    (no assistant message yet → no StreamManager entry to poll).
-		if s.redis != nil {
-			s.redis.Set(ctx, RedisKeyStop+inflightKey, "1", stopMarkerTTL)
-		}
-
-		if !localStopped && sessionID == "" {
-			logger.Infof(ctx, "[IM] Set cross-instance stop marker (no inflight found): key=%s", inflightKey)
-		}
+		s.stopCurrentTurn(ctx, makeUserKey(channel.ID, msg.UserID, msg.ChatID, stopThreadID))
 	}
 
 	// Send the command reply, respecting the configured output mode.
@@ -2610,12 +2514,16 @@ func briefToolSummary(output string) string {
 // handleMessageStream runs the QA pipeline and streams answer chunks to the IM platform
 // in real-time via the StreamSender interface. Chunks are batched at streamFlushInterval
 // to avoid API rate-limiting.
-func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, streamer StreamSender, adapter Adapter, userKey string, tenant *types.Tenant) error {
+func (s *Service) handleMessageStream(
+	ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent,
+	kbIDs []string, attachments types.MessageAttachments, imageURLs []string,
+	streamer StreamSender, adapter Adapter, tenant *types.Tenant,
+) error {
 	// Start the stream on the IM platform (e.g., create Feishu streaming card)
 	streamID, err := streamer.StartStream(ctx, msg)
 	if err != nil {
 		logger.Warnf(ctx, "[IM] StartStream failed, falling back to non-streaming: %v", err)
-		return s.fallbackNonStream(ctx, msg, session, customAgent, kbIDs, attachments, imageURLs, adapter, userKey, tenant)
+		return s.fallbackNonStream(ctx, msg, session, customAgent, kbIDs, attachments, imageURLs, adapter, tenant)
 	}
 
 	// Prepare the QA pipeline
@@ -2902,16 +2810,6 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 		return fmt.Errorf("create assistant message: %w", err)
 	}
 
-	// Register inflight mapping so cross-instance /stop can find this request
-	// and write a stop event to StreamManager.
-	if raw, ok := s.inflight.Load(userKey); ok {
-		e := raw.(*inflightEntry)
-		e.sessionID = session.ID
-		e.assistantMessageID = assistantMsg.ID
-	}
-	s.storeInflightMapping(qaCtx, userKey, session.ID, assistantMsg.ID)
-	defer s.clearInflightMapping(ctx, userKey)
-
 	// Start StreamManager stop watcher — mirrors web's handleAgentEventsForSSE
 	// stop detection. Cancels qaCtx if a stop event is written by any instance.
 	go s.watchStreamManagerStop(qaCtx, session.ID, assistantMsg.ID, qaCancel)
@@ -3063,8 +2961,11 @@ loop:
 }
 
 // fallbackNonStream is used when streaming initialization fails.
-func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, adapter Adapter, userKey string, tenant *types.Tenant) error {
-	answer, err := s.runQA(ctx, session, msg.Content, customAgent, kbIDs, attachments, imageURLs, userKey, msg.Quote)
+func (s *Service) fallbackNonStream(
+	ctx context.Context, msg *IncomingMessage, session *types.Session, customAgent *types.CustomAgent,
+	kbIDs []string, attachments types.MessageAttachments, imageURLs []string, adapter Adapter, tenant *types.Tenant,
+) error {
+	answer, err := s.runQA(ctx, session, msg.Content, customAgent, kbIDs, attachments, imageURLs, msg.Quote)
 	if err != nil {
 		logger.Errorf(ctx, "[IM] QA fallback failed: %v", err)
 		answer = imQAFailureReply(err)
@@ -3079,7 +2980,10 @@ func (s *Service) fallbackNonStream(ctx context.Context, msg *IncomingMessage, s
 }
 
 // runQA executes the WeKnora QA pipeline and returns the full answer text.
-func (s *Service) runQA(ctx context.Context, session *types.Session, query string, customAgent *types.CustomAgent, kbIDs []string, attachments types.MessageAttachments, imageURLs []string, userKey string, quote *QuotedMessage) (string, error) {
+func (s *Service) runQA(
+	ctx context.Context, session *types.Session, query string, customAgent *types.CustomAgent,
+	kbIDs []string, attachments types.MessageAttachments, imageURLs []string, quote *QuotedMessage,
+) (string, error) {
 	// Cancellable context (no hard deadline): each agent round has its own
 	// LLMCallTimeout. The context can still be cancelled by /stop.
 	ctx, cancel := context.WithCancel(ctx)
@@ -3189,15 +3093,6 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 		closeComplete()
 		return nil
 	})
-
-	// Register inflight mapping for cross-instance /stop via StreamManager.
-	if raw, ok := s.inflight.Load(userKey); ok {
-		e := raw.(*inflightEntry)
-		e.sessionID = session.ID
-		e.assistantMessageID = assistantMsg.ID
-	}
-	s.storeInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
-	defer s.clearInflightMapping(ctx, userKey)
 
 	// Start StreamManager stop watcher.
 	go s.watchStreamManagerStop(ctx, session.ID, assistantMsg.ID, cancel)

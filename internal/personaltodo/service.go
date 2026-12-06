@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/imaccount"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -34,30 +35,33 @@ type InvalidInput string
 func (err InvalidInput) Error() string { return string(err) }
 
 type Todo struct {
-	ID             string     `json:"id" gorm:"primaryKey"`
-	TenantID       uint64     `json:"-"`
-	OwnerUserID    string     `json:"-"`
-	Title          string     `json:"title"`
-	Notes          string     `json:"notes"`
-	DueDate        string     `json:"due_date"`
-	RemindAt       *time.Time `json:"remind_at"`
-	ReminderSentAt *time.Time `json:"-"`
-	SourceURL      string     `json:"source_url"`
-	Status         string     `json:"status"`
-	Revision       int64      `json:"revision"`
-	IdempotencyKey *string    `json:"-"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID                  string     `json:"id" gorm:"primaryKey"`
+	TenantID            uint64     `json:"-"`
+	OwnerUserID         string     `json:"-"`
+	Title               string     `json:"title"`
+	Notes               string     `json:"notes"`
+	DueDate             string     `json:"due_date"`
+	RemindAt            *time.Time `json:"remind_at"`
+	RemindViaIM         bool       `json:"remind_via_im"`
+	ReminderSentAt      *time.Time `json:"reminder_sent_at"`
+	ReminderConfirmedAt *time.Time `json:"reminder_confirmed_at,omitempty" gorm:"-"`
+	SourceURL           string     `json:"source_url"`
+	Status              string     `json:"status"`
+	Revision            int64      `json:"revision"`
+	IdempotencyKey      *string    `json:"-"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 func (Todo) TableName() string { return "personal_todos" }
 
 type Fields struct {
-	Title     *string `json:"title,omitempty"`
-	Notes     *string `json:"notes,omitempty"`
-	DueDate   *string `json:"due_date,omitempty"`
-	RemindAt  *string `json:"remind_at,omitempty"`
-	SourceURL *string `json:"source_url,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	Notes       *string `json:"notes,omitempty"`
+	DueDate     *string `json:"due_date,omitempty"`
+	RemindAt    *string `json:"remind_at,omitempty"`
+	RemindViaIM *bool   `json:"remind_via_im,omitempty"`
+	SourceURL   *string `json:"source_url,omitempty"`
 }
 
 type CreateInput struct {
@@ -85,12 +89,13 @@ func NewService(db *gorm.DB) *Service {
 	return &Service{db: db, now: time.Now}
 }
 
+// owned 按账号限定待办查询；返回的空间 ID 只用于记录新待办的 IM 投递来源。
 func (svc *Service) owned(ctx context.Context) (*gorm.DB, uint64, string, error) {
 	tenantID, userID, err := imaccount.PersonalOwner(ctx)
 	if err != nil {
 		return nil, 0, "", ErrForbidden
 	}
-	return svc.db.WithContext(ctx).Model(&Todo{}).Where("tenant_id = ? AND owner_user_id = ?", tenantID, userID), tenantID, userID, nil
+	return svc.db.WithContext(ctx).Model(&Todo{}).Where("owner_user_id = ?", userID), tenantID, userID, nil
 }
 
 func (svc *Service) List(ctx context.Context, filter ListFilter) ([]Todo, error) {
@@ -131,11 +136,18 @@ func (svc *Service) List(ctx context.Context, filter ListFilter) ([]Todo, error)
 }
 
 func (svc *Service) Get(ctx context.Context, id string) (*Todo, error) {
-	query, _, _, err := svc.owned(ctx)
+	query, _, userID, err := svc.owned(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return find(query, id)
+	todo, err := find(query, id)
+	if err != nil || !todo.RemindViaIM || todo.ReminderSentAt == nil {
+		return todo, err
+	}
+	todo.ReminderConfirmedAt, err = imaccount.ReminderConfirmedAt(
+		svc.db.WithContext(ctx), todo.TenantID, userID, "todo:"+todo.ID,
+	)
+	return todo, err
 }
 
 func find(query *gorm.DB, id string) (*Todo, error) {
@@ -157,12 +169,25 @@ func (svc *Service) Create(ctx context.Context, input CreateInput) (*Todo, error
 	if err != nil {
 		return nil, err
 	}
+
 	now := svc.now().UTC()
-	todo := &Todo{ID: uuid.NewString(), TenantID: tenantID, OwnerUserID: userID, Status: Pending, Revision: 1,
-		CreatedAt: now, UpdatedAt: now}
+	todo := &Todo{
+		ID:          uuid.NewString(),
+		TenantID:    tenantID,
+		OwnerUserID: userID,
+		Status:      Pending,
+		Revision:    1,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
 	if err := applyFields(todo, input.Fields); err != nil {
 		return nil, err
 	}
+	if todo.RemindAt == nil {
+		todo.RemindViaIM = false
+	}
+
+	// 同一账号切换空间后重试，仍使用同一个幂等键。
 	key := strings.TrimSpace(input.IdempotencyKey)
 	if len(key) > 128 || strings.ContainsRune(key, 0) {
 		return nil, InvalidInput("invalid idempotency key")
@@ -170,8 +195,9 @@ func (svc *Service) Create(ctx context.Context, input CreateInput) (*Todo, error
 	if key != "" {
 		todo.IdempotencyKey = &key
 	}
+
 	result := svc.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "owner_user_id"}, {Name: "idempotency_key"}},
+		Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "idempotency_key"}},
 		DoNothing: true,
 	}).Create(todo)
 	if result.Error != nil {
@@ -201,6 +227,7 @@ func (svc *Service) Update(ctx context.Context, id string, input UpdateInput) (*
 	if input.Revision != todo.Revision {
 		return nil, ErrConflict
 	}
+
 	previous := *todo
 	if err := applyFields(todo, input.Fields); err != nil {
 		return nil, err
@@ -211,24 +238,59 @@ func (svc *Service) Update(ctx context.Context, id string, input UpdateInput) (*
 			return nil, InvalidInput("invalid todo status")
 		}
 	}
+
 	if todo.Status == Completed || (previous.DueDate != todo.DueDate && sameTime(previous.RemindAt, todo.RemindAt)) {
 		todo.RemindAt = nil
 	}
-	updates := map[string]any{
-		"title": todo.Title, "notes": todo.Notes, "due_date": todo.DueDate, "remind_at": todo.RemindAt,
-		"source_url": todo.SourceURL, "status": todo.Status, "revision": gorm.Expr("revision + 1"),
+	reminderChanged := !sameTime(previous.RemindAt, todo.RemindAt)
+	enablingIM := input.RemindViaIM != nil && *input.RemindViaIM && !previous.RemindViaIM
+	if enablingIM && (todo.RemindAt == nil || (!reminderChanged && previous.ReminderSentAt != nil)) {
+		return nil, InvalidInput("set a new reminder time before enabling IM delivery")
 	}
+	if todo.RemindAt == nil {
+		todo.RemindViaIM = false
+	}
+
 	now := svc.now().UTC()
-	updates["updated_at"] = now
-	if !sameTime(previous.RemindAt, todo.RemindAt) {
+	updates := map[string]any{
+		"title":         todo.Title,
+		"notes":         todo.Notes,
+		"due_date":      todo.DueDate,
+		"remind_at":     todo.RemindAt,
+		"remind_via_im": todo.RemindViaIM,
+		"source_url":    todo.SourceURL,
+		"status":        todo.Status,
+		"revision":      gorm.Expr("revision + 1"),
+		"updated_at":    now,
+	}
+	if reminderChanged {
 		updates["reminder_sent_at"] = nil
+		todo.ReminderSentAt = nil
 	}
-	result := query.Where("id = ? AND revision = ?", id, input.Revision).Updates(updates)
-	if result.Error != nil {
-		return nil, result.Error
-	}
-	if result.RowsAffected != 1 {
-		return nil, ErrConflict
+
+	if err := query.Transaction(func(tx *gorm.DB) error {
+		write := tx.Session(&gorm.Session{}).Where("id = ? AND revision = ?", id, input.Revision)
+		if enablingIM && !reminderChanged {
+			// 提醒调度不递增待办版本，仍需检查它是否已在读取后触发。
+			write = write.Where("reminder_sent_at IS NULL")
+		}
+		result := write.Updates(updates)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrConflict
+		}
+		if previous.RemindViaIM && (!todo.RemindViaIM || reminderChanged) {
+			return cancelReminderPush(tx.Session(&gorm.Session{NewDB: true}), todo.TenantID, todo.OwnerUserID, todo.ID)
+		}
+		if todo.RemindViaIM && (previous.Title != todo.Title || previous.Notes != todo.Notes) {
+			return imaccount.RefreshReminderPush(tx.Session(&gorm.Session{NewDB: true}),
+				todo.TenantID, todo.OwnerUserID, "todo:"+todo.ID, todo.Title, reminderDetails(*todo))
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	todo.UpdatedAt = now
 	todo.Revision++
@@ -236,7 +298,7 @@ func (svc *Service) Update(ctx context.Context, id string, input UpdateInput) (*
 }
 
 func (svc *Service) Delete(ctx context.Context, id string, revision int64) error {
-	query, _, _, err := svc.owned(ctx)
+	query, _, userID, err := svc.owned(ctx)
 	if err != nil {
 		return err
 	}
@@ -246,17 +308,27 @@ func (svc *Service) Delete(ctx context.Context, id string, revision int64) error
 	if _, err := uuid.Parse(id); err != nil {
 		return ErrNotFound
 	}
-	result := query.Session(&gorm.Session{}).Where("id = ? AND revision = ?", id, revision).Delete(&Todo{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 1 {
-		return nil
-	}
-	if _, err := find(query, id); err != nil {
-		return err
-	}
-	return ErrConflict
+
+	return query.Transaction(func(tx *gorm.DB) error {
+		var todo Todo
+		result := tx.Session(&gorm.Session{}).Where("id = ? AND revision = ?", id, revision).
+			Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}}}).Delete(&todo)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 1 {
+			// 即使从其他空间删除，也要撤销待办原投递空间里的提醒。
+			return cancelReminderPush(tx.Session(&gorm.Session{NewDB: true}), todo.TenantID, userID, id)
+		}
+		if _, err := find(tx, id); err != nil {
+			return err
+		}
+		return ErrConflict
+	})
+}
+
+func cancelReminderPush(tx *gorm.DB, tenantID uint64, owner, id string) error {
+	return imaccount.CancelPush(tx, tenantID, owner, "todo:"+id)
 }
 
 func sameTime(left, right *time.Time) bool {
@@ -299,6 +371,9 @@ func applyFields(todo *Todo, fields Fields) error {
 			todo.RemindAt = &utc
 		}
 	}
+	if fields.RemindViaIM != nil {
+		todo.RemindViaIM = *fields.RemindViaIM
+	}
 	if fields.SourceURL != nil {
 		source := strings.TrimSpace(*fields.SourceURL)
 		if source != "" {
@@ -314,34 +389,103 @@ func applyFields(todo *Todo, fields Fields) error {
 	return nil
 }
 
+// StartReminderWorker 立即扫描一次到期事项，随后定期扫描；退出时关闭返回的通道。
+func (svc *Service) StartReminderWorker(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			if err := svc.DeliverReminders(ctx); err != nil && ctx.Err() == nil {
+				logger.Warnf(ctx, "Deliver personal todo reminders: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return done
+}
+
+// DeliverReminders 在同一事务中领取到期提醒并写入通知，避免多实例重复投递。
 func (svc *Service) DeliverReminders(ctx context.Context) error {
 	now := svc.now().UTC()
 	var due []Todo
-	const activeMember = `EXISTS (SELECT 1 FROM tenant_members AS m WHERE m.tenant_id = personal_todos.tenant_id
-		AND m.user_id = personal_todos.owner_user_id AND m.status = ? AND m.deleted_at IS NULL)`
+	const activeOwner = `EXISTS (SELECT 1 FROM users AS u WHERE u.id = personal_todos.owner_user_id
+		AND u.is_active = TRUE AND u.deleted_at IS NULL)`
 	query := svc.db.WithContext(ctx).Model(&Todo{}).
 		Where("status = ? AND reminder_sent_at IS NULL AND remind_at <= ?", Pending, now).
-		Where(activeMember, types.TenantMemberStatusActive)
+		Where(activeOwner)
 	if err := query.Order("remind_at, id").Limit(100).Find(&due).Error; err != nil {
-		return err
+		return fmt.Errorf("list due todo reminders: %w", err)
 	}
+
 	var failures []error
 	for _, todo := range due {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
 		err := svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			claim := tx.Model(&Todo{}).Where("id = ? AND revision = ? AND status = ? AND reminder_sent_at IS NULL", todo.ID, todo.Revision, Pending).
-				Where(activeMember, types.TenantMemberStatusActive).
+			claim := tx.Model(&Todo{}).
+				Where("id = ? AND revision = ?", todo.ID, todo.Revision).
+				Where("status = ? AND reminder_sent_at IS NULL", Pending).
+				Where(activeOwner).
 				UpdateColumn("reminder_sent_at", now)
 			if claim.Error != nil || claim.RowsAffected == 0 {
 				return claim.Error
 			}
-			return tx.Create(&types.Notification{
-				TenantID: todo.TenantID, UserID: todo.OwnerUserID, Kind: ReminderKind,
-				Title: todo.Title, SourceType: "todo", SourceID: todo.ID, Link: "/platform/todos?todoId=" + todo.ID, CreatedAt: now,
-			}).Error
+
+			if err := tx.Create(&types.Notification{
+				TenantID:   todo.TenantID,
+				UserID:     todo.OwnerUserID,
+				Kind:       ReminderKind,
+				Title:      todo.Title,
+				SourceType: "todo",
+				SourceID:   todo.ID,
+				Link:       "/platform/todos?todoId=" + todo.ID,
+				CreatedAt:  now,
+			}).Error; err != nil {
+				return fmt.Errorf("create todo reminder notification: %w", err)
+			}
+			if !todo.RemindViaIM || todo.TenantID == 0 {
+				return nil
+			}
+
+			return imaccount.EnqueuePush(tx, imaccount.PushRequest{
+				TenantID:            todo.TenantID,
+				OwnerUserID:         todo.OwnerUserID,
+				SourceKey:           "todo:" + todo.ID,
+				Content:             todo.Title,
+				RequireConfirmation: true,
+				ReminderDetails:     reminderDetails(todo),
+			}, now)
 		})
 		if err != nil {
 			failures = append(failures, fmt.Errorf("todo %s reminder: %w", todo.ID, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func reminderDetails(todo Todo) string {
+	details := "提醒时间（UTC）：" + todo.RemindAt.UTC().Format("2006-01-02 15:04")
+	if todo.DueDate != "" {
+		details = "截止日期：" + todo.DueDate + "\n" + details
+	}
+	if notes := strings.TrimSpace(todo.Notes); notes != "" {
+		const maxCardNotesBytes = 3800
+		if len(notes) > maxCardNotesBytes {
+			end := maxCardNotesBytes
+			for !utf8.RuneStart(notes[end]) {
+				end--
+			}
+			notes = notes[:end] + "…\n（完整备注见待办详情）"
+		}
+		details += "\n备注：" + notes
+	}
+	return details
 }

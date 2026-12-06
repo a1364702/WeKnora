@@ -100,6 +100,7 @@ export default {
     edgeStoreInstall: 'Edge Add-ons',
     extensionMinVersion: 'Requires BrowserSkill v{version} or later. Works with Chrome and Edge.',
     extensionOutdated: 'Extension v{current} is out of date. Update to v{version} or later.',
+    extensionUpdateHint: 'After ending active tasks, extract the ZIP. For an unpacked install, replace its files in the same folder and reload the extension. If the extension ID changes, pair again.',
     manualInstall: 'Install manually (alternative)',
     storeInstallHint: 'Install BrowserSkill from the Chrome Web Store or Edge Add-ons, then return here to pair.',
     installHint: 'If the store is unavailable or its version is incompatible, download the matching package and install it manually.',

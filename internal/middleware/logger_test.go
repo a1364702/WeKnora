@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -8,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSanitizeBody(t *testing.T) {
@@ -267,6 +272,8 @@ func TestSanitizeQueryRedactsTerminalTicket(t *testing.T) {
 func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 	for _, p := range []string{
 		"/api/v1/agent/secure-forms/p1",
+		"/api/v1/agent/prompts/p1",
+		"/api/v1/agent/tool-approvals/p1",
 		"/api/v1/me/credential-vault",
 		"/api/v1/me/credential-vault/abc",
 		"/api/v1/local-browser/x",
@@ -276,9 +283,60 @@ func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 			t.Errorf("%s must not have its body logged", p)
 		}
 	}
-	for _, p := range []string{"/api/v1/agent/prompts/p1", "/api/v1/me/env-vars"} {
+	for _, p := range []string{"/api/v1/me/env-vars", "/api/v1/notifications/read"} {
 		if skipsBodyLogging(p) {
 			t.Errorf("%s keeps its body log", p)
 		}
+	}
+}
+
+func TestLoggerOmitsPersonalTodoAndNotificationBodies(t *testing.T) {
+	const todo = `{"title":"private-request-title","notes":"private-notes"}`
+	const approval = `{"decision":"approve","modified_args":` + todo + `}`
+	const prompt = `{"kind":"tool_approval","response":` + approval + `}`
+	const success = `{"success":true}`
+	const response = `{"data":{"title":"private-response-title","notes":"private-response-notes"}}`
+	const notifications = `{"data":{"items":[{"kind":"todo_reminder","title":"private-notification-title"}]}}`
+	for _, tc := range []struct {
+		method, route, path, request, response string
+	}{
+		{http.MethodGet, "/api/v1/todos", "/api/v1/todos", "", `{"data":[{"title":"private-list-title"}]}`},
+		{http.MethodPost, "/api/v1/todos", "/api/v1/todos", todo, response},
+		{http.MethodGet, "/api/v1/todos/:id", "/api/v1/todos/task-1", "", response},
+		{http.MethodPatch, "/api/v1/todos/:id", "/api/v1/todos/task-1", todo, response},
+		{http.MethodGet, "/api/v1/notifications", "/api/v1/notifications", "", notifications},
+		{http.MethodPost, "/api/v1/agent/tool-approvals/:id", "/api/v1/agent/tool-approvals/p1", approval, success},
+		{http.MethodPost, "/api/v1/agent/prompts/:id", "/api/v1/agent/prompts/p1", prompt, success},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			requestLogger := logrus.New()
+			requestLogger.SetOutput(&logBuf)
+			counter := &countingBody{Reader: strings.NewReader(tc.request)}
+			router := gin.New()
+			router.ContextWithFallback = true
+			router.Use(Logger())
+			router.Handle(tc.method, tc.route, func(c *gin.Context) {
+				require.Zero(t, counter.read, "logger must leave the request body unread")
+				data, err := io.ReadAll(c.Request.Body)
+				require.NoError(t, err)
+				require.Equal(t, tc.request, string(data))
+				c.Data(http.StatusOK, "application/json", []byte(tc.response))
+			})
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			ctx := context.WithValue(req.Context(), types.LoggerContextKey, logrus.NewEntry(requestLogger))
+			req = req.WithContext(ctx)
+			req.Body = counter
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(recorder, req)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Equal(t, tc.response, recorder.Body.String())
+			logs := logBuf.String()
+			require.Contains(t, logs, tc.path)
+			require.NotContains(t, logs, "private-")
+			require.NotContains(t, logs, "request_body")
+			require.NotContains(t, logs, "response_body")
+		})
 	}
 }

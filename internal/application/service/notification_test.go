@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -48,6 +49,133 @@ func TestNotificationHistoryCursorAndOwnerIsolation(t *testing.T) {
 	require.Empty(t, next.NextCursor)
 	_, err = svc.List(f.ctx, 20, false, "broken")
 	require.Error(t, err)
+}
+
+func TestNotificationTodoReminderHistoryAcrossTenants(t *testing.T) {
+	f := newAutomationFixture(t)
+	svc := NewNotificationService(f.db)
+	web := types.WithPrincipalAuthSource(f.ctx, types.AuthSourceWeb)
+	otherTenant := uint64(automationTenant + 1)
+	rows := []types.Notification{
+		{ID: "local-automation", TenantID: automationTenant, UserID: "u", Kind: types.NotificationAutomationSucceeded},
+		{
+			ID: "local-todo", TenantID: automationTenant, UserID: "u",
+			Kind: personaltodo.ReminderKind, SourceType: "todo",
+		},
+		{
+			ID: "remote-todo", TenantID: otherTenant, UserID: "u",
+			Kind: personaltodo.ReminderKind, SourceType: "todo",
+		},
+		{
+			ID: "remote-next-todo", TenantID: otherTenant, UserID: "u",
+			Kind: personaltodo.ReminderKind, SourceType: "todo",
+		},
+		{
+			ID: "remote-automation", TenantID: otherTenant, UserID: "u",
+			Kind: types.NotificationAutomationSucceeded, SourceType: "todo",
+		},
+		{
+			ID: "remote-wrong-source", TenantID: otherTenant, UserID: "u",
+			Kind: personaltodo.ReminderKind, SourceType: "automation",
+		},
+		{
+			ID: "other-user-todo", TenantID: otherTenant, UserID: "other",
+			Kind: personaltodo.ReminderKind, SourceType: "todo",
+		},
+	}
+	for idx := range rows {
+		rows[idx].CreatedAt = f.now
+		svc.Notify(web, &rows[idx])
+	}
+
+	first, err := svc.List(web, 1, true, "")
+	require.NoError(t, err)
+	require.Len(t, first.Items, 1)
+	require.Equal(t, "remote-todo", first.Items[0].ID)
+	require.Equal(t, otherTenant, first.Items[0].TenantID)
+	require.EqualValues(t, 4, first.Unread)
+	require.Zero(t, first.ReadCount)
+	require.NotEmpty(t, first.NextCursor)
+	next, err := svc.List(web, 20, true, first.NextCursor)
+	require.NoError(t, err)
+	require.Len(t, next.Items, 3)
+	require.Equal(t, "remote-next-todo", next.Items[0].ID)
+	require.Equal(t, "local-todo", next.Items[1].ID)
+	require.Equal(t, "local-automation", next.Items[2].ID)
+
+	require.NoError(t, svc.MarkRead(web, []string{
+		"remote-todo", "other-user-todo", "remote-automation", "remote-wrong-source",
+	}))
+	switched := types.WithCaller(web, types.Caller{TenantID: otherTenant, UserID: "u"})
+	switchedPage, err := svc.List(switched, 20, true, "")
+	require.NoError(t, err)
+	require.Len(t, switchedPage.Items, 4)
+	require.Equal(t, "local-todo", switchedPage.Items[3].ID)
+	require.EqualValues(t, 1, switchedPage.ReadCount)
+	require.NoError(t, svc.ClearRead(web))
+
+	require.NoError(t, svc.MarkRead(web, nil))
+	read, err := svc.List(web, 20, true, "")
+	require.NoError(t, err)
+	require.Empty(t, read.Items)
+	require.Zero(t, read.Unread)
+	require.EqualValues(t, 3, read.ReadCount)
+	require.NoError(t, svc.ClearRead(web))
+	var remaining []types.Notification
+	require.NoError(t, f.db.Order("id").Find(&remaining).Error)
+	require.Len(t, remaining, 3)
+	require.Equal(t, "other-user-todo", remaining[0].ID)
+	require.Equal(t, "remote-automation", remaining[1].ID)
+	require.Equal(t, "remote-wrong-source", remaining[2].ID)
+	for _, row := range remaining {
+		require.Nil(t, row.ReadAt, row.ID)
+	}
+}
+
+func TestNotificationTodoRemindersRequireDirectWebAuthentication(t *testing.T) {
+	f := newAutomationFixture(t)
+	svc := NewNotificationService(f.db)
+	web := types.WithPrincipalAuthSource(f.ctx, types.AuthSourceWeb)
+	for _, tenantID := range []uint64{automationTenant, automationTenant + 1} {
+		for _, readAt := range []*time.Time{nil, &f.now} {
+			svc.Notify(web, &types.Notification{
+				TenantID: tenantID, UserID: "u", Kind: personaltodo.ReminderKind, SourceType: "todo", ReadAt: readAt,
+			})
+		}
+	}
+	legacy := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(automationTenant))
+	legacy = context.WithValue(legacy, types.UserIDContextKey, "u")
+	legacy = types.WithPrincipalAuthSource(legacy, types.AuthSourceWeb)
+	for name, ctx := range map[string]context.Context{
+		"API key": types.WithPrincipalAuthSource(types.WithPrincipal(web, types.Principal{
+			Type: types.PrincipalAPIExternalUser, ID: "u",
+		}), types.AuthSourceAPIDirectHeader),
+		"API key scope": types.WithTenantAPIKeyScope(web, types.TenantAPIKeyScope{KeyID: 1}),
+		"IM actor": types.WithPrincipalAuthSource(types.WithPrincipal(web, types.Principal{
+			Type: types.PrincipalIMUser, ID: "u",
+		}), types.AuthSourceIM),
+		"delegated": types.WithPrincipal(web, types.Principal{
+			Type: types.PrincipalWebUser, ID: "u", ActingVia: "automation:a",
+		}),
+		"different principal":     types.WithPrincipal(web, types.Principal{Type: types.PrincipalWebUser, ID: "other"}),
+		"no verified auth source": f.ctx,
+		"no typed principal":      types.WithCaller(legacy, types.Caller{TenantID: automationTenant, UserID: "u"}),
+		"no typed caller":         types.WithPrincipal(legacy, types.Principal{Type: types.PrincipalWebUser, ID: "u"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			page, err := svc.List(ctx, 20, false, "")
+			require.NoError(t, err)
+			require.Empty(t, page.Items)
+			require.Zero(t, page.Unread)
+			require.Zero(t, page.ReadCount)
+			require.NoError(t, svc.MarkRead(ctx, nil))
+			require.NoError(t, svc.ClearRead(ctx))
+			ownerPage, err := svc.List(web, 20, false, "")
+			require.NoError(t, err)
+			require.EqualValues(t, 2, ownerPage.Unread)
+			require.EqualValues(t, 2, ownerPage.ReadCount)
+		})
+	}
 }
 
 func TestNotificationPendingUsesLivePromptsNotReadHistory(t *testing.T) {
@@ -97,7 +225,8 @@ func TestNotificationPendingUsesLivePromptsNotReadHistory(t *testing.T) {
 	otherPage, err := svc.List(other, 20, false, "")
 	require.NoError(t, err)
 	require.Empty(t, otherPage.Pending)
-	other = types.WithCaller(context.Background(), types.Caller{TenantID: automationTenant + 1, UserID: "u"})
+	web := types.WithPrincipalAuthSource(f.ctx, types.AuthSourceWeb)
+	other = types.WithCaller(web, types.Caller{TenantID: automationTenant + 1, UserID: "u"})
 	otherPage, err = svc.List(other, 20, false, "")
 	require.NoError(t, err)
 	require.Empty(t, otherPage.Pending)

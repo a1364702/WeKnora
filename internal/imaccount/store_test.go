@@ -20,7 +20,7 @@ import (
 
 func TestStoreSQLite(t *testing.T) {
 	dsn := filepath.ToSlash(filepath.Join(t.TempDir(), "link.db")) + "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on"
-	testStore(t, sqlite.Open(dsn), "sqlite", "000055_personal_todo_feishu", "000056_im_account_links")
+	testStore(t, sqlite.Open(dsn), "sqlite", "000055_personal_todo_feishu", "000056_im_account_links", "000062_im_account_trust")
 }
 
 func TestStorePostgres(t *testing.T) {
@@ -41,10 +41,10 @@ func TestStorePostgres(t *testing.T) {
 	params := dbURL.Query()
 	params.Set("search_path", schema)
 	dbURL.RawQuery = params.Encode()
-	testStore(t, postgres.Open(dbURL.String()), "versioned", "000140_personal_todo_feishu", "000141_im_account_links")
+	testStore(t, postgres.Open(dbURL.String()), "versioned", "000140_personal_todo_feishu", "000141_im_account_links", "000147_im_account_trust")
 }
 
-func testStore(t *testing.T, dialector gorm.Dialector, dir, legacy, migration string) {
+func testStore(t *testing.T, dialector gorm.Dialector, dir, legacy, migration, trustMigration string) {
 	t.Helper()
 	db, err := gorm.Open(dialector, &gorm.Config{})
 	require.NoError(t, err)
@@ -54,10 +54,15 @@ func testStore(t *testing.T, dialector gorm.Dialector, dir, legacy, migration st
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	require.NoError(t, db.Exec(`CREATE TABLE im_channels (
 		id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NOT NULL, platform VARCHAR(20) NOT NULL,
-		mode VARCHAR(20) NOT NULL, enabled BOOLEAN NOT NULL, bot_identity VARCHAR(255) NOT NULL, deleted_at TIMESTAMP
+		mode VARCHAR(20) NOT NULL, enabled BOOLEAN NOT NULL, bot_identity VARCHAR(255) NOT NULL, deleted_at TIMESTAMP,
+		credentials JSONB NOT NULL DEFAULT '{}'
 	);
+	CREATE TABLE users (id VARCHAR(36) PRIMARY KEY, is_active BOOLEAN NOT NULL, deleted_at TIMESTAMP);
+	INSERT INTO users VALUES ('alice', TRUE, NULL), ('bob', TRUE, NULL), ('charlie', TRUE, NULL),
+		('removed', TRUE, NULL), ('suspended', TRUE, NULL), ('inactive', FALSE, NULL);
 	CREATE TABLE tenant_members (tenant_id BIGINT, user_id VARCHAR(36), status VARCHAR(20), deleted_at TIMESTAMP);
-	INSERT INTO im_channels VALUES
+	CREATE UNIQUE INDEX active_members ON tenant_members (user_id, tenant_id) WHERE deleted_at IS NULL;
+	INSERT INTO im_channels (id, tenant_id, platform, mode, enabled, bot_identity, deleted_at) VALUES
 		('channel-a', 7, 'feishu', 'websocket', TRUE, 'feishu:app-a', NULL),
 		('channel-b', 7, 'feishu', 'websocket', TRUE, 'feishu:app-b', NULL),
 		('channel-c', 8, 'feishu', 'websocket', TRUE, 'feishu:app-c', NULL),
@@ -76,6 +81,11 @@ func testStore(t *testing.T, dialector gorm.Dialector, dir, legacy, migration st
 	require.NoError(t, db.Exec(`INSERT INTO personal_todo_feishu_links (tenant_id, channel_id, sender_id, owner_user_id)
 		VALUES (7, 'channel-a', 'ou_legacy', 'alice')`).Error)
 	applyMigration(t, db, dir, migration+".up.sql")
+	require.NoError(t, db.Exec(`INSERT INTO im_account_links VALUES
+		(7, 'channel-a', 'feishu', 'feishu:app-a', 'ou_disabled', 'inactive'),
+		(7, 'channel-b', 'feishu', 'feishu:app-b', 'ou_custom', 'alice');
+		UPDATE im_channels SET credentials = '{"api_base_url":"https://feishu-proxy.example"}' WHERE id = 'channel-b';`).Error)
+	applyMigration(t, db, dir, trustMigration+".up.sql")
 
 	store := NewStore(db)
 	ctx := t.Context()
@@ -107,6 +117,38 @@ func testStore(t *testing.T, dialector gorm.Dialector, dir, legacy, migration st
 		require.NoError(t, err)
 		require.Equal(t, want, linked)
 	}
+
+	t.Run("only official origin and active owners survive", func(t *testing.T) {
+		var count int64
+		require.NoError(t, db.Table("im_account_links").Count(&count).Error)
+		require.Zero(t, count)
+		_, err := store.Issue(alice, otherChannel.ChannelID)
+		require.ErrorIs(t, err, ErrNotFound)
+		require.NoError(t, db.Exec(`UPDATE im_channels SET credentials = '{}' WHERE id = 'channel-b'`).Error)
+		require.NoError(t, store.Consume(ctx, sender, issue(t, alice, sender.ChannelID).Code))
+		pending := issue(t, alice, sender.ChannelID)
+		require.NoError(t, db.Exec(`UPDATE im_channels SET credentials = '{"api_base_url":" https://open.feishu.cn/ "}'
+			WHERE id = 'channel-a'`).Error)
+		assertOwner(t, sender, "alice")
+		require.NoError(t, db.Exec(`UPDATE im_channels SET credentials = '{"api_base_url":"https://feishu-proxy.example"}'
+			WHERE id = 'channel-a'`).Error)
+		assertOwner(t, sender, "")
+		_, err = store.Issue(alice, sender.ChannelID)
+		require.ErrorIs(t, err, ErrNotFound)
+		require.NoError(t, db.Exec(`UPDATE im_channels SET credentials = '{}' WHERE id = 'channel-a'`).Error)
+		assertOwner(t, sender, "")
+		require.ErrorIs(t, store.Consume(ctx, sender, pending.Code), ErrInvalidCode)
+		require.NoError(t, store.Consume(ctx, sender, issue(t, alice, sender.ChannelID).Code))
+		pending = issue(t, alice, sender.ChannelID)
+		require.NoError(t, db.Exec(`UPDATE users SET is_active = FALSE WHERE id = 'alice'`).Error)
+		assertOwner(t, sender, "")
+		_, err = store.Issue(alice, sender.ChannelID)
+		require.ErrorIs(t, err, ErrForbidden)
+		require.ErrorIs(t, store.Consume(ctx, sender, pending.Code), ErrInvalidCode)
+		require.NoError(t, db.Exec(`UPDATE users SET is_active = TRUE WHERE id = 'alice'`).Error)
+		assertOwner(t, sender, "")
+		require.ErrorIs(t, store.Consume(ctx, sender, pending.Code), ErrInvalidCode)
+	})
 
 	t.Run("authorization and expiry", func(t *testing.T) {
 		for _, caller := range []context.Context{
@@ -245,11 +287,93 @@ func testStore(t *testing.T, dialector gorm.Dialector, dir, legacy, migration st
 		assertOwner(t, concurrentSender, "alice")
 	})
 
+	t.Run("concurrent reclaim after removal", func(t *testing.T) {
+		require.NoError(t, db.Exec(`UPDATE tenant_members SET status = 'active'
+			WHERE tenant_id = 7 AND user_id = 'bob'`).Error)
+		require.NoError(t, db.Exec(`INSERT INTO tenant_members VALUES (7, 'charlie', 'active', NULL)`).Error)
+		charlie := webContext(ctx, 7, "charlie")
+		stale := sender
+		stale.SenderID = "ou_stale"
+		require.NoError(t, store.Consume(ctx, stale, issue(t, bob, stale.ChannelID).Code))
+		require.NoError(t, db.Exec(`UPDATE tenant_members SET deleted_at = CURRENT_TIMESTAMP
+			WHERE tenant_id = 7 AND user_id = 'bob'`).Error)
+		assertOwner(t, stale, "")
+
+		codes := map[string]PairingCode{
+			"alice":   issue(t, alice, stale.ChannelID),
+			"charlie": issue(t, charlie, stale.ChannelID),
+		}
+		type claimResult struct {
+			owner string
+			err   error
+		}
+		start := make(chan struct{})
+		results := make(chan claimResult, len(codes))
+		for owner, code := range codes {
+			go func() {
+				<-start
+				results <- claimResult{owner: owner, err: store.Consume(ctx, stale, code.Code)}
+			}()
+		}
+		close(start)
+		var winner string
+		for range codes {
+			result := <-results
+			if result.err == nil {
+				require.Empty(t, winner)
+				winner = result.owner
+			} else {
+				require.ErrorIs(t, result.err, ErrAlreadyLinked)
+			}
+		}
+		require.NotEmpty(t, winner)
+		assertOwner(t, stale, winner)
+		otherSender := stale
+		otherSender.SenderID = "ou_unclaimed"
+		for owner, code := range codes {
+			require.ErrorIs(t, store.Consume(ctx, otherSender, code.Code), ErrInvalidCode,
+				"pairing code for %s must be consumed even if reclaim lost", owner)
+		}
+	})
+
+	if dir == "versioned" {
+		t.Run("reclaim rechecks concurrent membership restore", func(t *testing.T) {
+			stale := sender
+			stale.SenderID = "ou_restored"
+			require.NoError(t, db.Exec(`INSERT INTO im_account_links
+				(tenant_id, channel_id, platform, bot_identity, sender_id, owner_user_id)
+				VALUES (?, ?, ?, ?, ?, 'removed')`,
+				stale.TenantID, stale.ChannelID, stale.Platform, stale.BotIdentity, stale.SenderID).Error)
+			code := issue(t, alice, stale.ChannelID)
+			restore := db.Begin()
+			require.NoError(t, restore.Error)
+			defer restore.Rollback()
+			require.NoError(t, restore.Exec(`INSERT INTO tenant_members VALUES (7, 'removed', 'active', NULL)`).Error)
+			claimed := make(chan error, 1)
+			go func() { claimed <- store.Consume(t.Context(), stale, code.Code) }()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'tenant_members'::regclass
+					AND mode = 'ShareLock' AND NOT granted)`).Scan(&waiting).Error
+				return err == nil && waiting
+			}, 3*time.Second, 10*time.Millisecond)
+			require.NoError(t, restore.Commit().Error)
+			select {
+			case err := <-claimed:
+				require.ErrorIs(t, err, ErrAlreadyLinked)
+			case <-time.After(3 * time.Second):
+				t.Fatal("reclaim did not finish after the member was restored")
+			}
+			assertOwner(t, stale, "removed")
+		})
+	}
+
 	t.Run("legacy rows preserved and unread", func(t *testing.T) {
 		legacySender := sender
 		legacySender.SenderID = "ou_legacy"
 		assertOwner(t, legacySender, "")
 		require.ErrorIs(t, store.Consume(ctx, legacySender, legacyCode), ErrInvalidCode)
+		applyMigration(t, db, dir, trustMigration+".down.sql")
 		applyMigration(t, db, dir, migration+".down.sql")
 		for _, table := range []string{"personal_todo_feishu_pairings", "personal_todo_feishu_links"} {
 			var count int64

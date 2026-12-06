@@ -222,7 +222,7 @@ migrate-up:
 	./scripts/migrate.sh up
 
 migrate-down:
-	./scripts/migrate.sh down
+	./scripts/migrate.sh down $(steps)
 
 .PHONY: migrate-version migrate-create migrate-force migrate-goto
 migrate-version:

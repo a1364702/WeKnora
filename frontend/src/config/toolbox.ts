@@ -23,6 +23,12 @@ export const TOOLBOX_ITEMS = [
     title: 'localBrowser.settingsTitle',
     description: 'localBrowser.settingsDescription',
   },
+  {
+    key: 'local-test',
+    icon: 'check-circle',
+    title: 'localTest.title',
+    description: 'localTest.description',
+  },
 ] as const
 
 export type ToolboxSection = typeof TOOLBOX_ITEMS[number]['key']
@@ -46,9 +52,11 @@ export function canAccessToolboxSection(
     canAccessAllTenants: boolean
     hasRole: (role: SettingsRoleKey) => boolean
     isSupported: (capability?: DeploymentCapabilityKey) => boolean
+    localTestEnabled?: boolean
   },
 ): boolean {
   if (!access.currentTenantRole && !access.canAccessAllTenants) return false
+  if (section === 'local-test' && !access.localTestEnabled) return false
   return (access.canAccessAllTenants || access.hasRole(SETTINGS_SECTION_MIN_ROLE[section] ?? 'viewer'))
     && access.isSupported(SETTINGS_SECTION_CAPABILITY[section])
 }

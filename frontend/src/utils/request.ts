@@ -18,6 +18,49 @@ const t = (key: string) => i18n.global.t(key)
 // API基础URL
 const BASE_URL = getApiBaseUrl();
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    /** 发起操作时的账号与可选空间；仅依赖当前空间的请求同时指定两者。 */
+    expectedUserId?: string
+    expectedTenantId?: number
+  }
+}
+
+/**
+ * 拦截器发送请求时才从 localStorage 读取凭据，其他标签页可能已切换账号或空间。
+ * 对显式绑定作用域的请求，在发送和处理 401 时校验，避免旧操作使用新的登录状态。
+ */
+function matchesAuthScope(config: {
+  expectedUserId?: string;
+  expectedTenantId?: number;
+  signal?: { aborted: boolean };
+}) {
+  const { expectedUserId, expectedTenantId, signal } = config;
+
+  if (expectedUserId === undefined && expectedTenantId === undefined) {
+    return true;
+  }
+  if (signal?.aborted) {
+    return false;
+  }
+
+  try {
+    const userId = JSON.parse(localStorage.getItem('weknora_user') || 'null')?.id;
+    if (!localStorage.getItem('weknora_token') || !userId || expectedUserId !== userId) {
+      return false;
+    }
+
+    if (expectedTenantId === undefined) {
+      return true;
+    }
+    const tenantId = localStorage.getItem('weknora_selected_tenant_id')
+      || JSON.parse(localStorage.getItem('weknora_tenant') || 'null')?.id;
+    return String(tenantId) === String(expectedTenantId);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Response payload augmented with the HTTP status code.
  *
@@ -71,6 +114,9 @@ export function getCurrentLanguage(): string {
 
 instance.interceptors.request.use(
   (config) => {
+    if (!matchesAuthScope(config)) {
+      throw new axios.CanceledError('Active account or workspace changed');
+    }
     const existingAuth = config.headers?.Authorization ?? config.headers?.authorization;
     const isEmbedAuth = typeof existingAuth === 'string' && existingAuth.startsWith('Embed ');
     const isEmbedPath = typeof config.url === 'string' && config.url.includes('/api/v1/embed/');
@@ -96,9 +142,14 @@ instance.interceptors.request.use(
     // 后端 IsTenantAccessible 已经允许 header 指向 home 空间（自家），
     // 所以无脑附不会引入新风险。
     if (!isEmbedAuth && !isEmbedPath) {
-      const selectedTenantId = localStorage.getItem('weknora_selected_tenant_id');
-      if (selectedTenantId) {
-        config.headers["X-Tenant-ID"] = selectedTenantId;
+      const tenantId = config.expectedTenantId !== undefined
+        ? String(config.expectedTenantId)
+        : localStorage.getItem('weknora_selected_tenant_id');
+      if (tenantId) {
+        config.headers.set('X-Tenant-ID', tenantId, true);
+      } else if (config.expectedUserId !== undefined) {
+        // 重试可能复用旧配置；切回主空间时不能沿用旧空间请求头。
+        config.headers.delete('X-Tenant-ID');
       }
     }
     
@@ -177,6 +228,9 @@ instance.interceptors.response.use(
 
     // 如果是401错误且不是刷新token的请求，尝试刷新token
     if (error.response.status === 401 && !originalRequest._retry && !originalRequest.url?.includes('/auth/refresh')) {
+      if (!matchesAuthScope(originalRequest)) {
+        return Promise.reject(new axios.CanceledError('Active account or workspace changed'));
+      }
       originalRequest._retry = true;
       try {
         const token = await refreshAccessTokenShared({

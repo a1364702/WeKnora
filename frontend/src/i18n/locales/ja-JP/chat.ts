@@ -100,6 +100,7 @@ export default {
     edgeStoreInstall: 'Edge アドオン',
     extensionMinVersion: 'BrowserSkill v{version} 以降が必要です。Chrome と Edge に対応しています。',
     extensionOutdated: '拡張機能 v{current} は古いバージョンです。v{version} 以降に更新してください。',
+    extensionUpdateHint: '実行中のタスクを終了してから ZIP を展開してください。手動でインストールした拡張機能は、同じフォルダー内のファイルを置き換えて再読み込みします。拡張機能 ID が変わった場合は、再度ペアリングしてください。',
     manualInstall: '手動インストール（代替手段）',
     storeInstallHint: 'Chrome ウェブストアまたは Edge アドオンから BrowserSkill をインストールし、ここに戻ってペアリングしてください。',
     installHint: 'ストアにアクセスできない場合やバージョンに互換性がない場合は、対応パッケージをダウンロードして手動でインストールできます。',

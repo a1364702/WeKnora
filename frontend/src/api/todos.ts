@@ -1,4 +1,4 @@
-import { get, patch, post } from '@/utils/request'
+import { del, get, patch, post } from '@/utils/request'
 
 export type TodoView = 'inbox' | 'today' | 'upcoming' | 'completed'
 export type TodoStatus = 'pending' | 'completed'
@@ -9,6 +9,9 @@ export interface Todo {
   notes: string
   due_date: string | null
   remind_at?: string | null
+  remind_via_im?: boolean
+  reminder_sent_at?: string | null
+  reminder_confirmed_at?: string | null
   source_url: string
   status: TodoStatus
   revision: number
@@ -21,6 +24,7 @@ export interface TodoFields {
   notes?: string
   due_date?: string
   remind_at?: string
+  remind_via_im?: boolean
   source_url?: string
 }
 
@@ -37,16 +41,34 @@ function unwrap<T>(response: TodoResponse<T>): T {
 }
 
 export const todoApi = {
-  async list(params: { view: TodoView; timezone: string; limit: number; offset: number }, signal: AbortSignal) {
-    return unwrap(await get<TodoResponse<Todo[]>>(base, { params, signal })) ?? []
+  async list(
+    params: { view: TodoView; timezone: string; limit: number; offset: number },
+    signal: AbortSignal,
+    expectedUserId: string,
+  ) {
+    return unwrap(await get<TodoResponse<Todo[]>>(base, { params, signal, expectedUserId })) ?? []
   },
-  async detail(id: string, signal: AbortSignal) {
-    return unwrap(await get<TodoResponse<Todo>>(`${base}/${encodeURIComponent(id)}`, { signal }))
+  async detail(id: string, signal: AbortSignal, expectedUserId: string) {
+    return unwrap(await get<TodoResponse<Todo>>(`${base}/${encodeURIComponent(id)}`, { signal, expectedUserId }))
   },
-  async create(fields: TodoFields & { idempotency_key?: string }, signal: AbortSignal) {
-    return unwrap(await post<TodoResponse<Todo>>(base, fields, { signal }))
+  async create(
+    fields: TodoFields & { idempotency_key?: string },
+    signal: AbortSignal,
+    expectedUserId: string,
+    expectedTenantId?: number,
+  ) {
+    return unwrap(await post<TodoResponse<Todo>>(base, fields, { signal, expectedUserId, expectedTenantId }))
   },
-  async update(id: string, fields: Partial<TodoFields> & { revision: number; status?: TodoStatus }, signal: AbortSignal) {
-    return unwrap(await patch<TodoResponse<Todo>>(`${base}/${encodeURIComponent(id)}`, fields, { signal }))
+  async update(
+    id: string,
+    fields: Partial<TodoFields> & { revision: number; status?: TodoStatus },
+    signal: AbortSignal,
+    expectedUserId: string,
+  ) {
+    return unwrap(await patch<TodoResponse<Todo>>(`${base}/${encodeURIComponent(id)}`, fields, { signal, expectedUserId }))
   },
+}
+
+export async function deleteTodo(id: string, revision: number, signal: AbortSignal, expectedUserId: string) {
+  await del(`${base}/${encodeURIComponent(id)}`, undefined, { params: { revision }, signal, expectedUserId })
 }

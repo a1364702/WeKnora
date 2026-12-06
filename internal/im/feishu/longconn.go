@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/im"
+	"github.com/Tencent/WeKnora/internal/imaccount"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
@@ -27,6 +28,7 @@ type botOpenIDProvider interface {
 type LongConnClient struct {
 	region            Region
 	appID             string
+	trustedPersonal   bool
 	wsClient          *larkws.Client
 	botOpenIDProvider botOpenIDProvider
 }
@@ -36,49 +38,64 @@ type LongConnClient struct {
 // default); set it to a reverse-proxy origin for private/internal deployments.
 // When a message arrives, it converts it to IncomingMessage and calls handler.
 func NewLongConnClient(
-	region Region, appID, appSecret, apiBaseURL string,
-	botOpenIDProvider botOpenIDProvider, handler MessageHandler,
+	region Region,
+	appID, appSecret, apiBaseURL string,
+	botOpenIDProvider botOpenIDProvider,
+	handler MessageHandler,
+	confirmReminder im.AccountReminderConfirmer,
 ) *LongConnClient {
-	var client *LongConnClient
-
-	// Long connection mode does not require verificationToken or encryptKey;
-	// those are only used for webhook signature verification and decryption.
-	eventHandler := dispatcher.NewEventDispatcher("", "").
-		OnP2MessageReceiveV1(func(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
-			msg := convertEvent(region, client.botOpenID(ctx), event)
-			if msg == nil {
-				return nil
-			}
-			if msg.VerifiedFeishuPrivate {
-				msg.VerifiedBotIdentity = string(msg.Platform) + ":" + client.appID
-			}
-			return handler(ctx, msg)
-		})
-
+	client := &LongConnClient{
+		region:            region,
+		appID:             appID,
+		botOpenIDProvider: botOpenIDProvider,
+	}
 	sdkLogger := &feishuLoggerAdapter{region: region, appID: appID}
 
 	apiBaseURL = strings.TrimRight(strings.TrimSpace(apiBaseURL), "/")
 	if apiBaseURL == "" {
 		apiBaseURL = region.OpenBaseURL
 	}
+	client.trustedPersonal = region.Platform == im.PlatformFeishu && imaccount.IsOfficialFeishuAPIOrigin(apiBaseURL)
+	eventHandler := client.newEventDispatcher(handler, confirmReminder)
 
 	// WithDomain points the SDK at the region's cloud (open.feishu.cn by
 	// default). apiBaseURL overrides it for deployments that reach Feishu
 	// through a reverse proxy.
-	wsClient := larkws.NewClient(appID, appSecret,
+	client.wsClient = larkws.NewClient(
+		appID, appSecret,
 		larkws.WithEventHandler(eventHandler),
 		larkws.WithAutoReconnect(true),
 		larkws.WithLogger(sdkLogger),
 		larkws.WithDomain(apiBaseURL),
 	)
 
-	client = &LongConnClient{
-		region:            region,
-		appID:             appID,
-		wsClient:          wsClient,
-		botOpenIDProvider: botOpenIDProvider,
-	}
 	return client
+}
+
+// newEventDispatcher 将长连接的消息和提醒卡片回执分开处理。
+func (c *LongConnClient) newEventDispatcher(
+	handler MessageHandler,
+	confirmReminder im.AccountReminderConfirmer,
+) *dispatcher.EventDispatcher {
+	if !c.trustedPersonal {
+		confirmReminder = nil
+	}
+	// 长连接不需要用于 Webhook 验签和解密的令牌及密钥。
+	return dispatcher.NewEventDispatcher("", "").
+		OnP2MessageReceiveV1(func(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
+			msg := convertEvent(c.region, c.botOpenID(ctx), event)
+			if msg == nil {
+				return nil
+			}
+			if msg.VerifiedFeishuPrivate {
+				msg.VerifiedFeishuPrivate = c.trustedPersonal
+				if c.trustedPersonal {
+					msg.VerifiedBotIdentity = string(msg.Platform) + ":" + c.appID
+				}
+			}
+			return handler(ctx, msg)
+		}).
+		OnP2CardActionTrigger(reminderCardActionHandler(confirmReminder))
 }
 
 // Start begins the WebSocket long connection. It blocks until ctx is cancelled.
@@ -214,17 +231,33 @@ func convertEvent(region Region, botOpenID string, event *larkim.P2MessageReceiv
 	case "text":
 		incoming = convertTextEvent(region, msg, openID, chatID, chatType, messageID, botOpenID)
 	case "file":
-		return convertFileEvent(region, msg, openID, chatID, chatType, messageID)
+		incoming = convertFileEvent(region, msg, openID, chatID, chatType, messageID)
 	case "image":
-		return convertImageEvent(region, msg, openID, chatID, chatType, messageID)
+		incoming = convertImageEvent(region, msg, openID, chatID, chatType, messageID)
 	case "audio":
 		incoming = convertAudioEvent(region, msg, openID, chatID, chatType, messageID)
 	case "post":
-		return convertPostEvent(region, msg, openID, chatID, chatType, messageID, botOpenID)
+		incoming = convertPostEvent(region, msg, openID, chatID, chatType, messageID, botOpenID)
 	default:
 		return nil
 	}
-	if incoming != nil && ptrStr(msg.ChatType) == "p2p" && event.Event.Sender != nil &&
+	if incoming == nil {
+		return nil
+	}
+
+	// 优先保留话题 ID；没有话题时按根消息、父消息顺序查找引用。
+	for _, relation := range []*string{msg.ThreadId, msg.RootId, msg.ParentId} {
+		if id := ptrStr(relation); id != "" {
+			incoming.ThreadID = id
+			incoming.HasOriginalMessageRelation = true
+			break
+		}
+	}
+	if incoming.ThreadID == "" {
+		// 顶层消息可作为会话路由键，但不视为引用或回复。
+		incoming.ThreadID = messageID
+	}
+	if (msgType == "text" || msgType == "audio") && ptrStr(msg.ChatType) == "p2p" && event.Event.Sender != nil &&
 		ptrStr(event.Event.Sender.SenderType) == "user" && openID != "" && messageID != "" {
 		incoming.VerifiedFeishuPrivate = true
 	}

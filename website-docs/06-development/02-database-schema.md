@@ -20,14 +20,14 @@ WeKnora 使用版本化迁移维护数据库结构，PostgreSQL 与 SQLite 分�
 
 ```text
 migrations/
-├── versioned/     # PostgreSQL/ParadeDB 版本化迁移：000000-000137 共 138 版（276 个 .up/.down.sql 文件）
-├── sqlite/        # SQLite 迁移：000000_init（压平的全量 schema）+ 000001-000053 增量版本
+├── versioned/     # PostgreSQL/ParadeDB 版本化迁移：000000-000146
+├── sqlite/        # SQLite 迁移：000000_init + 000001-000061 增量版本
 ├── paradedb/      # ParadeDB 附加脚本：00-init-db.sql、01-migrate-to-paradedb.sql（存量库切换）
 └── mysql/         # 00-init-db.sql，遗留的一次性 MySQL 建表脚本（未接入代码）
 ```
 
-- PostgreSQL 的 `versioned/` 从 `000000_init` 到 `000137_im_session_mode_indexes`；
-- `sqlite/` 以 `000000_init` 作为压平后的全量初始化（JSONB→TEXT、SERIAL→AUTOINCREMENT 等方言差异已适配），其后追加增量版本（当前到 `000053_im_session_mode_indexes`），同样由 golang-migrate 顺序执行；
+- PostgreSQL 当前版本为 `000146_personal_todos_account`；
+- SQLite 当前版本为 `000061_personal_todos_account`。`000000_init` 是压平后的初始化，存量库通过增量版本升级；
 - `uuid-ossp`、`vector`、`pg_trgm`、`pg_search` 等扩展由 `versioned/` 迁移自行创建（000000、000002）；BM25 索引使用中文 Lindera 分词器建在 `embeddings.content` 上；
 - `paradedb/00-init-db.sql` 除扩展外还含一份旧版建表语句，**没有被 compose 或代码引用**。不要把它挂成数据库 initdb 脚本：它先建出的旧表会让 `000000_init` 失败。
 
@@ -372,48 +372,36 @@ erDiagram
 `internal/container/container.go` 的 `initDatabase()`：
 
 - `AUTO_MIGRATE != "false"` 时（**默认开启**），调用 `database.RunMigrationsWithOptions(migrateDSN, opts)`；
-- `AUTO_RECOVER_DIRTY != "false"` 时（**默认开启**）设置 `MigrationOptions.AutoRecoverDirty = true`，遇到 dirty state 自动尝试恢复；
-- 迁移失败**只打 Warn 日志不阻断启动**（假设迁移可能由外部管理），排查问题时务必看启动日志；
+- `AUTO_RECOVER_DIRTY != "false"` 时（默认开启），遇到 dirty 状态时尝试恢复；迁移失败只告警，不阻断启动；
 - postgres 的 migrate DSN 会拼上 `options=-c app.skip_embedding=<true|false>`（取决于 `RETRIEVE_DRIVER` 是否包含 `postgres`），控制 `embeddings` 相关迁移是否实际建表建索引。
 
-`internal/database/migration.go` 中的路径选择逻辑：
-
-```go
-// internal/database/migration.go
-migrationsPath := "file://migrations/versioned"
-if strings.HasPrefix(dsn, "sqlite3://") {
-    migrationsPath = "file://migrations/sqlite"
-}
-```
-
-即 postgres/ParadeDB 走 `migrations/versioned/`，SQLite 走 `migrations/sqlite/`。
+PostgreSQL/ParadeDB 使用 `migrations/versioned/`，SQLite 使用 `migrations/sqlite/`。`golang-migrate` 根据 `schema_migrations` 的当前版本执行后续迁移。
 
 ### 手工执行：scripts/migrate.sh {#_5-2-手工执行-scripts-migrate-sh}
 
-`scripts/migrate.sh` 是 `migrate` CLI 的包装（Makefile 的 `migrate-*` 目标调用它）：
+`scripts/migrate.sh`（由 Makefile 的 `migrate-*` 目标调用）通过仓库内的 Go 命令执行数据库操作，使用标准 `golang-migrate` 驱动。
 
 - 自动加载根目录 `.env`；
-- DSN 优先取 `DB_URL`（并把 `sslmode=require/prefer` 强制替换为 `disable`），否则由 `DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME` 拼装（默认 `localhost:5432/postgres/WeKnora`），密码用 Python `urllib.parse.quote` URL 编码以兼容特殊字符；
-- 迁移目录默认 `MIGRATIONS_DIR=migrations/versioned`；
-- 未安装 `migrate` 时提示：`go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest`。
+- 优先使用 `DB_URL`，保留显式设置的 `sslmode`；未设置 `DB_URL` 时，PostgreSQL 由 `DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME` 拼装（默认 `localhost:5432/postgres/WeKnora`），SQLite 使用 `DB_DRIVER=sqlite` 和 `DB_PATH`（默认 `./data/weknora.db`）；
+- 数据库操作需要 Go 和支持 SQLite CGO 的 C 编译器；只有 `create` 使用外部 `migrate` CLI，也只有该命令支持用 `MIGRATIONS_DIR` 指定迁移目录；
+- `force` 是明确的恢复操作。它只更新版本记录，不会执行或撤销 SQL。
 
 ```bash
 make migrate-up                    # 应用全部待执行迁移
-make migrate-down                  # 回滚
+make migrate-down                  # 回滚一步；可用 steps=N 指定步数
 make migrate-version               # 查看当前版本与 dirty 标志
 make migrate-create name=add_xxx   # 创建下一个空闲版本的 add_xxx.up.sql / .down.sql
-make migrate-force version=74      # 强制标记版本（恢复 dirty）
-make migrate-goto version=60       # 迁移/回滚到指定版本
+make migrate-goto version=141      # PostgreSQL 示例：迁移/回滚到指定版本
 ```
 
 ## 如何新增一个迁移 {#_6-如何新增一个迁移}
 
-1. **创建文件**：`make migrate-create name=add_my_feature`，在 `migrations/versioned/` 下生成下一个版本号（创建前检查目录，使用下一个空闲版本的 up/down 文件）；
+1. **创建文件**：`make migrate-create name=add_my_feature` 和 `MIGRATIONS_DIR=migrations/sqlite make migrate-create name=add_my_feature`。各自使用下一个空闲版本号；两个方言使用相同的文件名后缀；
 2. **编写 up SQL**：注意 PostgreSQL 方言（JSONB、部分索引、`TIMESTAMP WITH TIME ZONE`）；若涉及 `embeddings` 表，参考既有迁移用 `app.skip_embedding` GUC 做条件门控（`SELECT current_setting('app.skip_embedding', true)`），保证非 postgres 检索引擎部署也能通过迁移；
-3. **编写 down SQL**：必须可逆（drop column/table/index），否则回滚链会断；
+3. **编写 down SQL**：确保回滚后的 schema 与目标版本匹配，不代表数据可恢复。例如 PostgreSQL 000145 / SQLite 000060 的 down 会删除提醒卡片及重试记录；000144 / 000059 的 down 会删除已确认的发送队列记录，避免旧代码重发，未确认的记录保留。继续退回 000141 / 000056 会删除整个发送队列表及待发记录。执行前备份，在副本上试验；重新执行 up 不会恢复这些数据；
 4. **同步 SQLite**：在 `migrations/sqlite/` 追加下一个空闲版本的增量迁移，镜像同一变更（注意方言转换：JSONB→TEXT、SERIAL→INTEGER AUTOINCREMENT、TIMESTAMPTZ→DATETIME 等）。已有 Lite 库不会重放 `000000_init`，只改基线会让老库缺列/缺表。同时更新 `internal/database/migration_sqlite_versioned_schema_test.go` 中的表/列清单与期望版本号；
 5. **同步 GORM 模型**：在 `internal/types/` 对应 struct 增加字段（GORM 只做 ORM 映射，生产库**不使用 AutoMigrate** 建表，schema 完全由 SQL 迁移驱动）;
-6. **验证**：`make migrate-up` → `make migrate-down` → `make migrate-up` 三连确认可逆；SQLite 侧用 `DB_DRIVER=sqlite` 启动一次 Lite 版验证初始化脚本。
+6. **验证**：在两个方言的临时空库和带数据的旧版副本上测试升级、回滚及重升，确认真正保留了哪些数据。
 
 ## 常见迁移问题排查 {#_7-常见迁移问题排查}
 
@@ -437,15 +425,15 @@ make migrate-force version=73
 make migrate-up
 ```
 
-应用默认 `AUTO_RECOVER_DIRTY` 开启（`container.go`），启动时会自动尝试恢复；若关闭（设为 `false`），日志会提示手工使用 force。
+应用默认开启 `AUTO_RECOVER_DIRTY`，启动时会尝试恢复 dirty 状态；设为 `false` 可关闭自动恢复。
 
 ### 迁移"成功"但表没建出来 {#_7-2-迁移-成功-但表没建出来}
 
-检查启动日志：自动迁移失败只是 Warn（`Database migration failed ... Continuing with application startup`），不会让进程退出。另外 `embeddings` 相关对象受 `app.skip_embedding` 门控——若 `RETRIEVE_DRIVER` 不含 `postgres`，不建 `embeddings` 索引属预期行为。
+检查启动日志：自动迁移失败会记录 `Database migration failed`，但不阻断启动。另外，若 `RETRIEVE_DRIVER` 不含 `postgres`，不建 `embeddings` 索引属预期行为。
 
 ### 密码特殊字符导致连接失败 {#_7-3-密码特殊字符导致连接失败}
 
-`migrate` CLI 要求 URL 形式 DSN，密码含 `@ # !` 等字符必须 URL 编码。`scripts/migrate.sh` 和 `container.go` 都已处理（分别用 Python `quote` 与 Go `url.QueryEscape`）；自己手拼 `DB_URL` 时需自行编码。
+通过 `DB_USER` 和 `DB_PASSWORD` 传入时，手工迁移命令会处理 URL 编码；自己拼装 `DB_URL` 时需对 `@ # !` 等特殊字符编码。
 
 ### ParadeDB / 原生 Postgres 差异 {#_7-4-paradedb-原生-postgres-差异}
 
@@ -456,3 +444,5 @@ BM25 索引（`USING bm25`、Lindera 中文分词）只在 ParadeDB 可用；原
 ### 版本文件冲突 {#_7-5-版本文件冲突}
 
 多个分支同时新增同一个版本号（如两个分支都生成同一数字前缀）会冲突：golang-migrate 按数字排序且版本号唯一，目录里出现重复版本时整个目录无法加载，所有部署都会迁移失败。合并时后合入者需要把自己的迁移改成下一个空闲版本号（up/down 两个文件都要改名）。`internal/database/migration_versions_test.go` 会加载 `versioned/` 与 `sqlite/` 两个目录，CI 中可发现这类冲突（000105 即因此从 000104 重编号）。
+
+上游与本地分支也可能复用编号但对应不同 SQL，不能仅凭同号认定数据库结构一致。合并迁移前，应在备份副本上确认来源和依赖，不要覆盖已发布的本地迁移。

@@ -99,6 +99,11 @@ func isTenantOptionalAPI(path, method string) bool {
 		return true
 	case strings.HasPrefix(path, "/api/v1/me/invitations"):
 		return true
+	// 个人待办只校验账号归属，没有可用空间的已登录用户也能访问。
+	case path == "/api/v1/todos":
+		return method == http.MethodGet || method == http.MethodPost
+	case strings.HasPrefix(path, "/api/v1/todos/"):
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
 	default:
 		return false
 	}

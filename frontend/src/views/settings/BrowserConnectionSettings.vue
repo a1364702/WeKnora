@@ -41,6 +41,22 @@
               <t-icon name="error-circle" size="14px" />
               {{ t('localBrowser.extensionOutdated', { current: status.extension_version, version: MIN_EXTENSION_VERSION }) }}
             </p>
+            <div v-if="showExtensionRecovery" class="extension-recovery">
+              <p v-if="!status.connected">{{ t('localBrowser.extensionMinVersion', { version: MIN_EXTENSION_VERSION }) }}</p>
+              <t-button class="setup-action fallback-download" theme="default" variant="outline" size="small"
+                :disabled="!status.extension_available || downloading" @click="download">
+                <template #icon><t-icon name="download" size="13px" /></template>
+                {{ t('localBrowser.downloadExtension') }} (ZIP)
+              </t-button>
+              <p v-if="!status.extension_available" class="package-hint">{{ t('localBrowser.packageUnavailable') }}</p>
+              <details v-else class="install-guide">
+                <summary>{{ t('localBrowser.installGuide') }}<t-icon name="chevron-down" size="12px" /></summary>
+                <div class="setup-help">
+                  <p>{{ t('localBrowser.extensionUpdateHint') }}</p>
+                  <p>{{ t('localBrowser.usageStep1Text') }}</p>
+                </div>
+              </details>
+            </div>
             <span class="capabilities-title">{{ t('localBrowser.capabilitiesTitle') }}</span>
             <ul class="capabilities-grid">
               <li v-for="item in capabilities" :key="item.label">
@@ -197,6 +213,7 @@ const extensionOutdated = computed(() => {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! < b[i]!
   return false
 })
+const showExtensionRecovery = computed(() => !!status.value.device && (!status.value.connected || extensionOutdated.value))
 const capabilities = [
   { icon: 'link', label: 'localBrowser.openPage' },
   { icon: 'file-search', label: 'localBrowser.readPage' },
@@ -668,6 +685,12 @@ onBeforeUnmount(() => { alive = false; controller.abort(); clearTimeout(timer); 
 
 .fallback-download {
   margin-top: 12px;
+}
+
+.extension-recovery {
+  margin-bottom: 14px;
+  color: var(--td-text-color-secondary);
+  > p:first-child { margin: 0; }
 }
 
 .install-guide {

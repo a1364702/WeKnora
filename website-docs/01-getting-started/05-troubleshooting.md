@@ -97,6 +97,12 @@ DROP INDEX CONCURRENTLY IF EXISTS idx_messages_session_created_id;
 
 列类型、索引或约束与迁移预期不一致时，对照失败文件和上一成功版本检查；不要直接在生产库反复执行报错 SQL。需要复现写操作时，先在备份恢复出的隔离数据库中验证。
 
+## 生产部署预检失败
+
+fork 的生产部署脚本只替换发布镜像。停服前，它会核对 Compose 的网络名称和配置是否与运行环境一致，包括同名托管网络的驱动、选项、IPAM 和标签。收到 `Candidate network ... differs` 时，应先单独应用并验证网络或 Compose 变更，再重试镜像部署；不要为了绕过检查而直接重建生产网络。
+
+前端必须使用镜像自带的 Nginx 配置，在共享的 Compose 网络上代理到 `http://app:8080`。检查 Compose 展开后的 `APP_SCHEME`、`APP_HOST` 和前端容器中的 `APP_PORT`（基础 Compose 由 `APP_BACKEND_PORT` 设置，不是后端宿主机的映射端口）。此脚本不支持远程后端、前端自定义入口或前端挂载，即使对应 API 能返回成功响应。
+
 ## 提交问题时提供什么
 
 提供应用版本/提交号、失败时间、完整错误、数据库类型与版本、迁移版本/dirty 状态，以及相关的非默认配置。先脱敏日志中的 Token、密码、连接串和文档内容。数据库迁移实现与开发方式见[数据库与迁移](../06-development/02-database-schema.md)。

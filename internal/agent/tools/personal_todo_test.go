@@ -6,7 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/agent/approval"
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/agent/operations"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/personaltodo"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -59,7 +62,7 @@ func personalTodoWebContext(ctx context.Context) context.Context {
 
 func TestPersonalTodoToolReadScopeAndTimezone(t *testing.T) {
 	stub := &personalTodoStub{}
-	available := NewPersonalTodoTools(stub, types.AssistantAccessReadOnly)
+	available := NewPersonalTodoTools(stub, types.AssistantAccessReadOnly, nil)
 	require.Len(t, available, 2)
 	list, get := available[0], available[1]
 	ctx := personalTodoWebContext(t.Context())
@@ -103,9 +106,10 @@ func TestPersonalTodoToolReadScopeAndTimezone(t *testing.T) {
 	require.Contains(t, result.Output, "long notes")
 }
 
-func TestPersonalTodoToolWritesWithoutApprovalAndPreservesReplayKey(t *testing.T) {
+func TestPersonalTodoToolAutoWritePreservesReplayKeyAndReminder(t *testing.T) {
 	stub := &personalTodoStub{}
-	available := NewPersonalTodoTools(stub, types.AssistantAccessConfirm)
+	gate := &fakeApprover{}
+	available := NewPersonalTodoTools(stub, types.AssistantAccessAutoWrite, gate)
 	require.Len(t, available, 5)
 	for _, tool := range available {
 		require.True(t, json.Valid(tool.Parameters()), tool.Name())
@@ -117,11 +121,12 @@ func TestPersonalTodoToolWritesWithoutApprovalAndPreservesReplayKey(t *testing.T
 	}
 	ctx := WithToolExecContext(parent, meta)
 	create, update := available[2], available[3]
-	args := json.RawMessage(`{"title":"Review"}`)
+	args := json.RawMessage(`{"title":"Review","remind_at":"2026-12-06T10:00:00+08:00","remind_via_im":true}`)
 	result, err := create.Execute(ctx, args)
 	require.NoError(t, err)
 	require.True(t, result.Success, result.Error)
 	require.Equal(t, "Review", *stub.creates[0].Title)
+	require.True(t, *stub.creates[0].RemindViaIM)
 
 	result, err = create.Execute(ctx, args)
 	require.NoError(t, err)
@@ -149,31 +154,112 @@ func TestPersonalTodoToolWritesWithoutApprovalAndPreservesReplayKey(t *testing.T
 	require.Equal(t, int64(3), stub.update.Revision)
 	require.Equal(t, "completed", *stub.update.Status)
 	stub.updateErr = nil
-	result, err = update.Execute(ctx, json.RawMessage(`{"id":"one","status":"completed","revision":3}`))
+	argsWithIM := json.RawMessage(`{"id":"one","status":"completed","revision":3,"remind_via_im":false}`)
+	result, err = update.Execute(ctx, argsWithIM)
 	require.NoError(t, err)
 	require.True(t, result.Success, result.Error)
 	require.Contains(t, result.Output, `"revision":4`)
+	require.NotNil(t, stub.update.RemindViaIM)
+	require.False(t, *stub.update.RemindViaIM)
 
 	cancelled, cancel := context.WithCancel(parent)
 	cancel()
 	_, err = create.Execute(WithToolExecContext(cancelled, meta), args)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, stub.creates, 3)
+	require.Empty(t, gate.requests)
 }
 
-func TestPersonalTodoToolDeleteDirectlyWithCurrentRevision(t *testing.T) {
+func TestPersonalTodoToolConfirmRequiresApprovalForWrites(t *testing.T) {
+	for _, tc := range []struct {
+		index int
+		name  string
+		args  json.RawMessage
+	}{
+		{2, ToolPersonalTodoCreate, json.RawMessage(`{"title":"Review"}`)},
+		{3, ToolPersonalTodoUpdate, json.RawMessage(`{"id":"one","status":"completed","revision":3}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &personalTodoStub{}
+			gate := &fakeApprover{onRequest: func() {
+				require.Nil(t, stub.ctx, "no write before approval")
+			}}
+			tool := NewPersonalTodoTools(stub, types.AssistantAccessConfirm, gate)[tc.index]
+			meta := &ToolExecContext{
+				SessionID: "session", AssistantMessageID: "turn", ToolCallID: "call",
+				UserID: "web_user:alice", EventBus: event.NewEventBus(), Mode: types.RunModeUnattended,
+			}
+			ctx := WithToolExecContext(personalTodoWebContext(t.Context()), meta)
+			result, err := tool.Execute(ctx, tc.args)
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Contains(t, result.Error, "cannot be shown here")
+			require.Empty(t, gate.requests)
+			require.Nil(t, stub.ctx)
+
+			meta.Mode = types.RunModeAttended
+			gate.decision = approval.Decision{Reason: "declined"}
+			result, err = tool.Execute(ctx, tc.args)
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Nil(t, stub.ctx)
+			require.Len(t, gate.requests, 1)
+			require.Equal(t, tc.name, gate.requests[0].RegisteredToolName)
+			require.Equal(t, tc.args, gate.requests[0].Args)
+			require.Equal(t, operations.RiskWrite, gate.requests[0].GrantRisk)
+
+			gate.decision = approval.Decision{
+				Suspended: &types.PromptSuspension{PromptID: "p1", Kind: types.AgentPromptKindToolApproval},
+			}
+			result, err = tool.Execute(ctx, tc.args)
+			require.NoError(t, err)
+			require.Equal(t, gate.decision.Suspended, result.Suspend)
+			require.Nil(t, stub.ctx)
+
+			meta.Answered = &types.AgentPrompt{ID: "p1", Kind: types.AgentPromptKindToolApproval}
+			gate.decision = approval.Decision{Approved: true, PendingID: "p1"}
+			result, err = tool.Execute(ctx, tc.args)
+			require.NoError(t, err)
+			require.True(t, result.Success, result.Error)
+			require.NotNil(t, stub.ctx)
+			require.Len(t, gate.requests, 2, "resume must not open another prompt")
+			require.Equal(t, []string{"p1"}, gate.executed)
+		})
+	}
+}
+
+func TestPersonalTodoToolDeleteRequiresApprovalEvenWithAutoWrite(t *testing.T) {
 	stub := &personalTodoStub{}
-	available := NewPersonalTodoTools(stub, types.AssistantAccessConfirm)
+	gate := &fakeApprover{}
+	available := NewPersonalTodoTools(stub, types.AssistantAccessAutoWrite, gate)
 	tool := available[len(available)-1]
 	require.Equal(t, ToolPersonalTodoDelete, tool.Name())
 	ctx := personalTodoWebContext(t.Context())
+	meta := &ToolExecContext{EventBus: event.NewEventBus(), Mode: types.RunModeAttended}
 	id := "0742d777-c524-48bc-9784-561ea4559050"
 	args := json.RawMessage(`{"id":"` + id + `","revision":3}`)
-	result, err := tool.Execute(t.Context(), args)
+	result, err := tool.Execute(WithToolExecContext(t.Context(), meta), args)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Empty(t, gate.requests, "an unauthorized identity must not raise a prompt")
+	require.Empty(t, stub.deletedID)
+
+	result, err = tool.Execute(ctx, args)
 	require.NoError(t, err)
 	require.False(t, result.Success)
 	require.Empty(t, stub.deletedID)
+	require.Empty(t, gate.requests)
 
+	ctx = WithToolExecContext(ctx, meta)
+	result, err = tool.Execute(ctx, args)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Empty(t, stub.deletedID)
+	require.Len(t, gate.requests, 1)
+	require.Equal(t, operations.RiskDestructive, gate.requests[0].GrantRisk)
+	require.Empty(t, gate.requests[0].Grant)
+
+	gate.decision = approval.Decision{Approved: true}
 	result, err = tool.Execute(ctx, json.RawMessage(`{"id":"`+id+`"}`))
 	require.NoError(t, err)
 	require.False(t, result.Success)

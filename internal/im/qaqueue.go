@@ -46,12 +46,21 @@ type qaRequest struct {
 	// tenant is used to resolve provider:// URLs in outbound replies (scheme-aware).
 	tenant *types.Tenant
 
-	// userKey is "channelID:userID:chatID", used for per-user limits and /stop.
+	// userKey 隔离渠道、用户和聊天；话题会话还包含 ThreadID，排队限额和 /stop 共用此作用域。
 	userKey    string
 	enqueuedAt time.Time
 	// releaseUser owns this request's confirmed Redis reservation, or is a
 	// no-op when reservation was bypassed. Assigned by Enqueue.
-	releaseUser func()
+	releaseUser     func()
+	stopTurnID      string
+	releaseStopTurn func()
+}
+
+func (req *qaRequest) finish() {
+	req.cancel()
+	if req.releaseStopTurn != nil {
+		req.releaseStopTurn()
+	}
 }
 
 // QueueMetrics exposes observable queue state.
@@ -147,25 +156,28 @@ func (q *qaQueue) Enqueue(req *qaRequest) (position int, err error) {
 	req.releaseUser = releaseUser
 
 	q.mu.Lock()
-	defer q.mu.Unlock()
-
 	if q.closed {
+		q.mu.Unlock()
 		req.releaseUser()
 		return 0, fmt.Errorf("queue is closed")
 	}
 
 	if len(q.queue) >= q.maxSize {
+		depth := len(q.queue)
+		q.mu.Unlock()
 		req.releaseUser()
 		q.totalRejected.Add(1)
-		return 0, fmt.Errorf("queue full (%d/%d)", len(q.queue), q.maxSize)
+		return 0, fmt.Errorf("queue full (%d/%d)", depth, q.maxSize)
 	}
 
 	// Local per-user check: only useful when Redis is nil (single-instance mode).
 	// When Redis is available, redisCheckAndIncrUser already enforces the global
 	// per-user limit across all instances, making this local check redundant.
 	if q.redis == nil && q.perUser[req.userKey] >= q.maxPerUser {
+		count := q.perUser[req.userKey]
+		q.mu.Unlock()
 		q.totalRejected.Add(1)
-		return 0, fmt.Errorf("per-user queue limit reached (%d/%d)", q.perUser[req.userKey], q.maxPerUser)
+		return 0, fmt.Errorf("per-user queue limit reached (%d/%d)", count, q.maxPerUser)
 	}
 
 	req.enqueuedAt = time.Now()
@@ -177,29 +189,34 @@ func (q *qaQueue) Enqueue(req *qaRequest) (position int, err error) {
 	pos := len(q.queue) - 1
 
 	q.cond.Signal()
+	q.mu.Unlock()
 	return pos, nil
 }
 
-// Remove cancels and removes a queued request by userKey.
+// Remove cancels and removes a queued request, optionally targeting a specific turn.
 // Returns true if a request was found and removed.
-func (q *qaQueue) Remove(userKey string) bool {
+func (q *qaQueue) Remove(userKey, turnID string) bool {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 
 	for i, req := range q.queue {
-		if req.userKey == userKey {
-			req.cancel()
-			q.queue = append(q.queue[:i], q.queue[i+1:]...)
+		if req.userKey == userKey && (turnID == "" || req.stopTurnID == turnID) {
+			copy(q.queue[i:], q.queue[i+1:])
+			q.queue[len(q.queue)-1] = nil
+			q.queue = q.queue[:len(q.queue)-1]
 			if q.redis == nil {
 				q.perUser[userKey]--
 				if q.perUser[userKey] <= 0 {
 					delete(q.perUser, userKey)
 				}
 			}
+			// Redis 清理可能阻塞，只在锁内修改本地队列和计数。
+			q.mu.Unlock()
+			req.finish()
 			req.releaseUser()
 			return true
 		}
 	}
+	q.mu.Unlock()
 	return false
 }
 
@@ -230,6 +247,7 @@ func (q *qaQueue) runWorker(id int) {
 		if req.ctx.Err() != nil {
 			q.totalTimeout.Add(1)
 			req.releaseUser()
+			req.finish()
 			continue
 		}
 
@@ -242,21 +260,22 @@ func (q *qaQueue) runWorker(id int) {
 				Content: "您的消息等待超时，请重新发送。",
 				IsFinal: true,
 			})
-			req.cancel()
+			req.finish()
 			continue
 		}
 
 		logger.Infof(req.ctx, "[IM] Dequeued: worker=%d user=%s waited=%s depth=%d",
 			id, req.msg.UserID, waitDuration, q.Metrics().Depth)
 
-		// Acquire global concurrency slot (blocks until a slot opens or request is cancelled).
-		releaseGate, proceed := q.acquireGlobalGate(req.ctx)
+		// 从本地队列取出后、拿到并发名额前，仍按排队轮次处理 /stop。
+		releaseGate, proceed := q.acquireGlobalGate(req)
 		if !proceed {
-			// Context cancelled while waiting for a global slot — treat as timeout.
+			// Keep cancellation during a gate wait in the timeout metric.
 			q.totalTimeout.Add(1)
 			req.releaseUser()
-			logger.Warnf(req.ctx, "[IM] Global gate wait cancelled: worker=%d user=%s", id, req.msg.UserID)
-			req.cancel()
+			logger.Infof(req.ctx, "[IM] QA discarded at global gate: worker=%d channel=%s waited=%s",
+				id, req.channelID, time.Since(req.enqueuedAt))
+			req.finish()
 			continue
 		}
 
@@ -297,12 +316,19 @@ func (q *qaQueue) dequeue() *qaRequest {
 
 // globalGateScript atomically increments the global active-worker counter and
 // checks whether the limit is exceeded. Returns 1 if the slot was acquired, 0
-// if the limit is reached. On success the caller MUST call releaseGlobalGate.
+// if the limit is reached, or -1 if the queued turn was stopped. On success the
+// caller MUST call releaseGlobalGate.
 //
 // KEYS[1] = RedisKeyGlobalGate
+// KEYS[2] = optional stop turn sorted set
 // ARGV[1] = max allowed concurrent workers
 // ARGV[2] = TTL in milliseconds (safety net)
+// ARGV[3] = stopped turn member (when KEYS[2] is supplied)
 var globalGateScript = redis.NewScript(`
+if KEYS[2] and redis.call('ZSCORE', KEYS[2], ARGV[3]) then
+    return -1
+end
+
 local key    = KEYS[1]
 local maxW   = tonumber(ARGV[1])
 local ttlMs  = tonumber(ARGV[2])
@@ -319,8 +345,9 @@ return 0
 // acquireGlobalGate blocks until a global concurrency slot is available.
 // The returned release function decrements only a confirmed Redis acquisition;
 // bypassed limits and fail-open Redis errors return a no-op release. A canceled
-// request returns false and must not run.
-func (q *qaQueue) acquireGlobalGate(ctx context.Context) (release func(), ok bool) {
+// or remotely stopped request returns false and must not run.
+func (q *qaQueue) acquireGlobalGate(req *qaRequest) (release func(), ok bool) {
+	ctx := req.ctx
 	if ctx.Err() != nil {
 		return nil, false
 	}
@@ -328,10 +355,13 @@ func (q *qaQueue) acquireGlobalGate(ctx context.Context) (release func(), ok boo
 		return func() {}, true
 	}
 
+	keys := []string{RedisKeyGlobalGate}
+	if req.stopTurnID != "" {
+		keys = append(keys, RedisKeyStopTurns+req.userKey)
+	}
 	for {
-		result, err := globalGateScript.Run(ctx, q.redis,
-			[]string{RedisKeyGlobalGate},
-			q.globalMaxWorkers, globalGateTTL.Milliseconds(),
+		result, err := globalGateScript.Run(ctx, q.redis, keys,
+			q.globalMaxWorkers, globalGateTTL.Milliseconds(), req.stopTurnID+"!",
 		).Int64()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -341,7 +371,11 @@ func (q *qaQueue) acquireGlobalGate(ctx context.Context) (release func(), ok boo
 			logger.Warnf(ctx, "[IM] Global gate Redis error (proceeding without limit): %v", err)
 			return func() {}, true
 		}
-		if result == 1 {
+		switch result {
+		case -1:
+			logger.Debugf(ctx, "[IM] Observed /stop while waiting for global capacity: channel=%s", req.channelID)
+			return nil, false
+		case 1:
 			return q.releaseGlobalGate, true
 		}
 

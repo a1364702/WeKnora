@@ -97,7 +97,7 @@ error except `unknown_method` to a transient preview failure. Extensions built
 before PR #296 answer `unknown_method`;
 WeKnora then disables preview polling and reports the extension as outdated.
 
-## Behavior of the 0.4.1 extension
+## Behavior of the 0.6.0 extension
 
 - Remote tasks use official dedicated Agent Windows. No `tabGroups` permission.
 - Popup attribution follows upstream PR #297: only a main-frame navigation
@@ -122,10 +122,12 @@ WeKnora then disables preview polling and reports the extension as outdated.
 - Human help follows the upstream focus/confirmation behavior.
 - Remote upload/download remain unsupported, as defined upstream.
 
-Users need extension 0.4.1 or later, from the Chrome Web Store, Edge Add-ons or
-the bundled ZIP. Upgrade unpacked installs by replacing the existing extension
-directory and reloading it after ending active tasks. Keeping the extension ID preserves the
-migrated credentials; installing under a new ID requires pairing again.
+Users need extension 0.6.0 or later with protocol 2.0 support, from the Chrome
+Web Store, Edge Add-ons or the bundled ZIP. A protocol mismatch can leave an
+authorized device offline; the Local Browser settings still offer the matching
+ZIP. Upgrade unpacked installs by replacing the files in the existing extension
+directory and reloading it after ending active tasks. Keeping the extension ID
+preserves migrated credentials; installing under a new ID requires pairing again.
 
 ## Validation
 
@@ -143,6 +145,14 @@ BSK_GEOMETRY_CHROME=/path/to/test-chrome BSK_BACKGROUND_CHROME=/path/to/test-chr
   src/tools/__tests__/background-screenshot.browser.test.ts \
   src/tools/__tests__/background-full-page.browser.test.ts
 cargo test --locked -p bsk daemon::ipc::tests
+```
+
+Check the relay accepts protocol 2.0 and leaves pairing intact when rejecting a
+legacy handshake:
+
+```sh
+BROWSERSKILL_TEST_BINARY=/path/to/bsk \
+  go test ./internal/browserskill -run '^TestNativeDaemon(Relay|RejectsLegacyExtension)$' -count=1 -v
 ```
 
 Run WeKnora's `TestRealExtension` with the built extension, pinned daemon and an

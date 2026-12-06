@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -15,6 +16,27 @@ import (
 // processes are reaped; an unbounded wait used to hold SIGTERM until the
 // supervisor killed the process and skipped the rest.
 const cleanupStepTimeout = 5 * time.Second
+
+// startManagedWorker 在释放依赖前取消后台任务，并限时等待任务退出。
+func startManagedWorker(
+	cleaner interfaces.ResourceCleaner,
+	name string,
+	start func(context.Context) <-chan struct{},
+) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := start(ctx)
+	cleaner.RegisterWithName(name, func() error {
+		cancel()
+		timer := time.NewTimer(cleanupStepTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return nil
+		case <-timer.C:
+			return fmt.Errorf("%s did not stop within %s", name, cleanupStepTimeout)
+		}
+	})
+}
 
 type cleanupEntry struct {
 	name string

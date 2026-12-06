@@ -625,6 +625,36 @@ func (a *Adapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, r
 	return nil
 }
 
+// SendAccountPush 向已绑定账号的 open_id 发送新私聊，不回复原消息，也不回退到群聊。
+// deliveryID 用作飞书的去重键，同一次投递重试时必须保持不变。
+func (a *Adapter) SendAccountPush(ctx context.Context, recipientID, deliveryID, text string) error {
+	if !strings.HasPrefix(recipientID, "ou_") || !feishuSafePathParam(recipientID) {
+		return fmt.Errorf("invalid Feishu push recipient")
+	}
+
+	accessToken, err := a.getTenantAccessToken(ctx)
+	if err != nil {
+		return fmt.Errorf("%s account push: get tenant access token: %w", a.region.Label, err)
+	}
+
+	// 飞书要求 content 是 JSON 字符串，而不是嵌套对象。
+	content, _ := json.Marshal(map[string]string{"text": text})
+	url := a.api("/open-apis/im/v1/messages?receive_id_type=open_id")
+	code, _, err := a.postFeishuMessage(ctx, accessToken, url, map[string]any{
+		"receive_id": recipientID,
+		"msg_type":   "text",
+		"content":    string(content),
+		"uuid":       deliveryID,
+	})
+	if err != nil {
+		return fmt.Errorf("%s account push: %w", a.region.Label, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("%s account push: API code %d", a.region.Label, code)
+	}
+	return nil
+}
+
 // Keep even worst-case JSON escaping below 20 KiB, including the surrounding
 // payload, so a long final answer can use the plain-message fallback safely.
 const textReplyChunkBytes = 2 * 1024
@@ -716,18 +746,19 @@ func (a *Adapter) sendWithFallback(
 		replyURL := a.api("/open-apis/im/v1/messages/%s/reply", incoming.MessageID)
 		code, msg, err := a.postFeishuMessage(ctx, accessToken, replyURL, replyPayload)
 		switch {
-		case err != nil:
-			// Network/transport error — try the fallback since send-message is
-			// a different endpoint that might succeed.
-			logger.Warnf(ctx, "[%s] reply API transport error (will try fallback): %v", a.region.Label, err)
-		case code == 0:
-			return nil
-		case !fallbackEligibleErrorCodes[code]:
+		case code != 0 && !fallbackEligibleErrorCodes[code]:
+			if err != nil {
+				return fmt.Errorf("%s reply api error: msg=%s: %w", a.region.Label, msg, err)
+			}
 			return fmt.Errorf("%s reply api error: code=%d msg=%s", a.region.Label, code, msg)
-		default:
+		case fallbackEligibleErrorCodes[code]:
 			// Fallback-eligible: retry via plain send-message API.
 			logger.Warnf(ctx, "[%s] reply API returned code=%d msg=%s, falling back to send-message API",
 				a.region.Label, code, msg)
+		case err != nil:
+			logger.Warnf(ctx, "[%s] reply API transport error (will try fallback): %v", a.region.Label, err)
+		default:
+			return nil
 		}
 	} else if incoming.MessageID != "" {
 		// message_id present but contains unsafe characters — refuse rather
@@ -754,29 +785,50 @@ func (a *Adapter) sendWithFallback(
 
 // postFeishuMessage POSTs a JSON payload to a Feishu IM message API and returns
 // the (code, msg) from the response body. Shared by reply and send paths.
-func (a *Adapter) postFeishuMessage(ctx context.Context, accessToken, url string, payload map[string]interface{}) (code int, msg string, err error) {
-	payloadBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payloadBytes))
+func (a *Adapter) postFeishuMessage(
+	ctx context.Context, accessToken, url string, payload map[string]interface{},
+) (code int, msg string, err error) {
+	result, err := a.requestFeishuMessage(ctx, http.MethodPost, accessToken, url, payload)
+	return result.Code, result.Msg, err
+}
+
+type feishuMessageResult struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data struct {
+		MessageID string `json:"message_id"`
+	} `json:"data"`
+}
+
+// requestFeishuMessage 保留非 2xx 响应里的业务码，供调用方判断能否重试或回退。
+func (a *Adapter) requestFeishuMessage(
+	ctx context.Context, method, accessToken, url string, payload map[string]any,
+) (feishuMessageResult, error) {
+	var result feishuMessageResult
+	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
-		return 0, "", fmt.Errorf("create request: %w", err)
+		return result, fmt.Errorf("encode message payload: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(payloadBytes))
+	if err != nil {
+		return result, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("send request: %w", err)
+		return result, fmt.Errorf("send request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	var result struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
 	if err := im.DecodeIMResponse(resp.Body, &result); err != nil {
-		return 0, "", fmt.Errorf("decode response: %w", err)
+		return feishuMessageResult{}, fmt.Errorf("decode message response (HTTP %d): %w", resp.StatusCode, err)
 	}
-	return result.Code, result.Msg, nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return result, fmt.Errorf("Feishu message API: HTTP %d, code %d", resp.StatusCode, result.Code)
+	}
+	return result, nil
 }
 
 // ──────────────────────────────────────────────────────────────────────

@@ -209,12 +209,15 @@ func wikiApprovalGrant(ctx context.Context, name string, kbIDs []string) (string
 // confirmedToolSummaries name each wrapped tool on the confirmation card, in
 // Chinese and English.
 var confirmedToolSummaries = map[string][2]string{
-	ToolWikiWritePage:   {"写入 Wiki 页面", "Write a Wiki page"},
-	ToolWikiReplaceText: {"修改 Wiki 页面内容", "Edit Wiki page text"},
-	ToolWikiRenamePage:  {"重命名 Wiki 页面", "Rename a Wiki page"},
-	ToolWikiDeletePage:  {"删除 Wiki 页面", "Delete a Wiki page"},
-	ToolWikiFlagIssue:   {"登记 Wiki 问题", "Flag a Wiki issue"},
-	ToolWikiUpdateIssue: {"更新 Wiki 问题状态", "Update a Wiki issue"},
+	ToolWikiWritePage:      {"写入 Wiki 页面", "Write a Wiki page"},
+	ToolWikiReplaceText:    {"修改 Wiki 页面内容", "Edit Wiki page text"},
+	ToolWikiRenamePage:     {"重命名 Wiki 页面", "Rename a Wiki page"},
+	ToolWikiDeletePage:     {"删除 Wiki 页面", "Delete a Wiki page"},
+	ToolWikiFlagIssue:      {"登记 Wiki 问题", "Flag a Wiki issue"},
+	ToolWikiUpdateIssue:    {"更新 Wiki 问题状态", "Update a Wiki issue"},
+	ToolPersonalTodoCreate: {"创建个人待办", "Create a personal todo"},
+	ToolPersonalTodoUpdate: {"修改个人待办", "Update a personal todo"},
+	ToolPersonalTodoDelete: {"永久删除个人待办", "Permanently delete a personal todo"},
 }
 
 func confirmedToolSummary(ctx context.Context, name string, args json.RawMessage) string {
