@@ -86,38 +86,17 @@ func (h *SkillHandler) RegisterCatalog(c *gin.Context) {
 		_ = c.Error(apperrors.NewInternalServerError("skill catalog is not configured"))
 		return
 	}
-	maxBytes := secutils.GetMaxSkillBundleSize()
-	limitSkillUploadBody(c, maxBytes)
-
 	if strings.HasPrefix(c.ContentType(), "application/json") {
+		limitSkillUploadBody(c, secutils.GetMaxSkillBundleSize())
 		h.registerCatalogFromSource(c)
 		return
 	}
 
-	file, header, err := c.Request.FormFile("file")
+	archive, err := readCatalogUpload(c)
 	if err != nil {
-		if isRequestBodyTooLarge(err) {
-			_ = c.Error(skillTooLargeError())
-			return
-		}
-		_ = c.Error(apperrors.NewBadRequestError("file is required"))
+		_ = c.Error(err)
 		return
 	}
-	defer func() { _ = file.Close() }()
-	if header.Size > maxBytes {
-		_ = c.Error(skillTooLargeError())
-		return
-	}
-	archive, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
-	if err != nil {
-		_ = c.Error(apperrors.NewBadRequestError("failed to read the uploaded skill bundle"))
-		return
-	}
-	if int64(len(archive)) > maxBytes {
-		_ = c.Error(skillTooLargeError())
-		return
-	}
-
 	cat, err := h.catalog.RegisterCatalogFromArchive(
 		c.Request.Context(), sandboxConfigTenantID(c), archive,
 	)
@@ -126,6 +105,31 @@ func (h *SkillHandler) RegisterCatalog(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"success": true, "data": catalogIDResponse(cat)})
+}
+
+func readCatalogUpload(c *gin.Context) ([]byte, error) {
+	maxBytes := secutils.GetMaxSkillBundleSize()
+	limitSkillUploadBody(c, maxBytes)
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		if isRequestBodyTooLarge(err) {
+			return nil, skillTooLargeError()
+		}
+		return nil, apperrors.NewBadRequestError("file is required")
+	}
+	defer c.Request.MultipartForm.RemoveAll()
+	defer func() { _ = file.Close() }()
+	if header.Size > maxBytes {
+		return nil, skillTooLargeError()
+	}
+	archive, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, apperrors.NewBadRequestError("failed to read the uploaded skill bundle")
+	}
+	if int64(len(archive)) > maxBytes {
+		return nil, skillTooLargeError()
+	}
+	return archive, nil
 }
 
 func (h *SkillHandler) registerCatalogFromSource(c *gin.Context) {

@@ -16,6 +16,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 // resourceBindingLookup is the catalog surface the resolver needs: the
@@ -25,10 +26,22 @@ type resourceBindingLookup interface {
 	interfaces.MessageFileBindingLookup
 }
 
-// rewriteResourceURLs is the outbound boundary shared by the existing MCP
-// tools. Like IM, external MCP hosts cannot fetch private storage references.
-// Use the common URL rewriter, with an additional per-resource authorization
-// gate: a URL mentioned in editable chunk/wiki/answer text is not a grant.
+// withResourceURLs 供返回可访问资源链接的工具在注册时使用。原样预览文件的工具保留文件内容。
+func (s *Server) withResourceURLs(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result, err := next(ctx, req)
+		if err != nil {
+			return result, err
+		}
+		endpoint, err := endpointFromContext(ctx)
+		if err != nil {
+			return result, nil
+		}
+		return s.rewriteResourceURLs(ctx, endpoint, result), nil
+	}
+}
+
+// rewriteResourceURLs 将已授权的存储引用转成客户端可访问的链接。正文中提到的引用本身不授予权限。
 func (s *Server) rewriteResourceURLs(
 	ctx context.Context, ep *types.MCPEndpoint, result *mcp.CallToolResult,
 ) *mcp.CallToolResult {

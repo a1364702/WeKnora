@@ -241,6 +241,7 @@ type TenantSkillCatalogEntity struct {
 	// do not own a copy: sandbox uninstall must not delete this object.
 	BundleRef    string `gorm:"type:varchar(1024)"`
 	BundleSHA256 string `gorm:"type:varchar(64)"`
+	Revision     int64  `gorm:"not null;default:0"`
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    gorm.DeletedAt
@@ -248,3 +249,10 @@ type TenantSkillCatalogEntity struct {
 
 // TableName pins the table so GORM's pluralizer cannot drift.
 func (e *TenantSkillCatalogEntity) TableName() string { return "tenant_skill_catalog" }
+
+// SkillPackageUpdate 提交一批文件变更；Revision 是调用者读到的当前修订号。
+type SkillPackageUpdate struct {
+	Revision    int64             `json:"revision"`
+	Files       map[string]string `json:"files,omitempty"`
+	DeleteFiles []string          `json:"delete_files,omitempty"`
+}

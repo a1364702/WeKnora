@@ -19,6 +19,7 @@ export const TENANT_API_KEY_CAPABILITIES: TenantAPIKeyCapability[] = [
   'manage_storage_backends', 'manage_web_search', 'manage_channels',
   'run_evaluations', 'manage_members', 'manage_spaces',
   'manage_tenant_settings',
+  'read_skill_packages', 'manage_skill_packages',
 ]
 
 export const SYSTEM_API_KEY_CAPABILITIES: TenantAPIKeyCapability[] = [
@@ -55,6 +56,14 @@ export const TENANT_API_KEY_CAPABILITY_GROUPS: ApiKeyCapabilityGroup[] = [
       { value: 'manage_agents', labelKey: 'integrations.api.capabilityManageAgents', hintKey: 'integrations.api.capabilityManageAgentsHint' },
       { value: 'manage_mcp_services', labelKey: 'integrations.api.capabilityManageMcpServices', hintKey: 'integrations.api.capabilityManageMcpServicesHint' },
       { value: 'manage_datasources', labelKey: 'integrations.api.capabilityManageDatasources', hintKey: 'integrations.api.capabilityManageDatasourcesHint' },
+    ],
+  },
+  {
+    key: 'skill_packages',
+    labelKey: 'integrations.api.apiKeyCapabilityGroupSkillPackages',
+    capabilities: [
+      { value: 'read_skill_packages', labelKey: 'integrations.api.capabilityReadSkillPackages', hintKey: 'integrations.api.capabilityReadSkillPackagesHint' },
+      { value: 'manage_skill_packages', labelKey: 'integrations.api.capabilityManageSkillPackages', hintKey: 'integrations.api.capabilityManageSkillPackagesHint' },
     ],
   },
   {

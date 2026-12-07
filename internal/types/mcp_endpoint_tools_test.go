@@ -38,6 +38,8 @@ func TestMCPEndpointCapabilitiesForTools(t *testing.T) {
 	}{
 		{"retrieve only", []string{MCPEndpointToolSearchKnowledge}, []string{"retrieve"}},
 		{"wiki only", []string{MCPEndpointToolWikiIndex}, []string{"retrieve"}},
+		{"skill packages only", []string{MCPEndpointToolGetSkillPackageDownload}, []string{"retrieve"}},
+		{"skill package writes only", []string{MCPEndpointToolCreateSkillPackage, MCPEndpointToolUpdateSkillPackage, MCPEndpointToolImportSkillPackage, MCPEndpointToolDeleteSkillPackage}, []string{}},
 		{"ask", []string{MCPEndpointToolAsk}, []string{"retrieve", "chat", "read_agents"}},
 		{"ingest", []string{MCPEndpointToolAddDocument}, []string{"ingest"}},
 		{"none", nil, []string{}},

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/ratelimit"
@@ -54,6 +55,7 @@ type Server struct {
 	resourceCatalog  interfaces.ResourceCatalog
 	fileService      interfaces.FileService
 	storageResolver  interfaces.StorageBackendResolver
+	skillPackages    skillPackageService
 	endpointRepo     interfaces.MCPEndpointRepository
 	db               *gorm.DB
 	cfg              *config.Config
@@ -83,6 +85,7 @@ func NewServer(
 	resourceCatalog interfaces.ResourceCatalog,
 	fileService interfaces.FileService,
 	storageResolver interfaces.StorageBackendResolver,
+	skills *service.TenantSkillService,
 ) *Server {
 	s := &Server{
 		kbService:        kbService,
@@ -101,6 +104,9 @@ func NewServer(
 		fileService:      fileService,
 		storageResolver:  storageResolver,
 		limiter:          ratelimit.New(redisClient, rateLimitKeyPrefix, time.Minute, ""),
+	}
+	if skills != nil {
+		s.skillPackages = skills
 	}
 	// The local fallback map only grows without periodic eviction; the server
 	// lives for the whole process so the cleanup goroutine never stops.
@@ -131,8 +137,9 @@ func (s *Server) Handler() http.Handler {
 const serverInstructions = "WeKnora knowledge workspace. Start with list_knowledge_bases to see what is in scope, " +
 	"then use search_knowledge for semantic questions, grep_chunks for exact keywords, read_document to read " +
 	"a whole document, and ask to get a synthesized answer with citations. Wiki tools browse the generated " +
-	"wiki when a knowledge base has one. Write tools (add/update/delete_document) exist only on endpoints " +
-	"that enabled them."
+	"wiki when a knowledge base has one. If enabled, list_skill_packages finds workspace skill packages, " +
+	"with optional knowledge base or document filters. Skill package tools store and read files without running them. " +
+	"Write tools exist only on endpoints that enabled them."
 
 // endpointFromContext returns the endpoint authenticated for this call.
 func endpointFromContext(ctx context.Context) (*types.MCPEndpoint, error) {
@@ -173,11 +180,7 @@ func (s *Server) guardTool(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 			return mcp.NewToolResultError("rate limit exceeded for this endpoint, retry shortly"), nil
 		}
 		s.touchLastUsed(ctx, ep.ID)
-		result, err := next(ctx, req)
-		if err != nil {
-			return result, err
-		}
-		return s.rewriteResourceURLs(ctx, ep, result), nil
+		return next(ctx, req)
 	}
 }
 
@@ -206,18 +209,26 @@ func (s *Server) touchLastUsed(ctx context.Context, endpointID string) {
 // catalog so tools/list is stable.
 func (s *Server) toolCatalog() []server.ServerTool {
 	return []server.ServerTool{
-		{Tool: listKnowledgeBasesTool(), Handler: s.handleListKnowledgeBases},
-		{Tool: searchKnowledgeTool(), Handler: s.handleSearchKnowledge},
-		{Tool: grepChunksTool(), Handler: s.handleGrepChunks},
-		{Tool: listDocumentsTool(), Handler: s.handleListDocuments},
-		{Tool: readDocumentTool(), Handler: s.handleReadDocument},
-		{Tool: askTool(), Handler: s.handleAsk},
-		{Tool: wikiSearchTool(), Handler: s.handleWikiSearch},
-		{Tool: wikiReadPageTool(), Handler: s.handleWikiReadPage},
-		{Tool: wikiIndexTool(), Handler: s.handleWikiIndex},
-		{Tool: addDocumentTool(), Handler: s.handleAddDocument},
-		{Tool: updateDocumentTool(), Handler: s.handleUpdateDocument},
-		{Tool: deleteDocumentTool(), Handler: s.handleDeleteDocument},
+		{Tool: listKnowledgeBasesTool(), Handler: s.withResourceURLs(s.handleListKnowledgeBases)},
+		{Tool: searchKnowledgeTool(), Handler: s.withResourceURLs(s.handleSearchKnowledge)},
+		{Tool: grepChunksTool(), Handler: s.withResourceURLs(s.handleGrepChunks)},
+		{Tool: listDocumentsTool(), Handler: s.withResourceURLs(s.handleListDocuments)},
+		{Tool: readDocumentTool(), Handler: s.withResourceURLs(s.handleReadDocument)},
+		{Tool: askTool(), Handler: s.withResourceURLs(s.handleAsk)},
+		{Tool: wikiSearchTool(), Handler: s.withResourceURLs(s.handleWikiSearch)},
+		{Tool: wikiReadPageTool(), Handler: s.withResourceURLs(s.handleWikiReadPage)},
+		{Tool: wikiIndexTool(), Handler: s.withResourceURLs(s.handleWikiIndex)},
+		{Tool: listSkillPackagesTool(), Handler: s.withResourceURLs(s.handleListSkillPackages)},
+		{Tool: listSkillPackageFilesTool(), Handler: s.withResourceURLs(s.handleListSkillPackageFiles)},
+		{Tool: readSkillPackageFileTool(), Handler: s.handleReadSkillPackageFile},
+		{Tool: getSkillPackageDownloadTool(), Handler: s.withResourceURLs(s.handleGetSkillPackageDownload)},
+		{Tool: createSkillPackageTool(), Handler: s.handleCreateSkillPackage},
+		{Tool: updateSkillPackageTool(), Handler: s.handleUpdateSkillPackage},
+		{Tool: importSkillPackageTool(), Handler: s.handleImportSkillPackage},
+		{Tool: deleteSkillPackageTool(), Handler: s.handleDeleteSkillPackage},
+		{Tool: addDocumentTool(), Handler: s.withResourceURLs(s.handleAddDocument)},
+		{Tool: updateDocumentTool(), Handler: s.withResourceURLs(s.handleUpdateDocument)},
+		{Tool: deleteDocumentTool(), Handler: s.withResourceURLs(s.handleDeleteDocument)},
 	}
 }
 

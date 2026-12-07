@@ -20,12 +20,13 @@ import (
 	"github.com/Tencent/WeKnora/cli/cmd/doctor"
 	"github.com/Tencent/WeKnora/cli/cmd/kb"
 	linkcmd "github.com/Tencent/WeKnora/cli/cmd/link"
-	messagecmd "github.com/Tencent/WeKnora/cli/cmd/message"
 	mcpcmd "github.com/Tencent/WeKnora/cli/cmd/mcp"
+	messagecmd "github.com/Tencent/WeKnora/cli/cmd/message"
 	modelcmd "github.com/Tencent/WeKnora/cli/cmd/model"
 	profilecmd "github.com/Tencent/WeKnora/cli/cmd/profile"
 	"github.com/Tencent/WeKnora/cli/cmd/search"
 	sessioncmd "github.com/Tencent/WeKnora/cli/cmd/session"
+	"github.com/Tencent/WeKnora/cli/cmd/skillpackage"
 	skillscmd "github.com/Tencent/WeKnora/cli/cmd/skills"
 	"github.com/Tencent/WeKnora/cli/internal/build"
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
@@ -214,6 +215,7 @@ a curated read-only MCP tool surface for AI agents.`,
 	cmd.AddCommand(chunkcmd.NewCmdChunk(f))
 	cmd.AddCommand(mcpcmd.NewCmd(f))
 	cmd.AddCommand(skillscmd.NewCmd(f))
+	cmd.AddCommand(skillpackage.NewCmd(f))
 	cmd.AddCommand(newCmdExitCodes())
 	cmd.AddCommand(newCmdSchema())
 	installUnknownSubcommandGuard(cmd)

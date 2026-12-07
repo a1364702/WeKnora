@@ -37,7 +37,7 @@ func RegisterMCPServerRoutes(
 	endpointService interfaces.MCPEndpointService,
 	tenantService interfaces.TenantService,
 ) {
-	if srv == nil || endpointService == nil {
+	if srv == nil || endpointService == nil || tenantService == nil {
 		return
 	}
 	h := gin.WrapH(srv.Handler())

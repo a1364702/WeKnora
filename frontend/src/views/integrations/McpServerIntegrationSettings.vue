@@ -146,6 +146,7 @@
               :placeholder="$t('integrations.mcpserver.kbScopePlaceholder')"
             />
             <p class="form-desc">{{ $t('integrations.mcpserver.kbScopeHint') }}</p>
+            <p v-if="hasExistingSkillPackageRead" class="form-desc">{{ $t('integrations.mcpserver.skillPackageScopeNotice') }}</p>
           </div>
         </section>
 
@@ -338,6 +339,9 @@ const form = reactive({
 const toolSelections = reactive<Record<string, boolean>>({})
 
 const groupedTools = computed(() => groupTools(catalog.value.groups, catalog.value.tools))
+const hasExistingSkillPackageRead = computed(() => catalog.value.tools.some(
+  (tool) => tool.group === 'skill_packages' && editing.value?.tools.includes(tool.name),
+))
 const selectedToolNames = computed(() => catalog.value.tools.filter((tl) => toolSelections[tl.name]).map((tl) => tl.name))
 const selectedToolCount = computed(() => selectedToolNames.value.length)
 const askSelected = computed(() => toolSelections.ask === true)

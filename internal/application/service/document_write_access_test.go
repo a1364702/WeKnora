@@ -53,6 +53,11 @@ func (r *documentKnowledgeSpy) UpdateKnowledge(ctx context.Context, k *types.Kno
 	return r.KnowledgeRepository.UpdateKnowledge(ctx, k)
 }
 
+func (r *documentKnowledgeSpy) UpdateManualKnowledge(ctx context.Context, knowledge *types.Knowledge) error {
+	r.writes++
+	return r.KnowledgeRepository.UpdateManualKnowledge(ctx, knowledge)
+}
+
 func (r *documentKnowledgeSpy) SetKnowledgeTags(ctx context.Context, id string, tags []string) error {
 	r.writes++
 	return r.KnowledgeRepository.SetKnowledgeTags(ctx, id, tags)

@@ -2137,6 +2137,7 @@ func newInstallFixture(t *testing.T) *installFixture {
 		&transcriptStreams{},
 		&transcriptMessages{},
 		HostSandboxManager{},
+		nil,
 	)
 	fx.svc.now = func() time.Time { return time.Date(2026, 8, 19, 9, 30, 0, 0, time.UTC) }
 	return fx
@@ -2748,11 +2749,11 @@ func (r *installSkillRepo) CreateCatalog(_ context.Context, e *types.TenantSkill
 	return nil
 }
 
-func (r *installSkillRepo) GetCatalog(_ context.Context, _ uint64, catalogID string) (*types.TenantSkillCatalogEntity, error) {
+func (r *installSkillRepo) GetCatalog(_ context.Context, tenantID uint64, catalogID string) (*types.TenantSkillCatalogEntity, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	stored := r.catalogs[catalogID]
-	if stored == nil {
+	if stored == nil || stored.TenantID != tenantID {
 		return nil, nil
 	}
 	cp := *stored
@@ -2790,6 +2791,10 @@ func (r *installSkillRepo) UpdateCatalog(_ context.Context, e *types.TenantSkill
 	if r.updateCatalogErr != nil {
 		return r.updateCatalogErr
 	}
+	if stored := r.catalogs[e.ID]; stored == nil || stored.Revision != e.Revision {
+		return repository.ErrSkillPackageRevisionChanged
+	}
+	e.Revision++
 	if r.catalogs == nil {
 		r.catalogs = map[string]*types.TenantSkillCatalogEntity{}
 	}

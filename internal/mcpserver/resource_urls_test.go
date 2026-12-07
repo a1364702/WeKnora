@@ -147,7 +147,11 @@ func TestMCPResourceURLsRewriteTextAndTypedStructuredContent(t *testing.T) {
 		}{Content: "![figure](" + f.ref + ")"},
 	}
 	original := mcp.NewToolResultStructured(typed, "![figure]("+f.ref+")")
-	result := f.rewrite(original)
+	registered := f.srv.withResourceURLs(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return original, nil
+	})
+	result, err := registered(f.ctx, mcp.CallToolRequest{})
+	require.NoError(t, err)
 	text := result.Content[0].(mcp.TextContent).Text
 	require.NotContains(t, text, "resource://")
 	require.Contains(t, text, "https://weknora.example/prefix/r/")
@@ -310,7 +314,7 @@ func TestMCPResourceURLsSkipErrorsAndPlainResults(t *testing.T) {
 func TestMCPExistingToolTransportRewritesResourceURLs(t *testing.T) {
 	f := newResourceURLFixture(t)
 	srv := NewServer(f.srv.kbService, nil, nil, nil, nil, nil, nil, f.srv.kbShareService,
-		f.srv.tenantService, nil, nil, nil, nil, f.srv.resourceCatalog, nil, f.srv.storageResolver)
+		f.srv.tenantService, nil, nil, nil, nil, f.srv.resourceCatalog, nil, f.srv.storageResolver, nil)
 	// Replace the existing document handler to isolate the outbound middleware
 	// while retaining the real MCP transport, catalog and endpoint guard.
 	srv.mcp.AddTool(readDocumentTool(), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {

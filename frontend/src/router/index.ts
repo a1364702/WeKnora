@@ -122,6 +122,17 @@ const router = createRouter({
           meta: { requiresInit: true, requiresAuth: true }
         },
         {
+          path: "skill-packages",
+          name: "skillPackageList",
+          component: () => import("../views/skill-packages/SkillPackageList.vue"),
+        },
+        {
+          path: "skill-packages/:id",
+          alias: "/skill-packages/:id",
+          name: "skillPackageDetail",
+          component: () => import("../views/skill-packages/SkillPackageDetail.vue"),
+        },
+        {
           path: "knowledge-search",
           // 旧路径保留为重定向，打开全局命令面板（⌘K），带上可选的 q 参数
           redirect: (to) => {
@@ -426,7 +437,11 @@ router.beforeResolve((to, from) => {
 router.afterEach((to) => {
   if (!isLiteEdition(useAuthStore())) return
   if (to.path === '/login') return
-  if (!to.path.startsWith('/platform')) return
+  if (!to.path.startsWith('/platform') && to.name !== 'skillPackageDetail') return
+  if (to.name === 'skillPackageDetail') {
+    sessionStorage.setItem(LITE_LAST_PATH_KEY, router.resolve({ name: 'skillPackageDetail', params: to.params }).fullPath)
+    return
+  }
   sessionStorage.setItem(LITE_LAST_PATH_KEY, to.fullPath)
 })
 

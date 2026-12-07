@@ -80,6 +80,8 @@ export type TenantAPIKeyCapability =
   | 'manage_channels'
   | 'manage_vector_stores'
   | 'manage_storage_backends'
+  | 'read_skill_packages'
+  | 'manage_skill_packages'
   | 'manage_web_search'
   | 'run_evaluations'
   | 'manage_members'

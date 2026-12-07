@@ -39,6 +39,10 @@
               <span class="breadcrumb-current">{{ $t('knowledgeEditor.faq.title') }}</span>
             </h2>
             <div class="kb-title-actions">
+              <t-button size="small" variant="text" @click="emit('open-skill-packages')">
+                <template #icon><t-icon name="folder-zip" /></template>
+                {{ $t('skillPackages.title') }}
+              </t-button>
               <KBInfoPopover
                 v-if="kbInfo && !authStore.isLiteMode"
                 :kb-info="kbInfo"
@@ -957,7 +961,9 @@ interface FAQEntryPayload {
 
 const props = defineProps<{
   kbId: string
+  inactive?: boolean
 }>()
+const emit = defineEmits<{ 'open-skill-packages': [] }>()
 
 const { t } = useI18n()
 const confirmDelete = useConfirmDelete()
@@ -1612,7 +1618,7 @@ const handleScroll = () => {
 
 // 检查内容是否填满可视区域，如果没有且还有更多数据，继续加载
 const checkAndLoadMore = () => {
-  if (!scrollContainer.value) return
+  if (props.inactive || !scrollContainer.value) return
   if (loadingMore.value || loading.value) return
   if (!hasMore.value) return
 
@@ -2693,7 +2699,7 @@ const debounceArrangeCards = (delay = 100) => {
 
 // 瀑布流布局函数 - 优化版本，避免闪烁
 const arrangeCards = () => {
-  if (viewMode.value !== 'grid' || !cardListRef.value) return
+  if (props.inactive || viewMode.value !== 'grid' || !cardListRef.value) return
 
   const container = cardListRef.value
 
@@ -2721,7 +2727,7 @@ const arrangeCards = () => {
 
   // 使用 requestAnimationFrame 优化性能
   requestAnimationFrame(() => {
-    if (viewMode.value !== 'grid' || cardListRef.value !== container) return
+    if (props.inactive || viewMode.value !== 'grid' || cardListRef.value !== container) return
     // 先设置宽度，保持当前位置不变
     cards.forEach((card) => {
       // 确保卡片是绝对定位
@@ -2734,7 +2740,7 @@ const arrangeCards = () => {
 
     // 等待浏览器重新计算布局
     requestAnimationFrame(() => {
-      if (viewMode.value !== 'grid' || cardListRef.value !== container) return
+      if (props.inactive || viewMode.value !== 'grid' || cardListRef.value !== container) return
       // 计算所有卡片的高度（不改变位置）
       const cardHeights: number[] = []
       cards.forEach((card) => {
@@ -2834,6 +2840,9 @@ onUnmounted(() => {
 
 // 切换视图时保留选择，重建布局并补齐可视区域。
 watch(batchMode, () => nextTick(arrangeCards))
+watch(() => props.inactive, (inactive) => {
+  if (!inactive) handleResize()
+}, { flush: 'post' })
 
 watch(viewMode, async (mode) => {
   try {

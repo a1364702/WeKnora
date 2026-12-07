@@ -64,7 +64,13 @@ async function fixture() {
     '@/api/mcp-endpoint': {
       listMcpEndpoints: async () => ({ data: [endpoint] }),
       getMcpEndpointToolCatalog: async () => ({ data: {
-        groups: ['chat'], tools: [{ name: 'ask', group: 'chat', destructive: false }], default_tools: ['ask'],
+        groups: ['chat', 'skill_packages', 'skill_packages_write'],
+        tools: [
+          { name: 'ask', group: 'chat', destructive: false },
+          { name: 'list_skill_packages', group: 'skill_packages', destructive: false },
+          { name: 'create_skill_package', group: 'skill_packages_write', destructive: true },
+        ],
+        default_tools: ['ask'],
       } }),
     },
     './mcpServerIntegration': integration,
@@ -151,4 +157,16 @@ test('returning from connection settings preserves unsaved configuration', async
   assert.deepEqual([...f.endpoint.knowledge_base_ids], ['shared-kb'])
   assert.deepEqual(f.calls, { knowledgeBases: 2, sharedKnowledgeBases: 2, agents: 2 },
     'returning to configuration must reload options even after an earlier load')
+})
+
+test('existing package readers see the scope change while new endpoints opt in', async t => {
+  const f = await fixture()
+  t.after(f.close)
+  f.state.openCreate()
+  assert.equal(f.state.hasExistingSkillPackageRead, false)
+  assert.deepEqual([...f.state.selectedToolNames], ['ask'])
+
+  f.state.openEdit({ ...f.endpoint, tools: ['list_skill_packages'] })
+  assert.equal(f.state.hasExistingSkillPackageRead, true)
+  assert.deepEqual([...f.state.selectedToolNames], ['list_skill_packages'])
 })

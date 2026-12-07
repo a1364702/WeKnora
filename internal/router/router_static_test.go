@@ -52,6 +52,7 @@ func TestNewRouterFrontendStaticEditionOptIn(t *testing.T) {
 				SystemHandler:      &handler.SystemHandler{},
 				MCPServer:          &mcpserver.Server{},
 				MCPEndpointService: &stubMCPEndpointServiceForRoutes{},
+				TenantService:      &protocolTenantService{},
 			})
 			for _, path := range []string{"/", "/login", "/assets/app-test.js"} {
 				recorder := httptest.NewRecorder()

@@ -9,6 +9,7 @@ func CanRunConcurrently(name string) bool {
 		ToolQueryKnowledgeGraph, ToolSearchConversations,
 		ToolSearchMemory, ToolDataSchema, ToolWebSearch, ToolWebFetch,
 		ToolReadFile, ToolListSandboxFiles,
+		ToolListSkillPackages, ToolListSkillPackageFiles, ToolReadSkillPackageFile, ToolGetSkillPackageDownload,
 		ToolWikiSearch, ToolWikiReadPage, ToolWikiReadIssue:
 		return true
 	default:

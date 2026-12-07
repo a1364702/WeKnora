@@ -104,6 +104,9 @@ const (
 	// agents. Agent config can carry sensitive model/MCP bindings, so this is
 	// opt-in and off by default.
 	APIKeyCapabilityManageAgents APIKeyCapability = "manage_agents"
+	// 这两项只授予工作空间技能包权限；知识库关联另行鉴权。
+	APIKeyCapabilityReadSkillPackages   APIKeyCapability = "read_skill_packages"
+	APIKeyCapabilityManageSkillPackages APIKeyCapability = "manage_skill_packages"
 	// APIKeyCapabilityMessageHistory lets a key search and inspect the
 	// tenant-level chat-history knowledge base without granting full Owner
 	// access. It is separate from chat: chat only covers the caller's own
@@ -180,6 +183,10 @@ func NormalizeAPIKeyCapability(c APIKeyCapability) APIKeyCapability {
 		return APIKeyCapabilityManageKnowledgeBases
 	case APIKeyCapabilityManageAgents:
 		return APIKeyCapabilityManageAgents
+	case APIKeyCapabilityReadSkillPackages:
+		return APIKeyCapabilityReadSkillPackages
+	case APIKeyCapabilityManageSkillPackages:
+		return APIKeyCapabilityManageSkillPackages
 	case APIKeyCapabilityMessageHistory:
 		return APIKeyCapabilityMessageHistory
 	case APIKeyCapabilityManageModels:

@@ -879,6 +879,8 @@ function keyCapabilityLabels(key: TenantAPIKey): string[] {
     manage_channels: t('integrations.api.capabilityManageChannels'),
     manage_vector_stores: t('integrations.api.capabilityManageVectorStores'),
     manage_storage_backends: t('integrations.api.capabilityManageStorageBackends'),
+    read_skill_packages: t('integrations.api.capabilityReadSkillPackages'),
+    manage_skill_packages: t('integrations.api.capabilityManageSkillPackages'),
     manage_web_search: t('integrations.api.capabilityManageWebSearch'),
     run_evaluations: t('integrations.api.capabilityRunEvaluations'),
     manage_members: t('integrations.api.capabilityManageMembers'),

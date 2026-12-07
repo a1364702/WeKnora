@@ -5,5 +5,6 @@ export function isSkillBundleUploadUrl(url: string | undefined): boolean {
   return /(?:^|\/)api\/v1\/skills\/catalog$/.test(path)
     || /(?:^|\/)api\/v1\/sandbox-configs\/[^/]+\/skills$/.test(path)
     || /(?:^|\/)skills\/catalog$/.test(path)
+    || /(?:^|\/)skill-packages(?:\/inspect)?$/.test(path)
     || /(?:^|\/)sandbox-configs\/[^/]+\/skills$/.test(path)
 }

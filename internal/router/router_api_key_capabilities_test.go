@@ -11,6 +11,26 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func TestSkillPackageCLIUsesSeparateReadAndWriteCapabilities(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	g := &rbacGuards{}
+	RegisterSkillPackageRoutes(gin.New().Group("/api/v1"), &handler.SkillPackageHandler{}, g)
+	deletePolicy := mustLookupAPIKeyPolicy(t, g, http.MethodDelete, "/api/v1/skill-packages/:id")
+	if !policyHasCapability(deletePolicy, types.APIKeyCapabilityManageSkillPackages) ||
+		policyHasCapability(deletePolicy, types.APIKeyCapabilityReadSkillPackages) {
+		t.Fatalf("delete skill package policy = %#v", deletePolicy)
+	}
+	listPolicy := mustLookupAPIKeyPolicy(t, g, http.MethodGet, "/api/v1/skill-packages")
+	if !policyHasCapability(listPolicy, types.APIKeyCapabilityReadSkillPackages) ||
+		!policyHasCapability(listPolicy, types.APIKeyCapabilityManageSkillPackages) {
+		t.Fatalf("list skill package policy = %#v", listPolicy)
+	}
+	linkPolicy := mustLookupAPIKeyPolicy(t, g, http.MethodPut, "/api/v1/skill-packages/:id/knowledge-bases/:kbID")
+	if !linkPolicy.RequireFullAccess || len(linkPolicy.Capabilities) != 0 {
+		t.Fatalf("link skill package policy = %#v", linkPolicy)
+	}
+}
+
 func TestConversationRoutesDeclareChatCapability(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	g := &rbacGuards{}

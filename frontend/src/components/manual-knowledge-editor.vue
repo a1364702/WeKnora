@@ -20,6 +20,11 @@ import { sanitizeHTML, safeMarkdownToHTML, hydrateProtectedFileImages } from '@/
 import { continueListOnEnter, countContent, indentOnTab } from '@/utils/markdownEditing'
 import { useI18n } from 'vue-i18n'
 import AssistantActionsButton from '@/components/assistant/AssistantActionsButton.vue'
+import SkillPackagePicker from '@/components/SkillPackagePicker.vue'
+import { skillPackagePath, type SkillPackage } from '@/api/skill-package'
+import { useAuthStore } from '@/stores/auth'
+import { useRouter } from 'vue-router'
+import { openSkillPackageLink } from '@/utils/skillPackageLinks'
 
 interface KnowledgeBaseOption {
   label: string
@@ -61,6 +66,8 @@ const uiStore = useUIStore()
 const uploadConfirmStore = useUploadConfirmStore()
 const organizationStore = useOrganizationStore()
 const chatResources = useChatResourcesStore()
+const authStore = useAuthStore()
+const router = useRouter()
 const { t } = useI18n()
 // The assistant fills the open editor; the user saves the result.
 const assistantActions = computed(() => ['continue', 'outline', 'polish', 'summarize'].map(action => ({
@@ -165,6 +172,9 @@ watch(editorAreaRef, (el) => {
 // ---------- textarea selection ----------
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const selectionRange = reactive({ start: 0, end: 0 })
+const showSkillPicker = ref(false)
+
+watch([() => authStore.effectiveTenantId, visible, knowledgeId], () => { showSkillPicker.value = false })
 
 const syncSelection = () => {
   const textarea = textareaEl.value
@@ -330,6 +340,15 @@ const insertTable = () => {
   insertBlock(template, placeholderIndex, placeholderIndex + cell.length)
 }
 
+function insertSkillLink(item: SkillPackage) {
+  showSkillPicker.value = false
+  const { start, end } = getSelectionRange()
+  const label = (form.content.slice(start, end).trim() || item.name)
+    .replace(/\s+/g, ' ')
+    .replace(/[\\\[\]`*_<>]/g, '\\$&')
+  insertBlock(`[${label}](${skillPackagePath(item.id)})`)
+}
+
 const insertLink = () => {
   const value = form.content ?? ''
   const { start, end } = getSelectionRange()
@@ -409,6 +428,7 @@ const toolbarGroups = computed<ToolbarGroup[]>(() => {
       { content: t('manualEditor.toolbar.codeBlock'), value: 'codeblock' },
       { content: t('manualEditor.toolbar.table'), value: 'table' },
       { content: t('manualEditor.toolbar.image'), value: 'image' },
+      { content: t('skillPackages.insertLink'), value: 'skill-link' },
       { content: t('manualEditor.toolbar.horizontalRule'), value: 'hr' },
     ],
     actions: {
@@ -416,6 +436,7 @@ const toolbarGroups = computed<ToolbarGroup[]>(() => {
       codeblock: insertCodeBlock,
       table: insertTable,
       image: insertImage,
+      'skill-link': () => { showSkillPicker.value = true },
       hr: insertHorizontalRule,
     },
   }
@@ -1148,7 +1169,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="editor-pane editor-pane--preview" v-show="showPreview">
-            <div ref="previewRoot" class="preview-container" data-assistant-ignore v-html="previewHTML" />
+            <div ref="previewRoot" class="preview-container" data-assistant-ignore v-html="previewHTML" @click="openSkillPackageLink($event, router, true)" />
           </div>
         </div>
 
@@ -1158,6 +1179,8 @@ onBeforeUnmount(() => {
       <t-loading size="medium" :text="$t('manualEditor.loading.preparing')" />
     </div>
   </SettingDrawer>
+  <SkillPackagePicker v-if="showSkillPicker && visible" :title="$t('skillPackages.insertLink')"
+    @close="showSkillPicker = false" @select="insertSkillLink" />
 </template>
 
 <style scoped lang="less">

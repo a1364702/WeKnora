@@ -58,6 +58,7 @@ const (
 // TenantSkillService owns the skill image lifecycle for sandbox configs.
 type TenantSkillService struct {
 	skills        repository.TenantSkillRepository
+	packageStore  repository.SkillPackageRepository
 	configs       repository.TenantSandboxConfigRepository
 	resolver      interfaces.StorageBackendResolver
 	sandboxes     sandbox.TenantSandboxResolver
@@ -147,9 +148,11 @@ func NewTenantSkillService(
 	streams interfaces.StreamManager,
 	messages interfaces.MessageRepository,
 	host HostSandboxManager,
+	packageStore repository.SkillPackageRepository,
 ) *TenantSkillService {
 	return &TenantSkillService{
 		skills:            skillsRepo,
+		packageStore:      packageStore,
 		configs:           configsRepo,
 		resolver:          resolver,
 		sandboxes:         sandboxes,

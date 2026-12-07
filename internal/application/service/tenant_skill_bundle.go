@@ -157,6 +157,9 @@ func skillZipEntries(archive []byte, opts SkillBundleParseOptions) ([]skillZipEn
 			name: name,
 			size: entry.FileInfo().Size(),
 		})
+		if _, exists := names[name]; exists {
+			return nil, fmt.Errorf("%w: duplicate entry %q", ErrSkillBundleInvalid, name)
+		}
 		names[name] = nil
 	}
 
@@ -192,14 +195,18 @@ func skillZipEntries(archive []byte, opts SkillBundleParseOptions) ([]skillZipEn
 }
 
 func inspectSkillZipPath(entry *zip.File) (name string, skip bool, err error) {
-	if entry.FileInfo().IsDir() {
-		return "", true, nil
-	}
 	name = path.Clean(entry.Name)
-	if name == "." || strings.HasPrefix(name, "..") ||
-		path.IsAbs(name) || strings.Contains(name, "../") {
+	if path.IsAbs(entry.Name) || strings.Contains(entry.Name, "\\") ||
+		strings.Contains(strings.SplitN(name, "/", 2)[0], ":") ||
+		strings.Contains("/"+entry.Name+"/", "/../") {
 		return "", false, fmt.Errorf("%w: entry %q escapes the archive root",
 			ErrSkillBundleInvalid, entry.Name)
+	}
+	if mode := entry.FileInfo().Mode(); mode.IsDir() && mode&os.ModeSymlink == 0 {
+		return "", true, nil
+	}
+	if name == "." {
+		return "", false, fmt.Errorf("%w: invalid entry %q", ErrSkillBundleInvalid, entry.Name)
 	}
 	return name, false, nil
 }
@@ -211,7 +218,7 @@ func inspectKeptSkillZipEntry(item skillZipEntry) error {
 	if err := validateSkillEntryName(item.name); err != nil {
 		return err
 	}
-	if item.size > maxSkillBundleFileBytes {
+	if item.size < 0 || item.size > maxSkillBundleFileBytes {
 		return fmt.Errorf("%w: entry %q is too large", ErrSkillBundleInvalid, item.file.Name)
 	}
 	return nil

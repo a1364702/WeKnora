@@ -2572,6 +2572,13 @@ const toolTexts = computed<Record<string, ToolText>>(() => ({
   wiki_update_issue: { label: t('agentEditor.tools.wikiUpdateIssue'), description: t('agentEditor.tools.wikiUpdateIssueDesc') },
   data_analysis: { label: t('agentEditor.tools.dataAnalysis'), description: t('agentEditor.tools.dataAnalysisDesc') },
   data_schema: { label: t('agentEditor.tools.dataSchema'), description: t('agentEditor.tools.dataSchemaDesc') },
+  list_skill_packages: { label: t('agentEditor.tools.listSkillPackages'), description: t('agentEditor.tools.listSkillPackagesDesc') },
+  list_skill_package_files: { label: t('agentEditor.tools.listSkillPackageFiles'), description: t('agentEditor.tools.listSkillPackageFilesDesc') },
+  read_skill_package_file: { label: t('agentEditor.tools.readSkillPackageFile'), description: t('agentEditor.tools.readSkillPackageFileDesc') },
+  get_skill_package_download: { label: t('agentEditor.tools.getSkillPackageDownload'), description: t('agentEditor.tools.getSkillPackageDownloadDesc') },
+  create_skill_package: { label: t('agentEditor.tools.createSkillPackage'), description: t('agentEditor.tools.createSkillPackageDesc') },
+  update_skill_package: { label: t('agentEditor.tools.updateSkillPackage'), description: t('agentEditor.tools.updateSkillPackageDesc') },
+  delete_skill_package: { label: t('agentEditor.tools.deleteSkillPackage'), description: t('agentEditor.tools.deleteSkillPackageDesc') },
 }));
 
 // 工具分组元信息
@@ -2582,6 +2589,7 @@ const toolGroups = computed(() => [
   { key: 'wiki_edit', label: t('agentEditor.tools.groupWikiEdit') },
   { key: 'wiki_issue', label: t('agentEditor.tools.groupWikiIssue') },
   { key: 'data', label: t('agentEditor.tools.groupData') },
+  { key: 'skill_packages', label: t('skillPackages.title') },
 ]);
 
 // 知识库分组：我的 vs 共享的

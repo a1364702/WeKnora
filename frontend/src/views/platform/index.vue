@@ -134,8 +134,8 @@ const shouldHandleGlobalFileDrag = (event: DragEvent): boolean => {
     event.preventDefault();
     // Settings and its teleported skill drawers own their uploads. This runs
     // in document capture, before a local drop handler can stop propagation.
-    const enabled = !uiStore.showSettingsModal && (
-        isChatDropRoute() || (route.name === 'knowledgeBaseDetail' && !!getCurrentKbId())
+    const enabled = !uiStore.showSettingsModal && !(event.target instanceof Element && event.target.closest('[data-skill-package-upload]')) && (
+        isChatDropRoute() || (route.name === 'knowledgeBaseDetail' && !!getCurrentKbId() && route.query.tab !== 'skill-packages')
     );
     if (!enabled) {
         dragCounter = 0;

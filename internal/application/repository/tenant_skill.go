@@ -457,9 +457,9 @@ func (r *tenantSkillRepository) ListCatalogsByTenant(
 }
 
 func (r *tenantSkillRepository) UpdateCatalog(ctx context.Context, e *types.TenantSkillCatalogEntity) error {
-	return r.db.WithContext(ctx).
+	res := r.db.WithContext(ctx).
 		Model(&types.TenantSkillCatalogEntity{}).
-		Where("tenant_id = ? AND id = ?", e.TenantID, e.ID).
+		Where("tenant_id = ? AND id = ? AND revision = ?", e.TenantID, e.ID, e.Revision).
 		Updates(map[string]any{
 			"name":          e.Name,
 			"version":       e.Version,
@@ -467,8 +467,16 @@ func (r *tenantSkillRepository) UpdateCatalog(ctx context.Context, e *types.Tena
 			"instructions":  e.Instructions,
 			"bundle_ref":    e.BundleRef,
 			"bundle_sha256": e.BundleSHA256,
+			"revision":      e.Revision + 1,
 			"updated_at":    time.Now(),
-		}).Error
+		})
+	if res.Error == nil && res.RowsAffected == 0 {
+		return ErrSkillPackageRevisionChanged
+	}
+	if res.Error == nil {
+		e.Revision++
+	}
+	return res.Error
 }
 
 func (r *tenantSkillRepository) DeleteCatalog(ctx context.Context, tenantID uint64, catalogID string) error {

@@ -1,9 +1,20 @@
 <template>
   <div
     class="skill-files-panel"
-    :class="{ 'skill-files-panel--splitting': splitting }"
+    :class="{
+      'skill-files-panel--splitting': splitting,
+      'skill-files-panel--package': packageId,
+      'skill-files-panel--directory-open': directoryOpen,
+    }"
     :style="{ '--skill-files-nav-width': `${navWidth}px` }"
   >
+    <div v-if="packageId" class="skill-files-panel__mobile-bar">
+      <t-button size="small" variant="text" :aria-expanded="directoryOpen" @click="directoryOpen = !directoryOpen">
+        <template #icon><t-icon :name="directoryOpen ? 'file' : 'view-list'" /></template>
+        {{ $t(directoryOpen ? 'skillPackages.preview' : 'skillPackages.directory') }}
+      </t-button>
+      <span class="skill-files-panel__path">{{ selectedPath }}</span>
+    </div>
     <aside ref="navEl" class="skill-files-panel__nav">
       <t-loading :loading="listLoading" size="small">
         <p v-if="listError" class="skill-files-panel__hint">{{ listError }}</p>
@@ -20,7 +31,9 @@
                 'is-dir': row.isDir,
               }"
               :title="row.path"
-              @click="row.isDir ? toggleDir(row.path) : selectFile(row.path)"
+              :aria-expanded="row.isDir ? expandedDirs.has(row.path) : undefined"
+              :aria-current="selectedPath === row.path ? 'true' : undefined"
+              @click="row.isDir ? toggleDir(row.path) : openFile(row.path)"
             >
               <span class="skill-files-panel__indent" :style="{ width: `${row.depth * 12}px` }" />
               <t-icon
@@ -36,7 +49,7 @@
     </aside>
 
     <section class="skill-files-panel__main">
-      <div v-if="selectedPath" class="skill-files-panel__bar">
+      <div v-if="selectedPath || (fileListReady && $slots['file-actions'])" class="skill-files-panel__bar">
         <span class="skill-files-panel__path" :title="selectedPath">{{ selectedPath }}</span>
         <button
           v-if="canToggleMarkdown"
@@ -54,11 +67,13 @@
         >
           {{ $t('common.copy') }}
         </button>
+        <slot v-if="fileListReady" name="file-actions" :path="selectedPath" :text="editableText" :paths="filePaths" />
       </div>
 
       <div class="skill-files-panel__view">
-        <t-loading v-if="fileLoading" size="small" />
+        <t-loading v-if="fileLoading || (packageId && listLoading)" size="small" />
         <p v-else-if="fileError" class="skill-files-panel__hint">{{ fileError }}</p>
+        <p v-else-if="packageId && listError" class="skill-files-panel__hint">{{ listError }}</p>
         <p v-else-if="!selectedPath" class="skill-files-panel__hint">
           {{ $t('settings.sandbox.skillFilesSelectHint') }}
         </p>
@@ -92,7 +107,7 @@
           </template>
           <pre v-else-if="file?.encoding === 'utf-8'" class="skill-files-panel__code"><code class="hljs" v-html="highlightedHtml" /></pre>
           <p v-else-if="file?.binary" class="skill-files-panel__hint">
-            {{ $t('settings.sandbox.skillFilesBinary') }}
+            {{ $t(packageId ? 'skillPackages.binary' : 'settings.sandbox.skillFilesBinary') }}
           </p>
         </template>
       </div>
@@ -133,6 +148,7 @@ import {
   getCatalogSkillFile,
   listCatalogSkillFiles,
 } from '@/api/skill'
+import { getSkillPackageFile, listSkillPackageFiles, type SkillPackageAuthScope } from '@/api/skill-package'
 import {
   getConfigSkillFile,
   listConfigSkillFiles,
@@ -164,7 +180,14 @@ const props = defineProps<{
   configId?: string
   skillId?: string
   catalogId?: string
+  packageId?: string
+  packageAuth?: SkillPackageAuthScope
+  initialPath?: string
   drawerWidth: number
+}>()
+
+defineSlots<{
+  'file-actions'?: (props: { path: string; text: string | undefined; paths: string[] }) => unknown
 }>()
 
 const { t } = useI18n()
@@ -270,7 +293,16 @@ watch(
 
 const listLoading = ref(false)
 const fileLoading = ref(false)
+const directoryOpen = ref(false)
+let listRequest: AbortController | undefined
+let fileRequest: AbortController | undefined
+onUnmounted(() => {
+  listRequest?.abort()
+  fileRequest?.abort()
+})
 const listError = ref('')
+const fileListReady = computed(() => !listLoading.value && !listError.value)
+const filePaths = ref<string[]>([])
 const nodes = ref<FileNode[]>([])
 const expandedDirs = ref<Set<string>>(new Set())
 const selectedPath = ref('')
@@ -400,10 +432,15 @@ const canToggleMarkdown = computed(() =>
   Boolean(selectedPath.value && isMarkdown(selectedPath.value) && file.value?.encoding === 'utf-8'),
 )
 const canCopy = computed(() => Boolean(file.value?.content && file.value.encoding === 'utf-8'))
+const editableText = computed(() => {
+  const current = file.value
+  if (!current || current.encoding !== 'utf-8' || current.truncated || current.binary) return undefined
+  return current.content ?? (current.size === 0 ? '' : undefined)
+})
 const showMarkdown = computed(() => canToggleMarkdown.value && markdownMode.value === 'preview')
 const imageSrc = computed(() => {
   const current = file.value
-  if (!current || current.encoding !== 'base64' || !current.content || !current.media_type) return ''
+  if (props.packageId || !current || current.encoding !== 'base64' || !current.content || !current.media_type) return ''
   return `data:${current.media_type};base64,${current.content}`
 })
 
@@ -488,8 +525,16 @@ async function enhancePreview() {
   await enhanceMarkdownContainer(markdownEl.value)
 }
 
+function openFile(path: string) {
+  directoryOpen.value = false
+  void selectFile(path)
+}
+
 async function selectFile(path: string) {
-  if (!props.catalogId && (!props.configId || !props.skillId)) return
+  if (props.packageId ? !props.packageAuth : !props.catalogId && (!props.configId || !props.skillId)) return
+  fileRequest?.abort()
+  const controller = new AbortController()
+  fileRequest = controller
   selectedPath.value = path
   fileLoading.value = true
   fileError.value = ''
@@ -499,9 +544,12 @@ async function selectFile(path: string) {
   frontmatterFields.value = []
   markdownMode.value = 'preview'
   try {
-    const res = props.catalogId
-      ? await getCatalogSkillFile(props.catalogId, path)
-      : await getConfigSkillFile(props.configId || '', props.skillId || '', path)
+    const res = props.packageId
+      ? await getSkillPackageFile(props.packageId, path, { ...props.packageAuth!, signal: controller.signal })
+      : props.catalogId
+        ? await getCatalogSkillFile(props.catalogId, path)
+        : await getConfigSkillFile(props.configId || '', props.skillId || '', path)
+    if (controller.signal.aborted) return
     const data = res?.data
     file.value = data || null
     if (!data) {
@@ -513,9 +561,9 @@ async function selectFile(path: string) {
       if (isMarkdown(path)) renderMarkdown(data.content)
     }
   } catch (e: any) {
-    fileError.value = e?.message || t('settings.sandbox.skillFilesFileLoadFailed')
+    if (!controller.signal.aborted) fileError.value = e?.message || t('settings.sandbox.skillFilesFileLoadFailed')
   } finally {
-    fileLoading.value = false
+    if (!controller.signal.aborted) fileLoading.value = false
   }
 }
 
@@ -526,34 +574,48 @@ async function copyContent() {
 }
 
 async function loadFiles() {
-  if (!props.catalogId && (!props.configId || !props.skillId)) return
+  listRequest?.abort()
+  fileRequest?.abort()
+  const controller = new AbortController()
+  listRequest = controller
   listLoading.value = true
+  fileLoading.value = false
   listError.value = ''
+  filePaths.value = []
   nodes.value = []
+  directoryOpen.value = false
   selectedPath.value = ''
   file.value = null
   fileError.value = ''
   try {
-    const res = props.catalogId
-      ? await listCatalogSkillFiles(props.catalogId)
-      : await listConfigSkillFiles(props.configId || '', props.skillId || '')
+    if (props.packageId ? !props.packageAuth : !props.catalogId && (!props.configId || !props.skillId)) return
+    const res = props.packageId
+      ? await listSkillPackageFiles(props.packageId, { ...props.packageAuth!, signal: controller.signal })
+      : props.catalogId
+        ? await listCatalogSkillFiles(props.catalogId)
+        : await listConfigSkillFiles(props.configId || '', props.skillId || '')
+    if (controller.signal.aborted) return
     const list = res?.data || []
+    filePaths.value = list.map((item) => item.path)
     const tree = buildTree(list)
     nodes.value = tree
     const dirs = new Set<string>()
     collectDirs(tree, dirs)
     expandedDirs.value = dirs
-    const initial = list.some((item) => item.path === 'SKILL.md') ? 'SKILL.md' : list[0]?.path
-    if (initial) await selectFile(initial)
+    const preferred = props.initialPath
+    const initial = preferred && filePaths.value.includes(preferred)
+      ? preferred
+      : filePaths.value.includes('SKILL.md') ? 'SKILL.md' : filePaths.value[0]
+    if (initial) void selectFile(initial)
   } catch (e: any) {
-    listError.value = e?.message || t('settings.sandbox.skillFilesLoadFailed')
+    if (!controller.signal.aborted) listError.value = e?.message || t('settings.sandbox.skillFilesLoadFailed')
   } finally {
-    listLoading.value = false
+    if (!controller.signal.aborted) listLoading.value = false
   }
 }
 
 watch(
-  () => [props.catalogId, props.configId, props.skillId],
+  () => [props.packageId, props.packageAuth, props.catalogId, props.configId, props.skillId],
   () => {
     void loadFiles()
   },
@@ -808,6 +870,38 @@ watch(
 .skill-files-panel__markdown {
   min-width: 0;
   .chat-markdown-typography();
+}
+
+.skill-files-panel--package .skill-files-panel__bar {
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+
+.skill-files-panel__mobile-bar { display: none; }
+
+@media (max-width: 760px) {
+  .skill-files-panel--package {
+    flex-direction: column;
+
+    .skill-files-panel__mobile-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px;
+      border-bottom: 1px solid var(--td-component-stroke);
+    }
+
+    .skill-files-panel__nav { display: none; width: 100%; height: auto; flex: 1; border: 0; }
+    .skill-files-panel__main { height: auto; }
+    .skill-files-panel__bar { justify-content: end; padding: 0 8px; }
+    .skill-files-panel__bar .skill-files-panel__path { display: none; }
+    .skill-files-panel__view { padding: 12px 14px 24px; }
+
+    &.skill-files-panel--directory-open {
+      .skill-files-panel__nav { display: block; }
+      .skill-files-panel__main { display: none; }
+    }
+  }
 }
 </style>
 

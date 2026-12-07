@@ -44,7 +44,7 @@ func newTestEngineWithRepo(t *testing.T, ep *types.MCPEndpoint) (*gin.Engine, *r
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	repo := &recordingEndpointRepo{touched: make(chan string, 8)}
-	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil, nil, repo, nil, nil, nil, nil, nil, nil)
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	inject := func(c *gin.Context) {
 		if ep != nil {
@@ -159,6 +159,29 @@ func TestCallHiddenToolIsRefused(t *testing.T) {
 	err, _ := resp["error"].(map[string]any)
 	if err["code"] != float64(-32602) || resp["result"] != nil {
 		t.Fatalf("expected invalid-params protocol error, got %v", resp)
+	}
+}
+
+func TestSkillPackageToolsRequireOptIn(t *testing.T) {
+	ep := &types.MCPEndpoint{ID: "ep-1", TenantID: 1, Enabled: true, Tools: types.DefaultMCPEndpointTools()}
+	engine := newTestEngine(t, ep)
+	for _, name := range toolNames(t, rpc(t, engine, "tools/list", map[string]any{})) {
+		def, _ := types.LookupMCPEndpointTool(name)
+		if def.Group == types.MCPEndpointToolGroupSkillPackages || def.Group == types.MCPEndpointToolGroupSkillPackagesWrite {
+			t.Fatalf("skill package tool exposed by default: %s", name)
+		}
+	}
+	for _, name := range []string{types.MCPEndpointToolGetSkillPackageDownload, types.MCPEndpointToolCreateSkillPackage,
+		types.MCPEndpointToolUpdateSkillPackage, types.MCPEndpointToolImportSkillPackage, types.MCPEndpointToolDeleteSkillPackage} {
+		response := rpc(t, engine, "tools/call", map[string]any{"name": name, "arguments": map[string]any{}})
+		if response["error"] == nil || response["result"] != nil {
+			t.Fatalf("disabled tool %q was callable: %v", name, response)
+		}
+	}
+	ep.Tools = types.StringArray{types.MCPEndpointToolCreateSkillPackage}
+	names := toolNames(t, rpc(t, engine, "tools/list", map[string]any{}))
+	if len(names) != 1 || names[0] != types.MCPEndpointToolCreateSkillPackage {
+		t.Fatalf("enabling one write tool exposed %v", names)
 	}
 }
 

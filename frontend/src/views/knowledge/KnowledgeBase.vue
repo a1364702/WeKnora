@@ -57,6 +57,7 @@ import { useUploadConfirmStore, type UploadConfirmResult } from '@/stores/upload
 import { useUploadTasksStore } from '@/stores/uploadTasks';
 import WikiBrowser from './wiki/WikiBrowser.vue';
 import ImageGallery from './gallery/ImageGallery.vue';
+import SkillPackageRelations from '@/components/SkillPackageRelations.vue';
 import { getWikiStats } from '@/api/wiki';
 import {
   isKnowledgeParseInFlight,
@@ -97,7 +98,7 @@ const kbLoading = ref(false);
 const docListLoading = ref(true);
 const isFAQ = computed(() => (kbInfo.value?.type || '') === 'faq');
 const isWiki = computed(() => !!kbInfo.value?.indexing_strategy?.wiki_enabled);
-const validTabs = ['documents', 'wiki', 'graph', 'gallery'] as const
+const validTabs = ['documents', 'wiki', 'graph', 'gallery', 'skill-packages'] as const
 type KbTab = typeof validTabs[number]
 const initTab = validTabs.includes(route.query.tab as any) ? (route.query.tab as KbTab) : 'documents'
 const activeKbTab = ref<KbTab>(initTab);
@@ -120,7 +121,7 @@ const wikiIndexingTip = computed(() => {
 const kbViewTabs = computed(() => {
   const w = 'knowledgeEditor.wikiBrowser'
   const tabs: Array<{ key: KbTab; icon: string; label: string; tip: string; indexing?: boolean }> = [
-    { key: 'documents', icon: 'file', label: t(`${w}.tabDocuments`), tip: t(`${w}.tabDocumentsTip`) },
+    { key: 'documents', icon: 'file', label: t(isFAQ.value ? 'knowledgeEditor.faq.title' : `${w}.tabDocuments`), tip: t(`${w}.tabDocumentsTip`) },
   ]
   if (isWiki.value) {
     const indexing = wikiIsIndexing.value
@@ -129,7 +130,8 @@ const kbViewTabs = computed(() => {
       { key: 'graph', icon: 'relation', label: t(`${w}.tabGraph`), tip: indexing ? wikiIndexingTip.value : t(`${w}.tabGraphTip`), indexing },
     )
   }
-  tabs.push({ key: 'gallery', icon: 'image', label: t(`${w}.tabGallery`), tip: t(`${w}.tabGalleryTip`) })
+  if (!isFAQ.value) tabs.push({ key: 'gallery', icon: 'image', label: t(`${w}.tabGallery`), tip: t(`${w}.tabGalleryTip`) })
+  tabs.push({ key: 'skill-packages', icon: 'folder-zip', label: t('skillPackages.title'), tip: t('skillPackages.kbHint') })
   return tabs
 })
 const shownKbTab = computed<KbTab>(() =>
@@ -336,6 +338,8 @@ const canEdit = computed(() => {
   if (authStore.hasRole('admin')) return true;
   return orgStore.canEditKB(kbId.value, false);
 });
+const canEditSkillLinks = computed(() => String(kbInfo.value?.id || '') === kbId.value
+  && Number(kbInfo.value?.tenant_id) === authStore.effectiveTenantId && canEdit.value);
 
 // Can manage (delete, settings, etc.): same permission-first rule. For
 // shared KBs only an 'admin' share grant qualifies — editor/viewer (and
@@ -1251,6 +1255,11 @@ watch(activeKbTab, (tab) => {
     query.tab = tab
   }
   router.replace({ query })
+})
+
+watch(() => route.query.tab, (tab) => {
+  if (route.name !== 'knowledgeBaseDetail') return
+  activeKbTab.value = validTabs.includes(tab as KbTab) ? tab as KbTab : 'documents'
 })
 
 watch(() => kbId.value, (newKbId, oldKbId) => {
@@ -2509,7 +2518,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
 </script>
 
 <template>
-  <template v-if="!isFAQ">
+  <template v-if="!isFAQ || shownKbTab === 'skill-packages'">
     <div class="knowledge-layout">
       <div class="document-header">
         <div class="document-header-title">
@@ -2589,10 +2598,12 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
 
       <!-- Image Gallery (4th tab) -->
       <ImageGallery v-if="activeKbTab === 'gallery' && kbId" :knowledge-base-id="kbId" :can-edit="canEdit" @open-source-doc="openSourceDoc" />
+      <SkillPackageRelations v-if="shownKbTab === 'skill-packages' && kbId" :kb-id="kbId"
+        :can-edit="canEditSkillLinks" />
 
       <!-- wiki/graph tabs only exist on wiki KBs; a stale tab (?tab= or one
            carried over from a previous KB) falls back to documents. -->
-      <template v-if="activeKbTab === 'documents' || (!isWiki && activeKbTab !== 'gallery')">
+      <template v-if="shownKbTab === 'documents'">
         <div class="knowledge-main">
           <KbFolderTree v-if="showFolderTree && !folderTreeCollapsed" :tree="folderTree" :selected-path="selectedFolderPath"
             :loading="folderTreeLoading" :can-edit="canEdit" :root-label="kbInfo?.name"
@@ -2876,16 +2887,15 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
 
       <!-- DocContent drawer (shared by documents tab and wiki source refs) -->
       <DocContent ref="docContentRef" :visible="isCardDetails" :details="details" :canEditKB="canEdit"
-        :canDownloadKB="canDownloadKnowledge" :kbId="kbId"
+        :canDownloadKB="canDownloadKnowledge" :canEditSkillLinks="canEditSkillLinks" :kbId="kbId"
         @closeDoc="closeDoc" @getDoc="getDoc" @summaryStateChange="syncDocumentSummaryState">
       </DocContent>
     </div>
   </template>
-  <template v-else>
-    <div class="faq-manager-wrapper">
-      <FAQEntryManager v-if="kbId" :kb-id="kbId" />
-    </div>
-  </template>
+  <div v-if="isFAQ" v-show="shownKbTab !== 'skill-packages'" class="faq-manager-wrapper">
+    <FAQEntryManager v-if="kbId" :kb-id="kbId" :inactive="shownKbTab === 'skill-packages'"
+      @open-skill-packages="activeKbTab = 'skill-packages'" />
+  </div>
 
   <!-- 知识库编辑器（创建/编辑统一组件） -->
   <KnowledgeBaseEditorModal :visible="uiStore.showKBEditorModal" :mode="uiStore.kbEditorMode"

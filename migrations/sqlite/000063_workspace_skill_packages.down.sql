@@ -1,0 +1,7 @@
+DROP TRIGGER IF EXISTS cleanup_skill_packages_on_package_soft_delete;
+DROP TRIGGER IF EXISTS cleanup_skill_packages_on_document_soft_delete;
+DROP TRIGGER IF EXISTS cleanup_skill_packages_on_knowledge_base_delete;
+DROP TRIGGER IF EXISTS cleanup_skill_packages_on_knowledge_base_soft_delete;
+
+DROP TABLE IF EXISTS document_skill_packages;
+DROP TABLE IF EXISTS knowledge_base_skill_packages;

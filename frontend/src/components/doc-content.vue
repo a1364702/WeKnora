@@ -23,16 +23,20 @@ import { ensureLiteralSingleTildeOnGlobalMarked } from '@/utils/markedLiteralTil
 import { openMermaidFullscreen } from '@/utils/mermaidViewer';
 import { diffWikiLines, type WikiDiffLine } from '@/utils/wikiLineDiff';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
+import { openSkillPackageLink } from '@/utils/skillPackageLinks';
 import { useAuthStore } from '@/stores/auth';
 import { useAssistantStore } from '@/stores/assistant';
 import AssistantActionsButton from '@/components/assistant/AssistantActionsButton.vue';
 import DocumentPreview from '@/components/document-preview.vue';
+import SkillPackageRelations from '@/components/SkillPackageRelations.vue';
 import DocumentFileIcon from '@/views/knowledge/components/DocumentFileIcon.vue';
 import KnowledgeProcessingTimeline from '@/components/knowledge-processing-timeline.vue';
 import { resolveKnowledgeDownloadFileName } from '@/views/knowledge/knowledgeDownloadFileName';
 import { isKnownPreviewableExt, resolveFilePreviewExt } from '@/utils/filePreview';
 
 const { t } = useI18n();
+const router = useRouter();
 const authStore = useAuthStore();
 
 // canDeleteGeneratedQuestion 对应后端 DELETE /chunks/by-id/:id/questions
@@ -243,7 +247,7 @@ mermaid.initialize({
     topPadding: 50
   }
 });
-const props = defineProps(["visible", "details", "knowledgeType", "sourceInfo", "canEditKB", "canDownloadKB", "parse_status", "kbId"]);
+const props = defineProps(["visible", "details", "knowledgeType", "sourceInfo", "canEditKB", "canDownloadKB", "canEditSkillLinks", "parse_status", "kbId"]);
 const sourceUrl = computed(() => documentSourceUrl(props.details));
 const emit = defineEmits(["closeDoc", "getDoc", "questionDeleted", "summaryStateChange"]);
 const assistant = useAssistantStore();
@@ -1656,7 +1660,7 @@ const handleChunkPageChange = (pageInfo: { current: number }) => {
         </div>
       </t-drawer>
 
-      <div ref="docMarkdownRoot" class="doc-markdown-root doc-drawer-body setting-drawer__body">
+      <div ref="docMarkdownRoot" class="doc-markdown-root doc-drawer-body setting-drawer__body" @click="openSkillPackageLink($event, router)">
         <section v-if="details.id" class="setting-drawer__section">
           <h4 class="setting-drawer__section-title">{{ $t('knowledgeBase.detailSectionMeta') }}</h4>
           <div class="doc-detail-rows">
@@ -1829,6 +1833,11 @@ const handleChunkPageChange = (pageInfo: { current: number }) => {
               </t-button>
             </template>
           </div>
+        </section>
+
+        <section v-if="visible && details.id && (details.knowledge_base_id || props.kbId)" class="setting-drawer__section">
+          <SkillPackageRelations :kb-id="details.knowledge_base_id || props.kbId" :document-id="details.id"
+            :can-edit="canEditSkillLinks && details.knowledge_base_id === props.kbId" />
         </section>
 
         <section class="setting-drawer__section doc-content-section">

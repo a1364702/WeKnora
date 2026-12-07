@@ -10,6 +10,7 @@ const SAFE_FALLBACK_PATH = '/platform/knowledge-bases'
 export const TODO_BEFORE_TENANT_RELOAD = 'weknora:todo-before-tenant-reload'
 
 export function tenantSwitchTargetPath(currentPath: string): string {
+  if (/^\/(?:platform\/)?skill-packages(?:\/[^/]+)?\/?$/.test(currentPath)) return '/platform/skill-packages'
   return /^\/platform\/todos\/?$/i.test(currentPath) ? currentPath : SAFE_FALLBACK_PATH
 }
 
@@ -18,7 +19,7 @@ export function navigateAfterTenantSwitch(): void {
   const currentPath = window.location.pathname
   const routePath = currentPath.startsWith(`${base}/`) ? currentPath.slice(base.length) : ''
   const target = tenantSwitchTargetPath(routePath)
-  if (target === routePath && target !== SAFE_FALLBACK_PATH) {
+  if (target === routePath && /^\/platform\/todos\/?$/i.test(routePath)) {
     // 待办页在整页刷新前暂存草稿和待确认操作；reload 保留查询参数和锚点。
     window.dispatchEvent(new CustomEvent(TODO_BEFORE_TENANT_RELOAD))
     window.location.reload()

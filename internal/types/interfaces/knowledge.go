@@ -254,6 +254,11 @@ type KnowledgeRepository interface {
 	// A stale before snapshot is rejected without deleting or inserting either row.
 	ReplaceKnowledge(ctx context.Context, before, after *types.Knowledge, tagIDs []string) error
 
+	// CreateManualKnowledge 在同一事务内创建手工文档并同步正文中的技能包关联。
+	CreateManualKnowledge(ctx context.Context, knowledge *types.Knowledge) error
+	// UpdateManualKnowledge 在同一事务内更新已有手工文档并同步正文中的技能包关联。
+	UpdateManualKnowledge(ctx context.Context, knowledge *types.Knowledge) error
+
 	CreateKnowledge(ctx context.Context, knowledge *types.Knowledge) error
 	GetKnowledgeByID(ctx context.Context, tenantID uint64, id string) (*types.Knowledge, error)
 	// GetKnowledgeByIDOnly returns knowledge by ID without tenant filter (for permission resolution).

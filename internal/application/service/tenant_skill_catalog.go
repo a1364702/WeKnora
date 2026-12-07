@@ -10,10 +10,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
+	"gorm.io/gorm"
 )
 
 // SkillCatalogInstallView is one installation of a catalog skill onto a sandbox.
@@ -326,38 +328,26 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 	if err != nil {
 		return nil, err
 	}
-	now := s.now()
 	if existing != nil {
-		stored, replaced, err := s.storeCatalogBundle(ctx, tenantID, existing, archive, requireStore)
-		if err != nil {
-			return nil, err
-		}
-		if !stored {
-			return existing, nil
-		}
-		keepOld, err := s.pinReplacedCatalogBundle(ctx, tenantID, existing, replaced)
-		if err != nil {
-			return nil, err
-		}
-		existing.Version = bundle.Version
-		existing.Description = bundle.Description
-		existing.Instructions = bundle.Instructions
-		existing.BundleSHA256 = bundle.SHA256
-		existing.UpdatedAt = now
-		if err := s.skills.UpdateCatalog(ctx, existing); err != nil {
-			// The stored definition still names the old archive, so leave that
-			// archive alone. The object just written is the leak, and it is the
-			// harmless one: the next re-register overwrites that same key.
-			// Installs that were pinned above still name the old archive, which
-			// is also what the uncommitted definition names.
-			return nil, err
-		}
-		if replaced.oldRef != "" && !replaced.sameDigest && !keepOld {
-			s.deleteBundleBestEffort(ctx, tenantID, replaced.oldRef)
-		}
-		return existing, nil
+		return s.replaceCatalogBundle(ctx, existing, bundle, archive, requireStore)
 	}
+	row, err := s.createCatalogFromBundle(ctx, tenantID, bundle, archive, requireStore)
+	if isSkillNameConflict(err) {
+		winner, lookupErr := s.skills.GetCatalogByName(ctx, tenantID, bundle.Name)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if winner != nil {
+			return s.replaceCatalogBundle(ctx, winner, bundle, archive, requireStore)
+		}
+	}
+	return row, err
+}
 
+func (s *TenantSkillService) createCatalogFromBundle(
+	ctx context.Context, tenantID uint64, bundle *SkillBundle, archive []byte, requireStore bool,
+) (*types.TenantSkillCatalogEntity, error) {
+	now := s.now()
 	row := &types.TenantSkillCatalogEntity{
 		ID: uuid.NewString(), TenantID: tenantID, Name: bundle.Name,
 		Version: bundle.Version, Description: bundle.Description,
@@ -372,25 +362,62 @@ func (s *TenantSkillService) upsertCatalogFromBundle(
 		row.BundleSHA256 = bundle.SHA256
 	}
 	if err := s.skills.CreateCatalog(ctx, row); err != nil {
-		if !isSkillNameConflict(err) {
-			return nil, err
-		}
-		winner, lookupErr := s.skills.GetCatalogByName(ctx, tenantID, bundle.Name)
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		if winner == nil {
-			return nil, err
-		}
-		// The row that lost the race is never written, and the object above is
-		// keyed by its ID, so nothing will ever name it again — the retry below
-		// stores its own copy under the winner's key.
-		if ref := strings.TrimSpace(row.BundleRef); ref != "" {
+		if ref := strings.TrimSpace(row.BundleRef); ref != "" && (isSkillNameConflict(err) || errors.Is(err, gorm.ErrRecordNotFound)) {
 			s.deleteBundleBestEffort(ctx, tenantID, ref)
 		}
-		return s.upsertCatalogFromBundle(ctx, tenantID, bundle, archive, requireStore)
+		return nil, err
 	}
 	return row, nil
+}
+
+func (s *TenantSkillService) replaceCatalogBundle(
+	ctx context.Context, existing *types.TenantSkillCatalogEntity, bundle *SkillBundle, archive []byte, requireStore bool,
+) (*types.TenantSkillCatalogEntity, error) {
+	tenantID := existing.TenantID
+	if existing.Revision > 0 {
+		if archiveMatchesSHA(archive, existing.BundleSHA256) && s.catalogBundleStillHeld(ctx, tenantID, existing) {
+			return existing, nil
+		}
+		files, err := s.packageStore.ListSkillPackageRevisionFiles(ctx, tenantID, existing.ID, existing.Revision)
+		if err != nil {
+			return nil, err
+		}
+		if len(files) > 0 {
+			if _, err := s.saveSkillPackageFiles(ctx, tenantID, existing, bundle.Files, nil, archive, ""); err != nil {
+				return nil, err
+			}
+			return s.getSkillPackage(ctx, tenantID, existing.ID)
+		}
+	}
+	updated := *existing
+	stored, replaced, err := s.storeCatalogBundle(ctx, tenantID, &updated, archive, requireStore)
+	if err != nil {
+		return nil, err
+	}
+	if !stored {
+		return existing, nil
+	}
+	keepOld, err := s.pinReplacedCatalogBundle(ctx, tenantID, &updated, replaced)
+	if err != nil {
+		return nil, err
+	}
+	updated.Name = bundle.Name
+	updated.Version = bundle.Version
+	updated.Description = bundle.Description
+	updated.Instructions = bundle.Instructions
+	updated.BundleSHA256 = bundle.SHA256
+	updated.UpdatedAt = s.now()
+	// 目录提交前，旧 ZIP 仍是线上版本。保存失败时保留旧引用和原文件。
+	if err := s.skills.UpdateCatalog(ctx, &updated); err != nil {
+		if updated.BundleRef != existing.BundleRef && (isSkillNameConflict(err) || errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, repository.ErrSkillPackageRevisionChanged)) {
+			s.deleteBundleBestEffort(ctx, tenantID, updated.BundleRef)
+		}
+		return nil, err
+	}
+	if replaced.oldRef != "" && !replaced.sameDigest && !keepOld {
+		s.deleteBundleBestEffort(ctx, tenantID, replaced.oldRef)
+	}
+	return &updated, nil
 }
 
 // catalogBundleReplacement is the archive a definition just stopped naming.
@@ -432,7 +459,7 @@ func (s *TenantSkillService) storeCatalogBundle(
 		return false, none, nil
 	}
 	ref, err := fs.SaveBytes(ctx, archive, tenantID,
-		fmt.Sprintf("tenant-skills/catalog/%s.zip", catalog.ID), false)
+		fmt.Sprintf("tenant-skills/catalog/%s-%s.zip", catalog.ID, uuid.NewString()), false)
 	if err != nil {
 		if requireStore {
 			return false, none, fmt.Errorf("store catalog bundle: %w", err)
@@ -508,7 +535,8 @@ func (s *TenantSkillService) pinInstallsToReplacedBundle(
 			return true, err
 		}
 		keep = keep || pinnedServed
-		if strings.TrimSpace(row.BundleRef) != "" {
+		if ref := strings.TrimSpace(row.BundleRef); ref != "" {
+			keep = keep || ref == oldRef
 			continue
 		}
 		if oldSHA == "" {
@@ -718,6 +746,23 @@ func (s *TenantSkillService) catalogBundleArchive(
 		}
 		if archive, ok := tryRow(row); ok {
 			return archive, nil
+		}
+	}
+	if catalog.Revision > 0 {
+		entries, err := s.packageStore.ListSkillPackageRevisionFiles(ctx, tenantID, catalog.ID, catalog.Revision)
+		if err != nil {
+			return nil, err
+		}
+		if len(entries) != 0 {
+			files := make(map[string][]byte, len(entries))
+			for _, entry := range entries {
+				body, err := s.readSkillPackageContent(ctx, tenantID, entry)
+				if err != nil {
+					return nil, err
+				}
+				files[entry.Path] = body
+			}
+			return zipSkillFiles(files)
 		}
 	}
 	return nil, apperrors.NewBadRequestError(

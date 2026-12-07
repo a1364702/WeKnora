@@ -195,6 +195,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewMCPOAuthRepository))
 	must(container.Provide(repository.NewTenantSandboxConfigRepository))
 	must(container.Provide(repository.NewTenantSkillRepository))
+	must(container.Provide(repository.NewSkillPackageRepository))
 	must(container.Provide(repository.NewCustomAgentRepository))
 	must(container.Provide(repository.NewOrganizationRepository))
 	must(container.Provide(repository.NewKBShareRepository))
@@ -736,6 +737,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 			s.SetSecretHandles(handles)
 		}
 	}))
+	must(container.Invoke(service.BindAgentSkillPackages))
 	must(container.Invoke(func(
 		sessions *session.Handler, mcp *handler.MCPServiceHandler,
 		broker *hitl.Broker, runs *service.SuspendedRunService, rewind *service.SessionRewindService,
@@ -793,6 +795,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	) *handler.SkillHandler {
 		return handler.NewSkillHandler(s, s, agents)
 	}))
+	must(container.Provide(handler.NewSkillPackageHandler))
 	must(container.Provide(handler.NewOrganizationHandler))
 	must(container.Provide(handler.NewMemoryHandler))
 	must(container.Provide(handler.NewAutomationHandler))

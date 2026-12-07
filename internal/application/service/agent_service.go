@@ -222,6 +222,7 @@ type agentService struct {
 	customAgentService    interfaces.CustomAgentService
 	operationDispatcher   operations.Dispatcher
 	personalTodo          *personaltodo.Service
+	skillPackages         agentSkillPackageService
 	collaboration         *AgentCollaboration
 	sandboxMgr            sandbox.Manager
 	sandboxResolver       sandbox.TenantSandboxResolver
@@ -1735,6 +1736,9 @@ func (s *agentService) registerTools(
 
 		case tools.ToolPersonalTodoList, tools.ToolPersonalTodoGet, tools.ToolPersonalTodoCreate, tools.ToolPersonalTodoUpdate, tools.ToolPersonalTodoDelete:
 			continue
+		case tools.ToolListSkillPackages, tools.ToolListSkillPackageFiles, tools.ToolReadSkillPackageFile,
+			tools.ToolGetSkillPackageDownload, tools.ToolCreateSkillPackage, tools.ToolUpdateSkillPackage, tools.ToolDeleteSkillPackage:
+			toolToRegister = s.agentSkillPackageTool(ctx, config, toolName)
 		default:
 			logger.Warnf(ctx, "Unknown tool: %s", toolName)
 		}

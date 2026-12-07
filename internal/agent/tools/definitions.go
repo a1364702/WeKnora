@@ -63,8 +63,15 @@ const (
 	// Deliberately absent from AvailableToolDefinitions: these write the
 	// shared snapshot image, so they are granted by install mode alone and
 	// must not become selectable on a tenant-editable agent config.
-	ToolWriteSkillFile = "write_skill_file"
-	ToolEditSkillFile  = "edit_skill_file"
+	ToolWriteSkillFile          = "write_skill_file"
+	ToolEditSkillFile           = "edit_skill_file"
+	ToolListSkillPackages       = "list_skill_packages"
+	ToolListSkillPackageFiles   = "list_skill_package_files"
+	ToolReadSkillPackageFile    = "read_skill_package_file"
+	ToolGetSkillPackageDownload = "get_skill_package_download"
+	ToolCreateSkillPackage      = "create_skill_package"
+	ToolUpdateSkillPackage      = "update_skill_package"
+	ToolDeleteSkillPackage      = "delete_skill_package"
 	// ToolShellExec lets the LLM execute ad-hoc shell commands inside the
 	// current session's sandbox (dependency installs, environment probing).
 	// Registered only when the resolved backend advertises the session shell
@@ -96,12 +103,13 @@ const (
 
 // Tool groups the agent editor sections its checkboxes by.
 const (
-	ToolGroupBase      = "base"
-	ToolGroupRAG       = "rag"
-	ToolGroupWikiRead  = "wiki_read"
-	ToolGroupWikiEdit  = "wiki_edit"
-	ToolGroupWikiIssue = "wiki_issue"
-	ToolGroupData      = "data"
+	ToolGroupBase          = "base"
+	ToolGroupRAG           = "rag"
+	ToolGroupWikiRead      = "wiki_read"
+	ToolGroupWikiEdit      = "wiki_edit"
+	ToolGroupWikiIssue     = "wiki_issue"
+	ToolGroupData          = "data"
+	ToolGroupSkillPackages = "skill_packages"
 )
 
 // AvailableTool describes a tool an agent's allowed_tools list may select.
@@ -179,6 +187,13 @@ func AvailableToolDefinitions() []AvailableTool {
 		{Name: ToolWikiUpdateIssue, Label: "更新Wiki问题状态", Description: "更新特定的Wiki页面问题状态", Group: ToolGroupWikiIssue},
 		{Name: ToolDataAnalysis, Label: "数据分析", Description: "理解数据文件并进行数据分析", Group: ToolGroupData},
 		{Name: ToolDataSchema, Label: "查看数据元信息", Description: "获取表格文件的元信息", Group: ToolGroupData},
+		{Name: ToolListSkillPackages, Label: "列出技能包", Description: "查找当前工作空间的技能包及其版本", Group: ToolGroupSkillPackages},
+		{Name: ToolListSkillPackageFiles, Label: "列出技能包文件", Description: "查看技能包内的文件目录", Group: ToolGroupSkillPackages},
+		{Name: ToolReadSkillPackageFile, Label: "读取技能包文件", Description: "预览技能包内的文本文件", Group: ToolGroupSkillPackages},
+		{Name: ToolGetSkillPackageDownload, Label: "获取技能包下载入口", Description: "打开技能包详情并使用当前登录身份下载 ZIP", Group: ToolGroupSkillPackages},
+		{Name: ToolCreateSkillPackage, Label: "创建技能包", Description: "工作空间管理员可从文本文件创建技能包", Group: ToolGroupSkillPackages, Danger: true},
+		{Name: ToolUpdateSkillPackage, Label: "更新技能包", Description: "工作空间管理员可添加、替换或移除包内文件", Group: ToolGroupSkillPackages, Danger: true},
+		{Name: ToolDeleteSkillPackage, Label: "删除技能包", Description: "工作空间管理员可永久删除技能包", Group: ToolGroupSkillPackages, Danger: true},
 	}
 }
 

@@ -37,6 +37,9 @@ var versionedSQLiteTables = []string{
 	"tenant_skills",
 	"tenant_skill_snapshots",
 	"tenant_skill_catalog",
+	"skill_package_files",
+	"knowledge_base_skill_packages",
+	"document_skill_packages",
 	"tenant_user_env_vars",
 	"agent_prompts",
 	"agent_run_suspensions",
@@ -101,12 +104,13 @@ var versionedSQLiteColumns = map[string][]string{
 		"envs", "served", "catalog_id", "install_session_id", "install_message_id",
 	}, // 000028
 	"tenant_skill_snapshots": {"planned_name"}, // 000028
+	"tenant_skill_catalog":   {"revision"},     // 000064
 	"tenant_user_env_vars": {
 		"principal_type", "principal_id", "sandbox_config_id", "skill_id", "name", "value",
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 62
+const expectedSQLiteMigrationVersion = 64
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

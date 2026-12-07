@@ -218,6 +218,9 @@ var confirmedToolSummaries = map[string][2]string{
 	ToolPersonalTodoCreate: {"创建个人待办", "Create a personal todo"},
 	ToolPersonalTodoUpdate: {"修改个人待办", "Update a personal todo"},
 	ToolPersonalTodoDelete: {"永久删除个人待办", "Permanently delete a personal todo"},
+	ToolCreateSkillPackage: {"创建工作空间技能包", "Create a workspace skill package"},
+	ToolUpdateSkillPackage: {"更新工作空间技能包", "Update a workspace skill package"},
+	ToolDeleteSkillPackage: {"永久删除工作空间技能包", "Permanently delete a workspace skill package"},
 }
 
 func confirmedToolSummary(ctx context.Context, name string, args json.RawMessage) string {

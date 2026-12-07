@@ -16,6 +16,10 @@ func TestReadOnlyEndpointToolsAreNotDestructive(t *testing.T) {
 		wikiSearchTool(),
 		wikiReadPageTool(),
 		wikiIndexTool(),
+		listSkillPackagesTool(),
+		listSkillPackageFilesTool(),
+		readSkillPackageFileTool(),
+		getSkillPackageDownloadTool(),
 	} {
 		ann := tool.Annotations
 		if ann.ReadOnlyHint == nil || !*ann.ReadOnlyHint {

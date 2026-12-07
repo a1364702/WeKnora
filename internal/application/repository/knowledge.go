@@ -56,8 +56,7 @@ func NewKnowledgeRepository(db *gorm.DB) interfaces.KnowledgeRepository {
 // CreateKnowledge creates knowledge
 func (r *knowledgeRepository) CreateKnowledge(ctx context.Context, knowledge *types.Knowledge) error {
 	knowledge.ErrorMessage = common.CleanInvalidUTF8(knowledge.ErrorMessage)
-	err := r.db.WithContext(ctx).Create(knowledge).Error
-	return err
+	return r.db.WithContext(ctx).Create(knowledge).Error
 }
 
 // GetKnowledgeByID gets knowledge
@@ -356,14 +355,16 @@ func (r *knowledgeRepository) RenameKnowledgeFolderPath(
 // UpdateKnowledge updates knowledge
 func (r *knowledgeRepository) UpdateKnowledge(ctx context.Context, knowledge *types.Knowledge) error {
 	knowledge.ErrorMessage = common.CleanInvalidUTF8(knowledge.ErrorMessage)
-	omit := omitFieldsOnUpdate
+	return r.db.WithContext(ctx).Omit(knowledgeUpdateOmissions(knowledge)...).Save(knowledge).Error
+}
+
+func knowledgeUpdateOmissions(knowledge *types.Knowledge) []string {
 	// Legacy/unit-test schemas created before custom_metadata should continue
 	// to support unrelated updates when the caller did not provide the field.
 	if knowledge.CustomMetadata == nil {
-		omit = append(append([]string{}, omitFieldsOnUpdate...), "custom_metadata")
+		return append(append([]string{}, omitFieldsOnUpdate...), "custom_metadata")
 	}
-	err := r.db.WithContext(ctx).Omit(omit...).Save(knowledge).Error
-	return err
+	return omitFieldsOnUpdate
 }
 
 // UpdateKnowledgeBatch updates knowledge items in batch

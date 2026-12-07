@@ -1,6 +1,6 @@
 import { get, post, put, del } from '@/utils/request'
 
-export type McpEndpointToolGroup = 'retrieve' | 'chat' | 'wiki' | 'ingest'
+export type McpEndpointToolGroup = 'retrieve' | 'chat' | 'wiki' | 'ingest' | 'skill_packages' | 'skill_packages_write'
 
 export interface McpEndpoint {
   id: string

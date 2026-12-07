@@ -31,8 +31,10 @@ var dryRunExpectation = map[string]bool{
 	"session delete": true, "session stop": true, "session tool-approval resolve": true,
 	"agent create": true, "agent update": true, "agent delete": true,
 	"profile add": true, "profile use": true, "profile remove": true,
-	"skills install": true, // writes skill files to a local dir (state change)
-	"auth logout":    true, "auth refresh": true,
+	"skills install":       true, // writes skill files to a local dir (state change)
+	"skill-package create": true, "skill-package update": true, "skill-package import": true,
+	"skill-package delete": true, "skill-package export": true,
+	"auth logout": true, "auth refresh": true,
 	"link": true, "unlink": true,
 	"api": true, // passthrough: dry-run previews write methods, rejected on GET
 
@@ -49,8 +51,9 @@ var dryRunExpectation = map[string]bool{
 	"model list": false, "model view": false,
 	"search chunks": false, "search docs": false, "search kb": false, "search sessions": false,
 	"auth list": false, "auth status": false, "auth token": false,
-	"profile list": false,
-	"skills list":  false, // read-only: lists the embedded skills
+	"profile list":       false,
+	"skills list":        false, // read-only: lists the embedded skills
+	"skill-package list": false, "skill-package view": false, "skill-package files": false, "skill-package read": false,
 	// read-only inspection of the resolved config; no mutation, no network.
 	"config view": false,
 	"doctor":      false, "version": false,

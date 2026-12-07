@@ -100,7 +100,7 @@ func TestPublishedMCPRouteProtocolAndAuthorization(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("LOCAL_STORAGE_BASE_DIR", t.TempDir())
 	srv := mcpserver.NewServer(&protocolKBService{}, nil, nil, &protocolWikiService{}, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := NewRouter(RouterParams{
 		Config: &config.Config{Tenant: &config.TenantConfig{}}, SystemHandler: &handler.SystemHandler{},
 		MCPServer: srv, MCPEndpointService: &protocolEndpointService{}, TenantService: &protocolTenantService{},
@@ -308,8 +308,11 @@ type stubMCPEndpointServiceForRoutes struct {
 func TestMCPServerRoutesAreMountedAndReported(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	srv := mcpserver.NewServer(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	srv := mcpserver.NewServer(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	RegisterMCPServerRoutes(engine, srv, &stubMCPEndpointServiceForRoutes{}, nil)
+	require.Empty(t, engine.Routes())
+	RegisterMCPServerRoutes(engine, srv, &stubMCPEndpointServiceForRoutes{}, &protocolTenantService{})
+	require.Len(t, engine.Routes(), 3)
 
 	routes := map[string]bool{}
 	for _, r := range engine.Routes() {
@@ -325,12 +328,13 @@ func TestMCPServerRoutesAreMountedAndReported(t *testing.T) {
 		MCPEndpointHandler: handler.NewMCPEndpointHandler(nil),
 		MCPEndpointService: &stubMCPEndpointServiceForRoutes{},
 		MCPServer:          srv,
+		TenantService:      &protocolTenantService{},
 	}
 	if !deploymentCapabilitiesFromRouter(params).Capabilities["integrations.mcpserver"].Supported {
 		t.Fatal("integrations.mcpserver must be reported when the MCP server is wired")
 	}
-	params.MCPServer = nil
+	params.TenantService = nil
 	if deploymentCapabilitiesFromRouter(params).Capabilities["integrations.mcpserver"].Supported {
-		t.Fatal("integrations.mcpserver must be off without the MCP server")
+		t.Fatal("integrations.mcpserver must be off without the tenant service")
 	}
 }
