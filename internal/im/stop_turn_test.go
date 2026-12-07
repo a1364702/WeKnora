@@ -2,12 +2,16 @@ package im
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/asr"
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/models/embedding"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
+	"github.com/Tencent/WeKnora/internal/models/vlm"
 	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -24,21 +28,90 @@ func (adapter *stopTestAdapter) SendReply(_ context.Context, _ *IncomingMessage,
 }
 
 type stopModelService struct {
-	interfaces.ModelService
-	model asr.ASR
+	model      *stopASR
+	gotModelID string
 }
 
-func (service stopModelService) GetASRModel(context.Context, string) (asr.ASR, error) {
+func (service *stopModelService) GetASRModel(_ context.Context, modelID string) (asr.ASR, error) {
+	service.gotModelID = modelID
 	return service.model, nil
 }
 
-type stopASR struct {
-	asr.ASR
-	transcribe func(context.Context) (*asr.TranscriptionResult, error)
+var errUnexpectedStopModelCall = errors.New("unexpected non-ASR model service call")
+
+func (*stopModelService) CreateModel(context.Context, *types.Model) error {
+	return errUnexpectedStopModelCall
 }
 
-func (model stopASR) Transcribe(ctx context.Context, _ []byte, _ string) (*asr.TranscriptionResult, error) {
-	return model.transcribe(ctx)
+func (*stopModelService) CopyModel(context.Context, string, string) (*types.Model, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) GetModelByID(context.Context, string) (*types.Model, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) ListModels(context.Context) ([]*types.Model, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) UpdateModel(context.Context, *types.Model) error {
+	return errUnexpectedStopModelCall
+}
+
+func (*stopModelService) DeleteModel(context.Context, string) error {
+	return errUnexpectedStopModelCall
+}
+
+func (*stopModelService) UpdateModelCredentials(context.Context, string, *string, *string) (*types.Model, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) ClearModelCredential(context.Context, string, string) error {
+	return errUnexpectedStopModelCall
+}
+
+func (*stopModelService) GetEmbeddingModel(context.Context, string) (embedding.Embedder, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) GetEmbeddingModelForTenant(context.Context, string, uint64) (embedding.Embedder, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) GetRerankModel(context.Context, string) (rerank.Reranker, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) GetChatModel(context.Context, string) (chat.Chat, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+func (*stopModelService) GetVLMModel(context.Context, string) (vlm.VLM, error) {
+	return nil, errUnexpectedStopModelCall
+}
+
+type stopASR struct {
+	id          string
+	started     chan struct{}
+	returnASR   chan struct{}
+	gotAudio    []byte
+	gotFileName string
+}
+
+func (model *stopASR) GetModelName() string { return "stop-test-asr" }
+func (model *stopASR) GetModelID() string   { return model.id }
+
+func (model *stopASR) Transcribe(ctx context.Context, audio []byte, fileName string) (*asr.TranscriptionResult, error) {
+	model.gotAudio = audio
+	model.gotFileName = fileName
+	close(model.started)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-model.returnASR:
+		return &asr.TranscriptionResult{Text: "must not reach QA"}, nil
+	}
 }
 
 func TestRemoteStopDuringTranscription(t *testing.T) {
@@ -52,18 +125,9 @@ func TestRemoteStopDuringTranscription(t *testing.T) {
 			workerRedis := redis.NewClient(&redis.Options{Addr: server.Addr()})
 			commandRedis := redis.NewClient(&redis.Options{Addr: server.Addr()})
 			t.Cleanup(func() { _ = workerRedis.Close(); _ = commandRedis.Close() })
-			started, returnASR := make(chan struct{}), make(chan struct{})
-			worker := &Service{redis: workerRedis, modelService: stopModelService{model: stopASR{
-				transcribe: func(ctx context.Context) (*asr.TranscriptionResult, error) {
-					close(started)
-					select {
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					case <-returnASR:
-						return &asr.TranscriptionResult{Text: "must not reach QA"}, nil
-					}
-				},
-			}}}
+			model := &stopASR{id: "agent-asr", started: make(chan struct{}), returnASR: make(chan struct{})}
+			models := &stopModelService{model: model}
+			worker := &Service{redis: workerRedis, modelService: models}
 			command := &Service{redis: commandRedis, qaQueue: newQAQueue(1, 1, 1, 0, nil, nil)}
 			channel := &IMChannel{ID: "channel", SessionMode: string(SessionModeThread)}
 			incoming := &IncomingMessage{UserID: "user", ChatID: "chat", ThreadID: "topic"}
@@ -82,11 +146,14 @@ func TestRemoteStopDuringTranscription(t *testing.T) {
 			}
 			stop() // No turn yet: must not affect the next message.
 			audio := newTurn()
-			audio.msg = &IncomingMessage{MessageType: MessageTypeAudio, FileKey: "audio"}
+			audio.msg = &IncomingMessage{MessageType: MessageTypeAudio, FileKey: "audio", FileName: "incoming.ogg"}
 			audio.agent = &types.CustomAgent{Config: types.CustomAgentConfig{
-				AudioUploadEnabled: true, ASRModelID: "asr",
+				AudioUploadEnabled: true, ASRModelID: model.GetModelID(),
 			}}
-			audioAdapter := &stopTestAdapter{attachmentTestAdapter: attachmentTestAdapter{content: []byte("audio")}}
+			const audioContent, downloadName = "RIFF\x00WAVE", "downloaded-voice.wav"
+			audioAdapter := &stopTestAdapter{attachmentTestAdapter: attachmentTestAdapter{
+				content: []byte(audioContent), fileName: downloadName,
+			}}
 			audio.adapter = audioAdapter
 			worker.registerQueuedStopTurn(audio)
 			done := make(chan struct{})
@@ -96,16 +163,20 @@ func TestRemoteStopDuringTranscription(t *testing.T) {
 			}()
 			t.Cleanup(func() { audio.cancel(); <-done })
 			select {
-			case <-started:
+			case <-model.started:
 			case <-audio.ctx.Done():
 				t.Fatal("idle /stop cancelled the next turn before ASR")
 			}
+			require.Equal(t, model.GetModelID(), models.gotModelID)
+			require.Equal(t, []byte(audioContent), model.gotAudio)
+			require.Equal(t, downloadName, model.gotFileName)
+
 			next := newTurn()
 			t.Cleanup(next.finish)
 			worker.registerQueuedStopTurn(next)
 			stop()
 			if finishImmediately {
-				close(returnASR)
+				close(model.returnASR)
 			}
 			select {
 			case <-done:

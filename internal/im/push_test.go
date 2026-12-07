@@ -23,10 +23,18 @@ import (
 type accountPushTestAdapter struct {
 	lifecycleTestAdapter
 	calls     [][3]string
-	reminders [][4]string
+	reminders []accountReminderCall
 	updated   []string
 	updateErr error
 	err       error
+}
+
+type accountReminderCall struct {
+	recipient  string
+	messageID  string
+	reminderID string
+	title      string
+	details    string
 }
 
 func (adapter *accountPushTestAdapter) SendAccountPush(_ context.Context, recipient, id, content string) error {
@@ -35,9 +43,11 @@ func (adapter *accountPushTestAdapter) SendAccountPush(_ context.Context, recipi
 }
 
 func (adapter *accountPushTestAdapter) SendAccountReminder(
-	_ context.Context, recipient, id, reminderID, content, _ string,
+	_ context.Context, recipient, messageID, reminderID, title, details string,
 ) (string, error) {
-	adapter.reminders = append(adapter.reminders, [4]string{recipient, id, reminderID, content})
+	adapter.reminders = append(adapter.reminders, accountReminderCall{
+		recipient: recipient, messageID: messageID, reminderID: reminderID, title: title, details: details,
+	})
 	return "om_" + strconv.Itoa(len(adapter.reminders)), adapter.err
 }
 
@@ -109,32 +119,33 @@ func TestAccountReminderRepeatsUntilVerifiedRecipientConfirms(t *testing.T) {
 	require.NoError(t, svc.deliverAccountPushes(ctx))
 	require.Len(t, adapter.reminders, 1)
 	first := adapter.reminders[0]
-	require.Equal(t, "ou_alice", first[0])
-	require.Equal(t, "Review the report", first[3])
+	require.Equal(t, "ou_alice", first.recipient)
+	require.Equal(t, "Review the report", first.title)
+	require.Empty(t, first.details)
 	var delivery imaccount.PushDelivery
-	require.NoError(t, db.First(&delivery, "id = ?", first[2]).Error)
+	require.NoError(t, db.First(&delivery, "id = ?", first.reminderID).Error)
 	require.Equal(t, 2, delivery.ReminderSequence)
 	require.WithinDuration(t, time.Now().Add(time.Minute), delivery.DueAt, 2*time.Second)
 	require.NoError(t, svc.deliverAccountPushes(ctx))
 	require.Len(t, adapter.reminders, 1)
 	actor := delivery.Sender
 	actor.SenderID = "ou_other"
-	confirmed, err := store.ConfirmReminder(ctx, actor, first[2])
+	confirmed, err := store.ConfirmReminder(ctx, actor, first.reminderID)
 	require.NoError(t, err)
 	require.False(t, confirmed)
 	require.NoError(t, db.Model(&delivery).Where("id = ?", delivery.ID).
 		UpdateColumn("due_at", time.Now().Add(-time.Minute).UTC()).Error)
 	require.NoError(t, svc.deliverAccountPushes(ctx))
 	require.Len(t, adapter.reminders, 2)
-	require.NotEqual(t, first[1], adapter.reminders[1][1])
-	require.Equal(t, first[2], adapter.reminders[1][2])
-	confirmed, err = store.ConfirmReminder(ctx, delivery.Sender, first[2])
+	require.NotEqual(t, first.messageID, adapter.reminders[1].messageID)
+	require.Equal(t, first.reminderID, adapter.reminders[1].reminderID)
+	confirmed, err = store.ConfirmReminder(ctx, delivery.Sender, first.reminderID)
 	require.NoError(t, err)
 	require.True(t, confirmed)
 	receipt, err := imaccount.ReminderConfirmedAt(db.WithContext(ctx), 7, "alice", "todo:1")
 	require.NoError(t, err)
 	require.NotNil(t, receipt)
-	confirmed, err = store.ConfirmReminder(ctx, delivery.Sender, first[2])
+	confirmed, err = store.ConfirmReminder(ctx, delivery.Sender, first.reminderID)
 	require.NoError(t, err)
 	require.True(t, confirmed)
 	again, err := imaccount.ReminderConfirmedAt(db.WithContext(ctx), 7, "alice", "todo:1")
@@ -187,7 +198,11 @@ func TestAccountReminderStaysConfirmableAfterLaterRetriesExhaust(t *testing.T) {
 			}, time.Now().Add(-time.Minute)))
 			require.NoError(t, svc.deliverAccountPushes(ctx))
 			require.Len(t, adapter.reminders, 1)
-			id := adapter.reminders[0][2]
+			first := adapter.reminders[0]
+			require.Equal(t, sender.SenderID, first.recipient)
+			require.Equal(t, "Private title", first.title)
+			require.Equal(t, "Private details", first.details)
+			id := first.reminderID
 			forceDue := func() {
 				t.Helper()
 				require.NoError(t, db.Model(&imaccount.PushDelivery{}).Where("id = ?", id).
@@ -199,8 +214,13 @@ func TestAccountReminderStaysConfirmableAfterLaterRetriesExhaust(t *testing.T) {
 				require.NoError(t, svc.deliverAccountPushes(ctx))
 			}
 			require.Len(t, adapter.reminders, imaccount.MaxPushAttempts)
+			second := adapter.reminders[1]
+			require.NotEqual(t, first.messageID, second.messageID)
+			wantSecond := first
+			wantSecond.messageID = second.messageID
+			require.Equal(t, wantSecond, second)
 			for _, retry := range adapter.reminders[2:] {
-				require.Equal(t, adapter.reminders[1], retry, "same card sequence must reuse its deduplication ID")
+				require.Equal(t, second, retry, "same card sequence must reuse its deduplication ID")
 			}
 			forceDue()
 			var lastAttempt imaccount.PushDelivery

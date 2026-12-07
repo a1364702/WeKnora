@@ -17,12 +17,17 @@ import (
 
 type approvalTextAdapter struct {
 	lifecycleTestAdapter
-	replies chan string
+	replies chan approvalTextReply
 }
 
-func (adapter *approvalTextAdapter) SendReply(ctx context.Context, _ *IncomingMessage, reply *ReplyMessage) error {
+type approvalTextReply struct {
+	target  *IncomingMessage
+	content string
+}
+
+func (adapter *approvalTextAdapter) SendReply(ctx context.Context, target *IncomingMessage, reply *ReplyMessage) error {
 	select {
-	case adapter.replies <- reply.Content:
+	case adapter.replies <- approvalTextReply{target: target, content: reply.Content}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -85,7 +90,7 @@ func TestIMApprovalUsesPrivateChannelAndRealGate(t *testing.T) {
 			channel, err := svc.GetChannelByIDAndTenant(channel.ID, channel.TenantID)
 			require.NoError(t, err)
 			incoming := &IncomingMessage{Platform: PlatformTelegram, UserID: "sender", ChatID: "chat", MessageID: "msg", ChatType: ChatTypeDirect, VerifiedPrivateChat: true}
-			adapter := &approvalTextAdapter{replies: make(chan string, 2)}
+			adapter := &approvalTextAdapter{replies: make(chan approvalTextReply, 2)}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			verified := WithVerifiedWebhook(ctx, channel)
@@ -115,8 +120,9 @@ func TestIMApprovalUsesPrivateChannelAndRealGate(t *testing.T) {
 			var id string
 			select {
 			case reply := <-adapter.replies:
-				require.Contains(t, reply, "Review release")
-				for _, line := range strings.Split(reply, "\n") {
+				require.Equal(t, incoming, reply.target)
+				require.Contains(t, reply.content, "Review release")
+				for _, line := range strings.Split(reply.content, "\n") {
 					if suffix, ok := strings.CutPrefix(line, "/im-approve "); ok {
 						id = suffix
 					}
@@ -131,10 +137,11 @@ func TestIMApprovalUsesPrivateChannelAndRealGate(t *testing.T) {
 			otherChannel.ID = "other"
 			require.ErrorIs(t, svc.resolveToolApproval(ctx, &otherChannel, incoming.UserID, incoming.ChatID, id, true, false), errIMApproval)
 			response := *incoming
+			response.MessageID = "approval-command"
 			response.MessageType = MessageTypeText
 			response.Content = "/im-" + name + " " + id
 			require.True(t, svc.handleToolApprovalReply(ctx, channel, &response, adapter))
-			require.Equal(t, "已收到审批决定。", <-adapter.replies)
+			require.Equal(t, approvalTextReply{target: &response, content: "已收到审批决定。"}, <-adapter.replies)
 			require.NoError(t, <-failures)
 			require.Equal(t, approved, (<-result).Approved)
 			require.ErrorIs(t, svc.resolveToolApproval(ctx, channel, incoming.UserID, incoming.ChatID, id, true, false), errIMApproval)

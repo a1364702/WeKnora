@@ -15,11 +15,15 @@ MANIFEST_SCRIPT = SCRIPT.with_name("release_manifest.py")
 RELEASE = "a" * 40
 DIGESTS = {name: "sha256:" + char * 64 for name, char in zip(("app", "ui", "docreader"), "123")}
 COMMAND = f"deploy {RELEASE} {' '.join(DIGESTS.values())}"
+IMAGES = {service: f"ghcr.io/a1364702/weknora-{package}@{DIGESTS[package]}"
+          for service, package in (("app", "app"), ("frontend", "ui"), ("docreader", "docreader"))}
 DOCKER = r'''#!/usr/bin/env python3
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 
@@ -69,6 +73,27 @@ if args[0] == "compose":
     if "ps" in args:
         print(args[-1] + "-container")
     elif "config" in args:
+        options = args[1:args.index("config")]
+        files = [Path(value).resolve() for option, value in zip(options, options[1:]) if option == "-f"]
+        base_files = [Path("docker-compose.yml").resolve()]
+        if override := os.environ.get("WEKNORA_COMPOSE_OVERRIDE"):
+            base_files.append(Path(override).resolve())
+        assert files and files[:-1] == base_files, args
+        candidate = files[-1]
+        assert (candidate.name == "candidate.yml" and candidate.parent.name.startswith("backup-")
+                and candidate.parent.parent == Path(".production-deploy").resolve()), args
+
+        images = {}
+        service = None
+        for name, image in re.findall(r"^  ([\w-]+):[ \t]*$|^    image:[ \t]*(\S+)[ \t]*$",
+                                      candidate.read_text(encoding="utf-8"), re.MULTILINE):
+            if name:
+                service = name
+            else:
+                assert service is not None and service not in images, candidate
+                images[service] = image.strip("'\"")
+        assert images == json.loads(os.environ["TEST_IMAGES"]), images
+
         if mode == "config_failure":
             print("DB_PASSWORD=mock-secret", file=sys.stderr)
             sys.exit(1)
@@ -80,6 +105,8 @@ if args[0] == "compose":
         services.update(frontend={"networks": {"net": None},
                                   "environment": {"APP_HOST": "app", "APP_PORT": "8080", "APP_SCHEME": "http"}},
                         docreader={"networks": {"net": None}})
+        for name, image in images.items():
+            services[name]["image"] = image
         services["postgres"]["image"] = pg_image
         if file_options:
             volumes["files"].update(driver_opts=file_options, labels=file_labels)
@@ -171,16 +198,23 @@ elif args[0] == "exec":
         host = bind_source.stat()
         print(f"{host.st_dev}:{host.st_ino + (mode == 'changed_bind')}")
     else:
-        assert args[1] == "postgres-container"
-        if "pg_dump" in args:
+        assert args[1:4] == ["postgres-container", "sh", "-ec"], args
+        program, *options = args[6:]
+        if program == "pg_dump":
+            invocation, = (shlex.split(line) for line in args[4].splitlines() if line.strip().startswith("exec "))
+            assert invocation[1] == "$program" and "--no-password" in invocation and "$@" in invocation, args
+            connection = set(zip(invocation, invocation[1:]))
+            assert {("-h", "127.0.0.1"), ("-p", "5432"), ("-U", "$POSTGRES_USER"),
+                    ("-d", "$POSTGRES_DB")} <= connection, args
+            formats = set(zip(options, options[1:]))
+            assert ("--format=custom" in options or ("--format", "custom") in formats
+                    or "-Fc" in options or ("-F", "c") in formats), args
             if mode in ("backup_failure", "restart_unhealthy"):
                 sys.exit(1)
             print("PGDMP")
-        elif args[-1] == "SHOW data_directory":
-            print(pgdata)
         else:
-            assert "psql" in args
-            print(Path("schema").read_text())
+            assert program == "psql", args
+            print(pgdata if options[-1] == "SHOW data_directory" else Path("schema").read_text())
 elif args[:2] == ["inspect", "--format"]:
     print("sha256:" + "0" * 64)
 elif args[0] == "inspect":
@@ -221,6 +255,7 @@ elif args[:2] == ["image", "inspect"]:
     else:
         sys.exit(1)
 elif args[0] == "cp":
+    assert args[-2:] == ["app-container:/data/files/.", "-"], args
     subprocess.run(["tar", "-cf", "-", bind_source.name], check=True)
 elif args[0] == "login":
     assert auth and sys.stdin.read() == "temporary-token\n"
@@ -266,6 +301,7 @@ class ProductionDeploymentTest(unittest.TestCase):
             "SSH_ORIGINAL_COMMAND": command,
             "WEKNORA_DEPLOY_DIR": str(self.root),
             "TEST_MODE": mode,
+            "TEST_IMAGES": json.dumps(IMAGES),
             **settings,
         }
         return subprocess.run(["bash", SCRIPT], env=env, input=stdin, capture_output=True, text=True, check=False)
@@ -278,21 +314,29 @@ class ProductionDeploymentTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.state / "interrupted").exists())
         overlay = (self.state / "compose.yml").read_text()
-        self.assertEqual(overlay.count("@sha256:"), 3)
         self.assertIn("AUTO_MIGRATE: 'true'", overlay)
         self.assertIn("AUTO_RECOVER_DIRTY: 'false'", overlay)
         backup, = self.state.glob("backup-*")
+        candidate = backup / "candidate.yml"
+        self.assertEqual(overlay, candidate.read_text())
         self.assertTrue((backup / "config/config.yaml").is_file())
         self.assertTrue((backup / "postgres.dump").read_bytes().startswith(b"PGDMP"))
         self.assertIn(b"file data", gzip.decompress((backup / "files.tar.gz").read_bytes()))
         commands = self.commands().splitlines()
         pull_indices = [index for index, command in enumerate(commands) if command.startswith("pull|")]
         self.assertEqual([commands[index] for index in pull_indices], [
-            f"pull|--platform|linux/amd64|ghcr.io/a1364702/weknora-{name}@{digest}" for name, digest in DIGESTS.items()
+            f"pull|--platform|linux/amd64|{image}" for image in IMAGES.values()
         ])
         stop_index = next(index for index, command in enumerate(commands) if command.endswith("|stop|frontend|app"))
-        self.assertLess(max(pull_indices), stop_index)
-        self.assertLess(next(i for i, command in enumerate(commands) if command.endswith("|config|--format|json")), stop_index)
+        renders = [index for index, command in enumerate(commands) if command.endswith("|config|--format|json")]
+        self.assertEqual(len(renders), 2)
+        for index in renders:
+            options = commands[index].split("|")
+            files = [self.root / value for option, value in zip(options, options[1:]) if option == "-f"]
+            self.assertEqual(files[-1].resolve(), candidate.resolve())
+        self.assertLess(renders[0], min(pull_indices))
+        self.assertLess(max(pull_indices), renders[1])
+        self.assertLess(renders[1], stop_index)
         network_checks = [index for index, command in enumerate(commands) if command == "network|inspect|test_net"]
         self.assertEqual(len(network_checks), 2)
         self.assertLess(network_checks[0], min(pull_indices))
