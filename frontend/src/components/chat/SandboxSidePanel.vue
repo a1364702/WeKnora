@@ -109,6 +109,7 @@ import PanelResizeHandle from '@/components/PanelResizeHandle.vue'
 import { useChatResourcesStore } from '@/stores/chatResources'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
 import type { SessionArtifactItem } from '@/utils/sessionArtifacts'
+import { supportsRemoteSandboxDesktop } from '@/utils/composerExecution'
 
 const props = withDefaults(
   defineProps<{
@@ -157,7 +158,7 @@ const desktopTabVisible = computed(() => {
   if (!sandboxConfigsReady.value) return false
   const cfg = chatResources.sandboxConfigs.find((item) => item.id === configId)
   if (!cfg) return true
-  return Boolean(cfg.config?.desktop_enabled)
+  return supportsRemoteSandboxDesktop(cfg)
 })
 
 const tabs = computed(() => {
@@ -179,8 +180,8 @@ const desktopMounted = ref(false)
 const desktopRef = ref<{ start?: () => void } | null>(null)
 
 watch(
-  () => [panel?.visible.value, panel?.activeTab.value] as const,
-  ([visible, tab]) => {
+  () => [panel?.visible.value, panel?.activeTab.value, desktopTabVisible.value] as const,
+  ([visible, tab, desktopAvailable]) => {
     if (!visible) {
       // Drop the lazy-mount flags so reopening on Files does not remount
       // either panel (which would connect and refresh TTL).
@@ -193,7 +194,7 @@ watch(
       void nextTick(() => terminalRef.value?.focus?.())
       return
     }
-    if (tab === 'desktop' && desktopTabVisible.value) {
+    if (tab === 'desktop' && desktopAvailable) {
       // Same as the terminal tab: mount runs a lookup-only connect. A
       // running sandbox attaches; paused or missing stays on the overlay
       // until the user confirms. Opening the panel must never create or

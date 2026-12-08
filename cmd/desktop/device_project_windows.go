@@ -5,10 +5,12 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -17,60 +19,90 @@ import (
 )
 
 const localProjectReadsAvailable = true
-const projectUnsafeAttributes = windows.FILE_ATTRIBUTE_REPARSE_POINT | windows.FILE_ATTRIBUTE_OFFLINE | windows.FILE_ATTRIBUTE_RECALL_ON_OPEN | windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
 
-// openProjectReadRoot 仅接受固定 NTFS 卷的普通项目目录。路径只用于授权检查，任务始终从保留的目录句柄打开。
+const (
+	projectUnsafeAttributes = windows.FILE_ATTRIBUTE_REPARSE_POINT |
+		windows.FILE_ATTRIBUTE_OFFLINE |
+		windows.FILE_ATTRIBUTE_RECALL_ON_OPEN |
+		windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+	projectListScanLimit  = 501 // 限制单次枚举的工作量，包括被过滤的子项。
+	projectListEntryLimit = 100 // 限制回传云端的名称数。
+)
+
+// openProjectReadRoot 为控制台已确认的临时授权保留只读入口，不持久化目录身份。
 func openProjectReadRoot(dir string) (func(string) (string, bool), func(), error) {
+	folder, err := openProjectFolder(dir, "")
+	return folder.read, folder.close, err
+}
+
+// openProjectFolder 仅接受固定 NTFS 卷的普通项目子目录。空身份仅用于首次授权；
+// 恢复持久授权时须传入已记录的身份，防止同路径的新目录继承权限。
+func openProjectFolder(dir, expectedIdentity string) (desktopProjectFolder, error) {
 	denied := errors.New("请选择 Windows 本地 NTFS 上的普通项目子目录")
 	volume := filepath.VolumeName(dir)
 	if len(volume) != 2 || !filepath.IsAbs(dir) || !utf8.ValidString(dir) || strings.Contains(dir, "/") {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
 	dir = strings.TrimSuffix(dir, `\`)
 	if dir == volume {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
+
+	// 不允许授权用户配置目录、用户目录根或受限名称，即便系统允许读取。
 	parts := strings.Split(dir[3:], `\`)
 	if len(parts) < 3 && strings.EqualFold(parts[0], "Users") {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
 	for _, part := range parts {
 		if !validProjectComponent(part) {
-			return nil, nil, denied
+			return desktopProjectFolder{}, denied
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.EqualFold(dir, filepath.Clean(home)) {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
+
 	drive, err := windows.UTF16PtrFromString(volume + `\`)
 	if err != nil || windows.GetDriveType(drive) != windows.DRIVE_FIXED {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
 	root, err := os.OpenRoot(volume + `\`)
 	if err != nil {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
 	defer root.Close()
 	volumeAnchor, err := root.Open(".")
 	if err != nil {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
 	defer volumeAnchor.Close()
+
 	// 授权目录本身及所有祖先也不能经过重解析，避免先跟随路径再校验。
 	anchorHandle, err := openWindowsProjectChild(windows.Handle(volumeAnchor.Fd()), dir[3:], windows.FILE_DIRECTORY_FILE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
 	if err != nil {
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
 	closeRoot := func() { _ = windows.CloseHandle(anchorHandle) }
+
 	var filesystem [32]uint16
 	var info windows.ByHandleFileInformation
-	if windows.GetVolumeInformationByHandle(anchorHandle, nil, 0, nil, nil, nil, &filesystem[0], uint32(len(filesystem))) != nil || windows.UTF16ToString(filesystem[:]) != "NTFS" ||
-		windows.GetFileInformationByHandle(anchorHandle, &info) != nil || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&projectUnsafeAttributes != 0 ||
+	if windows.GetVolumeInformationByHandle(anchorHandle, nil, 0, nil, nil, nil, &filesystem[0], uint32(len(filesystem))) != nil ||
+		windows.UTF16ToString(filesystem[:]) != "NTFS" ||
+		windows.GetFileInformationByHandle(anchorHandle, &info) != nil ||
+		info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 ||
+		info.FileAttributes&projectUnsafeAttributes != 0 ||
 		!sameProjectHandlePath(anchorHandle, dir) {
 		closeRoot()
-		return nil, nil, denied
+		return desktopProjectFolder{}, denied
 	}
-	return func(name string) (string, bool) {
+	identity := fmt.Sprintf("%08x:%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
+	if expectedIdentity != "" && expectedIdentity != identity {
+		closeRoot()
+		return desktopProjectFolder{}, errors.New("项目目录的身份已变化，请重新授权")
+	}
+
+	// 读取只接受同卷的单链接文本；先查句柄元数据，再检查实际读到的内容。
+	read := func(name string) (string, bool) {
 		if !validProjectReadPath(name) {
 			return "", false
 		}
@@ -82,14 +114,18 @@ func openProjectReadRoot(dir string) (func(string) (string, bool), func(), error
 		}
 		file := os.NewFile(uintptr(handle), "project text")
 		defer file.Close()
+
 		var opened windows.ByHandleFileInformation
 		fileType, err := windows.GetFileType(handle)
-		if err != nil || fileType != windows.FILE_TYPE_DISK || windows.GetFileInformationByHandle(handle, &opened) != nil ||
-			opened.FileAttributes&(projectUnsafeAttributes|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 || opened.NumberOfLinks != 1 ||
-			opened.VolumeSerialNumber != info.VolumeSerialNumber || opened.FileSizeHigh != 0 || opened.FileSizeLow > localProjectTextLimit ||
+		if err != nil || fileType != windows.FILE_TYPE_DISK ||
+			windows.GetFileInformationByHandle(handle, &opened) != nil ||
+			opened.FileAttributes&(projectUnsafeAttributes|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+			opened.NumberOfLinks != 1 || opened.VolumeSerialNumber != info.VolumeSerialNumber ||
+			opened.FileSizeHigh != 0 || opened.FileSizeLow > localProjectTextLimit ||
 			!sameProjectHandlePath(handle, dir+`\`+relative) {
 			return "", false
 		}
+
 		data, err := io.ReadAll(io.LimitReader(file, localProjectTextLimit+1))
 		if err != nil || len(data) > localProjectTextLimit || !utf8.Valid(data) || bytes.IndexFunc(data, func(value rune) bool {
 			return unicode.IsControl(value) && value != '\n' && value != '\r' && value != '\t'
@@ -98,7 +134,67 @@ func openProjectReadRoot(dir string) (func(string) (string, bool), func(), error
 			return "", false
 		}
 		return string(data), true
-	}, closeRoot, nil
+	}
+
+	// 枚举只返回符合策略的直接子项名称，不递归、不读内容、不跟随链接。
+	list := func(name string) ([]desktopFolderEntry, bool, bool) {
+		if name != "." && !validProjectReadPath(name) {
+			return nil, false, false
+		}
+		relative := filepath.FromSlash(name)
+		var handle windows.Handle
+		var err error
+		if name == "." {
+			// 枚举结束时只关闭其副本，不释放后续操作共用的根句柄。
+			process := windows.CurrentProcess()
+			err = windows.DuplicateHandle(process, anchorHandle, process, &handle, 0, false, windows.DUPLICATE_SAME_ACCESS)
+		} else {
+			handle, err = openWindowsProjectChild(anchorHandle, relative, windows.FILE_DIRECTORY_FILE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+		}
+		if err != nil {
+			return nil, false, false
+		}
+		folder := os.NewFile(uintptr(handle), "project directory")
+		defer folder.Close()
+
+		var opened windows.ByHandleFileInformation
+		if windows.GetFileInformationByHandle(handle, &opened) != nil ||
+			opened.FileAttributes&projectUnsafeAttributes != 0 ||
+			opened.VolumeSerialNumber != info.VolumeSerialNumber ||
+			!sameProjectHandlePath(handle, filepath.Join(dir, relative)) {
+			return nil, false, false
+		}
+
+		items, err := folder.ReadDir(projectListScanLimit)
+		if err != nil && err != io.EOF {
+			return nil, false, false
+		}
+		entries := make([]desktopFolderEntry, 0)
+		for _, item := range items {
+			if len(item.Name()) > 255 || !validProjectReadPath(item.Name()) || strings.Contains(item.Name(), "/") {
+				continue
+			}
+			stat, err := item.Info()
+			if err != nil {
+				continue
+			}
+			data, ok := stat.Sys().(*syscall.Win32FileAttributeData)
+			if !ok || data.FileAttributes&projectUnsafeAttributes != 0 || (!stat.IsDir() && !stat.Mode().IsRegular()) {
+				continue
+			}
+			if len(entries) == projectListEntryLimit {
+				return entries, true, true
+			}
+			kind := "file"
+			if stat.IsDir() {
+				kind = "directory"
+			}
+			entries = append(entries, desktopFolderEntry{Name: item.Name(), Kind: kind})
+		}
+		return entries, len(items) >= projectListScanLimit, true
+	}
+
+	return desktopProjectFolder{identity: identity, read: read, list: list, close: closeRoot}, nil
 }
 
 func openWindowsProjectChild(parent windows.Handle, name string, options, sharing uint32) (windows.Handle, error) {

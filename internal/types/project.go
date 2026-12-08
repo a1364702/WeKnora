@@ -1,9 +1,20 @@
 package types
 
+import (
+	"strings"
+	"unicode/utf8"
+)
+
 const (
 	ProjectStorageCloud = "cloud"
 	ProjectStorageLocal = "local"
 )
+
+// NormalizeProjectName 统一网页项目和桌面目录项目的名称限制。
+func NormalizeProjectName(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	return name, name != "" && utf8.RuneCountInString(name) <= 255 && !strings.ContainsRune(name, 0)
+}
 
 // Project 保存个人项目的资料。文件存储类型仅记录用户的选择。
 type Project struct {

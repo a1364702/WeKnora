@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -31,21 +32,27 @@ func runDesktopServer(args []string, openURL func(string) error, pairDevice func
 		return true, errors.New("--local-project 需要与 --pair-device 同用，并填写项目 UUID")
 	}
 
-	// 只接收 HTTPS 站点地址；登录凭据应留在网页自己的登录流程中。
+	// 仅本机测试允许直连环回 HTTP，配对和其他服务器仍要求 HTTPS。
 	if strings.ContainsAny(*server, `\?#`) {
-		return true, errors.New("请输入 HTTPS 服务器地址，地址中不能含反斜杠、查询参数或片段")
+		return true, errors.New("服务器地址不能含反斜杠、查询参数或片段")
 	}
 	target, parseErr := url.Parse(*server)
-	if parseErr != nil || target.Scheme != "https" || target.Hostname() == "" || target.User != nil {
-		return true, errors.New("请输入不带用户名和密码的 HTTPS 服务器地址")
+	if parseErr != nil || target.Hostname() == "" || target.User != nil {
+		return true, errors.New("请输入不带用户名和密码的服务器地址")
+	}
+	if target.Scheme != "https" {
+		address, addressErr := netip.ParseAddr(target.Hostname())
+		if *pair || target.Scheme != "http" || addressErr != nil || !address.IsLoopback() || address.Zone() != "" {
+			return true, errors.New("服务器须使用 HTTPS；仅本机测试可使用环回 IP 的 HTTP 地址")
+		}
 	}
 	if *pair {
 		return true, pairDevice(target, strings.ToLower(*project))
 	}
 
-	// 复用 Wails 使用的 github.com/pkg/browser（BSD-2-Clause），保留网页原始站点和登录流程。
+	// 地址校验供云端窗口和系统浏览器共用，具体打开方式由桌面入口决定。
 	if err := openURL(target.String()); err != nil {
-		return true, fmt.Errorf("打开系统浏览器失败：%w", err)
+		return true, fmt.Errorf("打开服务器失败：%w", err)
 	}
 	return true, nil
 }

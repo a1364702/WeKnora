@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -49,8 +50,8 @@ func (r *sessionRepository) GetProject(ctx context.Context, tenantID uint64, use
 // SetSessionProject 只移动本人普通网页会话。移动不改变会话的最近活动时间。
 func (r *sessionRepository) SetSessionProject(ctx context.Context, tenantID uint64, userID, sessionID string, projectID *string) error {
 	query := r.db.WithContext(ctx).Model(&types.Session{}).
-		Where("id = ? AND tenant_id = ? AND user_id = ? AND kind = ''", sessionID, tenantID, userID)
-	result := projectWebSessions(query, "sessions").UpdateColumn("project_id", projectID)
+		Where("id = ? AND tenant_id = ? AND user_id = ?", sessionID, tenantID, userID)
+	result := query.Where(OrdinaryProjectSessionSQL("sessions")).UpdateColumn("project_id", projectID)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -60,11 +61,13 @@ func (r *sessionRepository) SetSessionProject(ctx context.Context, tenantID uint
 	return nil
 }
 
-// projectWebSessions 排除 API、嵌入、IM 和内部会话。旧网页会话可能没有来源标记，
-// 因此仍检查描述与历史 IM 绑定；调用方必须另行精确限制空间和用户。
-func projectWebSessions(query *gorm.DB, table string) *gorm.DB {
-	return query.Where(table+".owner_auth_source IN ('', ?)", types.AuthSourceWeb).
-		Where("("+table+".description IS NULL OR ("+table+".description NOT LIKE ? AND "+table+".description NOT LIKE ?))",
-			types.EmbedSessionMarkerPrefix+"%", types.SkillMaintenanceSessionMarker+"%").
-		Where("NOT EXISTS (SELECT 1 FROM im_channel_sessions AS project_ics WHERE project_ics.session_id = " + table + ".id)")
+// OrdinaryProjectSessionSQL 供项目列表、会话移动与设备任务共用。旧网页会话可能没有来源标记，
+// 所以仍排除带内部标记或历史 IM 绑定的会话。table 仅接受调用方代码中的静态别名；归属须另行精确匹配。
+func OrdinaryProjectSessionSQL(table string) string {
+	return fmt.Sprintf(`%[1]s.kind = '' AND %[1]s.deleted_at IS NULL AND %[1]s.owner_auth_source IN ('', '%[2]s')
+		AND ( %[1]s.description IS NULL OR (
+			substr(%[1]s.description, 1, length('%[3]s')) <> '%[3]s'
+			AND substr(%[1]s.description, 1, length('%[4]s')) <> '%[4]s'))
+		AND NOT EXISTS (SELECT 1 FROM im_channel_sessions AS project_ics WHERE project_ics.session_id = %[1]s.id)`,
+		table, types.AuthSourceWeb, types.EmbedSessionMarkerPrefix, types.SkillMaintenanceSessionMarker)
 }

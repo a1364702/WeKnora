@@ -105,6 +105,10 @@ type Session struct {
 	UserID string `json:"user_id,omitempty" gorm:"type:varchar(512);index"`
 	// ProjectID 是普通网页会话所属的项目；未归属时返回 null。
 	ProjectID *string `json:"project_id" gorm:"type:varchar(36);index"`
+	// ExecutionTarget 恢复普通网页会话的输入区模式；旧会话的空值表示普通聊天。
+	ExecutionTarget string `json:"execution_target,omitempty" gorm:"type:varchar(16);not null;default:''" enums:"ordinary,local,cloud"`
+	// ExecutionDeviceID 记录网页端显式选择的电脑；不授予执行或文件权限。
+	ExecutionDeviceID string `json:"execution_device_id,omitempty" gorm:"type:varchar(36);not null;default:''"`
 	// OwnerAuthSource records, server-side, how UserID was authenticated when
 	// the session was created or its owner first bound (AuthSource*).
 	// Per-user sandbox allocation reads it; client input never sets it

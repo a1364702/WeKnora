@@ -19,6 +19,16 @@ type CreateSessionRequest struct {
 	ProjectDir string `json:"project_dir,omitempty"`
 	// ProjectID 可指定当前用户在当前空间下的项目，仅普通网页会话支持。
 	ProjectID *string `json:"project_id,omitempty"`
+	// ExecutionTarget 保存输入区模式，不会启动任务。
+	ExecutionTarget string `json:"execution_target,omitempty" enums:"ordinary,local,cloud"`
+	// ExecutionDeviceID 只在本机模式下记录网页端选择的设备，不授予访问权限。
+	ExecutionDeviceID string `json:"execution_device_id,omitempty"`
+}
+
+// setSessionExecutionRequest 只更新输入区偏好，与标题更新和实际任务请求分开。
+type setSessionExecutionRequest struct {
+	Target   string `json:"execution_target" binding:"required"` // 输入区模式；必填，清除设备选择时也需明确提交。
+	DeviceID string `json:"execution_device_id"`                 // 本机模式下的网页端设备选择；空值表示不固定设备。
 }
 
 // GenerateTitleRequest defines the request structure for generating a session title

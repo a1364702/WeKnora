@@ -77,9 +77,10 @@ var versionedSQLiteColumns = map[string][]string{
 	"sessions": {
 		"kind",
 		"parent_session_id", "forked_from_message_id", "fork_bootstrap", // 000097
-		"sandbox_config_tenant_id", // 000027
-		"host_workspace_dir",       // 000029
-		"owner_auth_source",        // 000046
+		"sandbox_config_tenant_id",                // 000027
+		"host_workspace_dir",                      // 000029
+		"owner_auth_source",                       // 000046
+		"execution_target", "execution_device_id", // 000070
 	},
 	"session_sandbox_assignments": {"released_at", "cleanup_due_at"}, // 000047
 	"tenant_invitations":          {"token", "accepted_count"},       // 000054
@@ -110,7 +111,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 68
+const expectedSQLiteMigrationVersion = 70
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -125,6 +126,13 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	require.False(t, dirty)
 	require.True(t, sqliteTableExists(t, db, "local_project_bindings"))
 	require.True(t, sqliteTableExists(t, db, "local_project_read_jobs"))
+	require.True(t, sqliteTableExists(t, db, "local_project_scoped_jobs"))
+	require.True(t, sqliteColumnExists(t, db, "local_project_bindings", "native_authorized"))
+	require.True(t, sqliteColumnExists(t, db, "desktop_devices", "login_token_id"))
+	for _, column := range []string{"session_id", "operation", "entries", "truncated"} {
+		require.True(t, sqliteColumnExists(t, db, "local_project_scoped_jobs", column), column)
+		require.False(t, sqliteColumnExists(t, db, "local_project_read_jobs", column), column)
+	}
 
 	for _, table := range versionedSQLiteTables {
 		require.Truef(t, sqliteTableExists(t, db, table), "SQLite migrations must create table %s", table)

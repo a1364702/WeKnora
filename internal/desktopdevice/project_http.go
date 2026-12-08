@@ -3,27 +3,68 @@ package desktopdevice
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
-const maxReadContentBytes = 64 << 10
+const (
+	maxReadContentBytes = 64 << 10
+	maxDirectoryEntries = 100
+)
 
-// BindProject 将当前设备绑定到其账号和空间下的本地项目。
+// CreateFolderProject 接收已登录桌面端的项目登记请求。设备先持久化目录授权，服务端只登记项目和对应的授权代次。
+func (handler *Handler) CreateFolderProject(ctx *gin.Context) {
+	credential, ok := deviceCredential(ctx)
+	if !ok {
+		return
+	}
+
+	var project folderProjectSpec
+	if !decodeDeviceRequest(ctx, &project) {
+		return
+	}
+	name, valid := types.NormalizeProjectName(project.Name)
+	if !valid || !isCanonicalFolderID(project.ProjectID) || !isCanonicalFolderID(project.BindingID) {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid folder project request"})
+		return
+	}
+	project.Name = name
+
+	created, err := handler.devices.createFolderProject(ctx.Request.Context(), credential, project)
+	if err != nil {
+		deviceError(ctx, err)
+		return
+	}
+
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	readResponse(ctx, status, gin.H{
+		"project_id": project.ProjectID,
+		"binding_id": project.BindingID,
+	})
+}
+
+// BindProject 绑定当前设备。登录设备在本机持久授权后提交绑定代次；旧客户端请求仍返回 204。
 func (h *Handler) BindProject(c *gin.Context) {
 	credential, ok := deviceCredential(c)
 	if !ok {
 		return
 	}
 	var input struct {
-		ProjectID string `json:"project_id"` // 本机已授权目录对应的项目 ID。
+		ProjectID string          `json:"project_id"` // 本机已授权目录对应的项目 ID。
+		BindingID json.RawMessage `json:"binding_id"` // 登录设备提交的本机持久授权代次；缺省不协商元数据。
 	}
 	if !decodeReadRequest(c, &input, 4<<10) {
 		return
@@ -32,11 +73,32 @@ func (h *Handler) BindProject(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.devices.bindProject(c.Request.Context(), credential, projectID); err != nil {
+	var bindingID string
+	if input.BindingID != nil {
+		if json.Unmarshal(input.BindingID, &bindingID) != nil || !isCanonicalBindingID(bindingID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid binding id"})
+			return
+		}
+	}
+	if err := h.devices.bindProject(c.Request.Context(), credential, projectID, bindingID); err != nil {
 		deviceError(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	if bindingID == "" {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	readResponse(c, http.StatusOK, gin.H{"binding_id": bindingID})
+}
+
+func isCanonicalFolderID(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id.Version() == 4 && id.String() == value
+}
+
+func isCanonicalBindingID(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id != uuid.Nil && id.String() == value
 }
 
 // GetProjectBinding 返回当前网页用户的本地项目绑定；从未绑定或已解绑时返回 null。
@@ -66,51 +128,104 @@ func (h *Handler) UnbindProject(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// SubmitRead 只接受网页用户明确提交的一个相对文件名。
+// SubmitRead 只接受网页用户明确提交的一个只读操作；会话范围不会回落到项目范围。
 func (h *Handler) SubmitRead(c *gin.Context) {
 	projectID, ok := readID(c, c.Param("id"), errProjectNotFound)
 	if !ok {
 		return
 	}
 	var input struct {
-		Path string `json:"path"` // 使用斜杠分段的项目内相对文件名。
+		Path      string          `json:"path"`       // 项目相对路径；列表根目录使用 .。
+		Operation *readOperation  `json:"operation"`  // 缺省为兼容旧接口的单文件读取。
+		SessionID json.RawMessage `json:"session_id"` // 缺省仅归项目；显式值必须是当前项目的普通会话。
+		DeviceID  json.RawMessage `json:"device_id"`  // 提交时预期的设备；不匹配时不改投其他设备。
 	}
 	if !decodeReadRequest(c, &input, 8<<10) {
 		return
 	}
-	if !validReadPath(input.Path) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid relative file path"})
+
+	operation := operationRead
+	if input.Operation != nil {
+		operation = *input.Operation
+	}
+	if (operation != operationRead && operation != operationList) ||
+		(!validReadPath(input.Path) && !(operation == operationList && input.Path == ".")) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file operation or relative path"})
 		return
 	}
-	job, err := h.devices.enqueueRead(c.Request.Context(), projectID, input.Path)
+	sessionID, ok := optionalReadID(c, input.SessionID, errSessionNotFound)
+	if !ok {
+		return
+	}
+	deviceID, ok := optionalReadID(c, input.DeviceID, errNotBound)
+	if !ok {
+		return
+	}
+
+	job, err := h.devices.enqueueRead(c.Request.Context(), projectID, deviceID, projectReadJob{
+		Path:      input.Path,
+		Operation: operation,
+		SessionID: sessionID,
+	})
 	if err != nil {
-		deviceError(c, err)
+		projectJobError(c, err)
 		return
 	}
 	readResponse(c, http.StatusCreated, job)
 }
 
-// ListReads 返回有权查看的本地项目最近 20 条读取记录和成功结果。
+// ListReads 返回当前会话或无会话范围内的最近 20 条记录，两个范围互不相交。
 func (h *Handler) ListReads(c *gin.Context) {
 	projectID, ok := readID(c, c.Param("id"), errProjectNotFound)
 	if !ok {
 		return
 	}
-	jobs, err := h.devices.listReads(c.Request.Context(), projectID)
+	var sessionID string
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil {
-		deviceError(c, err)
+		projectJobError(c, errSessionNotFound)
+		return
+	}
+	if values, present := query["session_id"]; present {
+		if len(values) != 1 {
+			projectJobError(c, errSessionNotFound)
+			return
+		}
+		if sessionID, ok = readID(c, values[0], errSessionNotFound); !ok {
+			return
+		}
+	}
+	jobs, err := h.devices.listReads(c.Request.Context(), projectID, sessionID)
+	if err != nil {
+		projectJobError(c, err)
 		return
 	}
 	readResponse(c, http.StatusOK, jobs)
 }
 
-// ClaimRead 一次领取一个当前设备所绑定项目的未过期任务，无任务时返回 204。
+// ClaimRead 一次领取一个当前设备支持的未过期任务；旧设备未声明能力时只能领取读取任务。
 func (h *Handler) ClaimRead(c *gin.Context) {
 	credential, ok := deviceCredential(c)
-	if !ok || !decodeReadRequest(c, &struct{}{}, 4<<10) {
+	var input struct {
+		Operations []readOperation `json:"operations"` // 缺省为旧客户端的读取能力，不领取目录列表。
+	}
+	if !ok || !decodeReadRequest(c, &input, 4<<10) {
 		return
 	}
-	job, err := h.devices.claimRead(c.Request.Context(), credential)
+	if input.Operations == nil {
+		input.Operations = []readOperation{operationRead}
+	}
+	if len(input.Operations) == 0 || len(input.Operations) > 2 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device operations"})
+		return
+	}
+	for _, operation := range input.Operations {
+		if operation != operationRead && operation != operationList {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device operations"})
+			return
+		}
+	}
+	job, err := h.devices.claimRead(c.Request.Context(), credential, input.Operations)
 	if err != nil {
 		deviceError(c, err)
 		return
@@ -122,7 +237,7 @@ func (h *Handler) ClaimRead(c *gin.Context) {
 	readResponse(c, http.StatusOK, job)
 }
 
-// FinishRead 只接受原设备在期限内交付的结果，失败时不保存客户端详情。
+// FinishRead 校验原任务的结果类型；目录结果仅接受有界的直接子项元数据。
 func (h *Handler) FinishRead(c *gin.Context) {
 	credential, ok := deviceCredential(c)
 	if !ok {
@@ -132,10 +247,7 @@ func (h *Handler) FinishRead(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input struct {
-		Status  string  `json:"status"`  // completed 或 failed。
-		Content *string `json:"content"` // 成功读取的文本，最多 64 KiB。
-	}
+	var input readResult
 	// 一个正文字符最多可占六个 JSON 字节，例如被转义的换行。
 	if !decodeReadRequest(c, &input, 6*maxReadContentBytes+4096) {
 		return
@@ -149,10 +261,27 @@ func (h *Handler) FinishRead(c *gin.Context) {
 		return
 	}
 	if input.Status == "failed" {
-		input.Content = nil
+		input = readResult{Status: "failed"}
+	} else if input.Entries != nil || input.Truncated != nil {
+		// 目录结果只接受单层名称；必须显式区分空目录和未返回列表。
+		if input.Content != nil || input.Entries == nil || input.Truncated == nil || len(*input.Entries) > maxDirectoryEntries {
+			projectJobError(c, errInvalidJobResult)
+			return
+		}
+		names := make(map[string]struct{}, len(*input.Entries))
+		for _, entry := range *input.Entries {
+			_, duplicate := names[entry.Name]
+			if duplicate || strings.ContainsRune(entry.Name, '/') || !validReadPath(entry.Name) ||
+				(entry.Kind != "file" && entry.Kind != "directory") {
+				projectJobError(c, errInvalidJobResult)
+				return
+			}
+			names[entry.Name] = struct{}{}
+		}
 	}
-	if err := h.devices.finishRead(c.Request.Context(), credential, jobID, input.Status, input.Content); err != nil {
-		deviceError(c, err)
+
+	if err := h.devices.finishRead(c.Request.Context(), credential, jobID, input); err != nil {
+		projectJobError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -161,10 +290,33 @@ func (h *Handler) FinishRead(c *gin.Context) {
 func readID(c *gin.Context, raw string, missing error) (string, bool) {
 	id, err := uuid.Parse(raw)
 	if err != nil {
-		deviceError(c, missing)
+		projectJobError(c, missing)
 		return "", false
 	}
 	return id.String(), true
+}
+
+func optionalReadID(c *gin.Context, raw json.RawMessage, missing error) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		projectJobError(c, missing)
+		return "", false
+	}
+	return readID(c, value, missing)
+}
+
+func projectJobError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, errSessionNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": errSessionNotFound.Error()})
+	case errors.Is(err, errInvalidJobResult):
+		c.JSON(http.StatusBadRequest, gin.H{"error": errInvalidJobResult.Error()})
+	default:
+		deviceError(c, err)
+	}
 }
 
 func readResponse(c *gin.Context, status int, data any) {
@@ -178,7 +330,8 @@ func decodeReadRequest(c *gin.Context, target any, limit int64) bool {
 	raw = bytes.TrimSpace(raw)
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err != nil || len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) || decoder.Decode(target) != nil || decoder.Decode(new(any)) != io.EOF {
+	if err != nil || len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) ||
+		decoder.Decode(target) != nil || decoder.Decode(new(any)) != io.EOF {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid local project request"})
 		return false
 	}

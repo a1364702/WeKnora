@@ -225,12 +225,14 @@ func (h *Handler) CreateSession(c *gin.Context) {
 
 	// Create session object with base properties
 	createdSession := &types.Session{
-		TenantID:         tenantID.(uint64),
-		Kind:             request.Kind,
-		Title:            request.Title,
-		Description:      types.SanitizeClientSessionDescription(request.Description, ""),
-		HostWorkspaceDir: hostDir,
-		ProjectID:        request.ProjectID,
+		TenantID:          tenantID.(uint64),
+		Kind:              request.Kind,
+		Title:             request.Title,
+		Description:       types.SanitizeClientSessionDescription(request.Description, ""),
+		HostWorkspaceDir:  hostDir,
+		ProjectID:         request.ProjectID,
+		ExecutionTarget:   request.ExecutionTarget,
+		ExecutionDeviceID: request.ExecutionDeviceID,
 	}
 	// Attach the calling user as the session owner when available.
 	// API-key callers scope sessions per external user when configured;
@@ -244,7 +246,7 @@ func (h *Handler) CreateSession(c *gin.Context) {
 	createdSession, err := h.sessionService.CreateSession(ctx, createdSession)
 	if err != nil {
 		var appErr *errors.AppError
-		if request.ProjectID != nil && stderrors.As(err, &appErr) {
+		if stderrors.As(err, &appErr) {
 			_ = c.Error(appErr)
 			return
 		}
@@ -429,6 +431,8 @@ func (h *Handler) UpdateSession(c *gin.Context) {
 
 	session.ID = id
 	session.TenantID = tenantID.(uint64)
+	session.ExecutionTarget = ""
+	session.ExecutionDeviceID = ""
 
 	// Call service to update session
 	if err := h.sessionService.UpdateSession(ctx, &session); err != nil {
@@ -456,6 +460,37 @@ func (h *Handler) UpdateSession(c *gin.Context) {
 		"success": true,
 		"data":    updatedSession,
 	})
+}
+
+// SetSessionExecution 保存本人普通网页会话的输入区偏好；不用旧版标题接口，避免混合版本误改标题。
+func (handler *Handler) SetSessionExecution(ginContext *gin.Context) {
+	var request setSessionExecutionRequest
+	if err := ginContext.ShouldBindJSON(&request); err != nil {
+		_ = ginContext.Error(errors.NewBadRequestError(err.Error()))
+		return
+	}
+
+	ctx := ginContext.Request.Context()
+	session := &types.Session{
+		ID:                ginContext.Param("id"),
+		TenantID:          types.MustTenantIDFromContext(ctx),
+		ExecutionTarget:   request.Target,
+		ExecutionDeviceID: request.DeviceID,
+	}
+	if err := handler.sessionService.UpdateSession(ctx, session); err != nil {
+		var appErr *errors.AppError
+		switch {
+		case stderrors.Is(err, errors.ErrSessionNotFound):
+			_ = ginContext.Error(errors.NewNotFoundError(err.Error()))
+		case stderrors.As(err, &appErr):
+			_ = ginContext.Error(appErr)
+		default:
+			_ = ginContext.Error(errors.NewInternalServerError("Could not save execution target"))
+		}
+		return
+	}
+
+	ginContext.JSON(http.StatusOK, gin.H{"success": true, "data": request})
 }
 
 // DeleteSession godoc

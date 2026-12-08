@@ -44,8 +44,25 @@
                 </transition>
             </div>
             <div class="create-chat-composer">
-                <ProjectPicker class="composer-project-picker" v-model="selectedProjectId" />
-                <div v-if="hostSandboxEnabled" class="project-dir-bar">
+                <ComposerExecution :model-value="executionMode" :device-id="executionDeviceId" :project-id="localProjectId"
+                    :submit-local-task="sendLocalTask" :disabled="creatingSession || projectBusy"
+                    @target-change="selectExecution" @busy="localBusy = $event">
+                    <ProjectPicker v-model="selectedProjectId" :disabled="localBusy || creatingSession"
+                        @project-change="selectedProject = $event" @desktop-project="selectExecution('local', '')"
+                        @busy="projectBusy = $event" />
+                    <template #cloud>
+                        <p v-if="!cloudConfig" class="cloud-target-hint" role="status">{{ $t('projects.execution.cloudUnavailable') }}</p>
+                        <div v-else class="cloud-target-actions">
+                            <span>{{ cloudConfig.name }}</span>
+                            <t-button theme="primary" size="small" :disabled="projectBusy" :loading="creatingSession" @click="openCloudSession">
+                                {{ $t('projects.execution.openCloud') }}
+                            </t-button>
+                        </div>
+                        <t-button v-if="cloudSupported && !cloudConfig && auth.hasRole('admin')" size="small" variant="text"
+                            @click="uiStore.openSettings('sandbox')">{{ $t('projects.execution.sandboxSettings') }}</t-button>
+                    </template>
+                </ComposerExecution>
+                <div v-if="hostSandboxEnabled && executionMode === 'ordinary'" class="project-dir-bar">
                     <button type="button" class="project-dir-bar__btn"
                         :class="{ 'is-bound': !!selectedProjectDir, 'is-picking': pickingProjectDir }"
                         :disabled="pickingProjectDir" :title="selectedProjectDir || $t('createChat.openProject')"
@@ -58,7 +75,8 @@
                     <button v-if="selectedProjectDir" type="button" class="project-dir-bar__clear"
                         :aria-label="$t('createChat.clearProject')" @click="clearProjectDir">×</button>
                 </div>
-                <InputField ref="inputFieldRef" @send-msg="sendMsg"></InputField>
+                <InputField v-show="executionMode === 'ordinary'" ref="inputFieldRef"
+                    :composer-locked="creatingSession || projectBusy" @send-msg="sendMsg"></InputField>
             </div>
         </div>
     </div>
@@ -75,7 +93,12 @@ import { ref, watch, onMounted, nextTick, computed } from 'vue';
 import ContextualGuide from '@/components/ContextualGuide.vue';
 import InputField from '@/components/Input-field.vue';
 import ProjectPicker from '@/components/ProjectPicker.vue';
-import { createSessions } from "@/api/chat/index";
+import ComposerExecution from '@/components/chat/ComposerExecution.vue';
+import { useCloudComputer } from '@/composables/useCloudComputer';
+import { createSessions, type SessionExecutionTarget } from "@/api/chat/index";
+import { submitLocalProjectTask, type LocalProjectTask } from '@/api/local-projects';
+import type { Project } from '@/api/projects';
+import { firstLocalTaskDrafts, localTaskDraftKey } from '@/utils/composerExecution';
 import { pickHostProjectDir } from '@/utils/desktopProjectDir';
 import { projectDirBasename, shouldRenderHostProjectSettings, withOptionalProjectDir } from '@/utils/hostWorkspace';
 import { getSuggestedQuestions } from "@/api/agent/index";
@@ -114,12 +137,32 @@ const hostSandboxEnabled = computed(() =>
 );
 const selectedProjectDir = ref('');
 const selectedProjectId = ref('');
+const selectedProject = ref<Project>();
+const executionMode = ref<SessionExecutionTarget>('ordinary');
+const executionDeviceId = ref('');
+const { config: cloudConfig, supported: cloudSupported } = useCloudComputer(executionMode);
+const localProjectId = computed(() => {
+    const project = selectedProject.value;
+    if (project?.storage_mode === 'local' && project.id === selectedProjectId.value) return selectedProjectId.value;
+});
+const creatingSession = ref(false);
+const localBusy = ref(false);
+const projectBusy = ref(false);
+
 watch(() => route.query.project, value => {
     selectedProjectId.value = typeof value === 'string' ? value : '';
 }, { immediate: true });
 watch([() => auth.user?.id, () => auth.effectiveTenantId], () => {
     selectedProjectId.value = '';
+    selectedProject.value = undefined;
+    executionMode.value = 'ordinary';
+    executionDeviceId.value = '';
 }, { flush: 'sync' });
+
+function selectExecution(mode: SessionExecutionTarget, deviceId: string) {
+    executionMode.value = mode;
+    executionDeviceId.value = deviceId;
+}
 const pickingProjectDir = ref(false);
 
 const showChatContextualGuide = computed(() => {
@@ -249,6 +292,7 @@ const inputFieldRef = ref();
 // The suggestion's source rides with this send to the new session's first
 // request, so the agent searches it before answering.
 const handleSuggestedQuestionClick = (item: SuggestedQuestion) => {
+    if (executionMode.value !== 'ordinary') return;
     inputFieldRef.value?.triggerSend(item.question, { questionOrigin: questionOriginFromSuggestion(item) });
 };
 
@@ -257,6 +301,7 @@ const sendMsg = (value: string, modelId: string, mentionedItems: any[], imageFil
 }
 
 async function createNewSession(value: string, modelId: string, mentionedItems: any[] = [], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) {
+    if (executionMode.value !== 'ordinary' || creatingSession.value || localBusy.value || projectBusy.value) return;
     const selectedKbs = settingsStore.settings.selectedKnowledgeBases || [];
     const selectedFiles = settingsStore.settings.selectedFiles || [];
 
@@ -273,6 +318,7 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
         allowed_tools: settingsStore.agentConfig.allowedTools
     };
 
+    creatingSession.value = true;
     try {
         if (selectedProjectId.value) sessionData.project_id = selectedProjectId.value;
         const expectedUserId = auth.user?.id;
@@ -289,10 +335,19 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
     } catch (error) {
         console.error('[createChat] Create session error:', error);
         MessagePlugin.error(t('createChat.messages.createError'));
+    } finally {
+        creatingSession.value = false;
     }
 }
 
 const navigateToSession = async (sessionId: string, value: string, modelId: string, mentionedItems: any[], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) => {
+    addSessionToMenu(sessionId);
+    usemenuStore.changeIsFirstSession(true);
+    usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null);
+    await router.push(`/platform/chat/${sessionId}`);
+}
+
+function addSessionToMenu(sessionId: string) {
     const now = new Date().toISOString();
     let obj = {
         title: t('createChat.newSessionTitle'),
@@ -304,10 +359,65 @@ const navigateToSession = async (sessionId: string, value: string, modelId: stri
         updated_at: now
     };
     usemenuStore.updataMenuChildren(obj);
-    usemenuStore.changeIsFirstSession(true);
-    usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null);
-    router.push(`/platform/chat/${sessionId}`);
 }
+
+/** 先建会话再提交本地任务，确保首个任务及后续重试都归属同一会话。 */
+async function startExecutionSession(mode: 'local' | 'cloud', task?: LocalProjectTask) {
+    const expectedUserId = auth.user?.id;
+    const expectedTenantId = auth.effectiveTenantId;
+    const projectId = mode === 'local' ? localProjectId.value : selectedProjectId.value;
+    if (!expectedUserId || !expectedTenantId || creatingSession.value || projectBusy.value) return false;
+    if (executionMode.value !== mode) return false;
+    if (mode === 'local' ? !task || !projectId : !cloudConfig.value) return false;
+
+    const scope = { expectedUserId, expectedTenantId };
+    const origin = router.currentRoute.value;
+    const isCurrent = () =>
+        expectedUserId === auth.user?.id &&
+        expectedTenantId === auth.effectiveTenantId &&
+        router.currentRoute.value === origin;
+
+    creatingSession.value = true;
+    try {
+        const response = await createSessions({
+            project_id: projectId || undefined,
+            execution_target: mode,
+            execution_device_id: executionDeviceId.value || undefined,
+        }, scope);
+        if (!isCurrent()) return false;
+        if (!response.data?.id || response.data.execution_target !== mode) {
+            throw new Error('Execution preference was not saved');
+        }
+
+        const sessionId = response.data.id;
+        let jobSubmitted = true;
+        if (task && projectId) {
+            try {
+                await submitLocalProjectTask(projectId, sessionId, task, scope);
+            } catch {
+                if (isCurrent()) {
+                    // 会话已创建：仅保留草稿，由用户在原会话中显式重试。
+                    firstLocalTaskDrafts.set(localTaskDraftKey(scope, sessionId, projectId), task);
+                    MessagePlugin.error(t('projects.localRead.requestFailed'));
+                }
+                jobSubmitted = false;
+            }
+        }
+
+        if (!isCurrent()) return false;
+        addSessionToMenu(sessionId);
+        await router.push({ name: 'chat', params: { chatid: sessionId } });
+        return jobSubmitted;
+    } catch {
+        if (isCurrent() && mode === 'cloud') MessagePlugin.error(t('createChat.messages.createError'));
+        return false;
+    } finally {
+        creatingSession.value = false;
+    }
+}
+
+const sendLocalTask = (task: LocalProjectTask) => startExecutionSession('local', task);
+const openCloudSession = () => startExecutionSession('cloud');
 
 const handleKBEditorSuccess = (kbId: string) => {
     navigateToKnowledgeBaseList(kbId)
@@ -362,9 +472,8 @@ async function openProjectDir() {
     width: 100%;
 }
 
-.composer-project-picker {
-    padding: 0 8px 8px;
-}
+.cloud-target-hint { margin: 0; color: var(--td-text-color-secondary); font-size: 12px; }
+.cloud-target-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
 .project-dir-bar {
     display: flex;

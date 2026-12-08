@@ -18,6 +18,7 @@ const AUTH_STORAGE_KEYS = [
   'weknora_selected_tenant_id',
   'weknora_selected_tenant_name',
   'weknora_memberships',
+  'weknora_lite_mode',
 ] as const
 
 type AuthSession = {
@@ -28,6 +29,24 @@ type AuthSession = {
 
 let sessionGeneration = 0
 let activeRefresh: { session: AuthSession; promise: Promise<string> } | null = null
+let pendingTeardown: Promise<void> | undefined
+
+type AuthLifecycle = {
+  /** 令牌已写入存储；store 必须核对刷新前的令牌仍属于当前会话。 */
+  refreshed: (previousToken: string | null, token: string, refreshToken: string) => void
+  /** 凭据已清除；若返回原生断开任务，硬跳转会等它完成。 */
+  ended: () => Promise<void> | undefined
+}
+
+let authLifecycle: AuthLifecycle | undefined
+
+/** 即使刷新来自原生 fetch/SSE，也由同一认证 store 更新状态和清理会话。 */
+export function registerAuthLifecycle(lifecycle: AuthLifecycle) {
+  authLifecycle = lifecycle
+  return () => {
+    if (authLifecycle === lifecycle) authLifecycle = undefined
+  }
+}
 
 export class AuthSessionChangedError extends Error {
   constructor() {
@@ -96,14 +115,22 @@ export function isEmbedPage(): boolean {
   return window.location.pathname.startsWith(`${getApiBaseUrl()}/embed/`)
 }
 
-export function redirectToLogin() {
+/** 强制重登需在原生清理结束后跳转，不打断期间建立的新会话。 */
+export function redirectToLogin(): Promise<void> | void {
   if (typeof window === 'undefined') return
   const loginPath = `${getApiBaseUrl()}/login`
   if (window.location.pathname === loginPath) return
   if (isEmbedPage()) return
-  window.location.href = loginPath
+  const generation = sessionGeneration
+  const navigate = () => {
+    if (generation === sessionGeneration) window.location.href = loginPath
+  }
+  // 硬跳转会销毁 JS 队列；先等原生断开，且旧登出不能跳走新会话的页面。
+  if (pendingTeardown) return pendingTeardown.then(navigate)
+  navigate()
 }
 
+/** 正常和强制登出共用；先作废凭据，再通知当前 store 清理会话资源。 */
 export function clearAuthStorage() {
   invalidateAuthRefresh()
   for (const key of AUTH_STORAGE_KEYS) {
@@ -114,11 +141,25 @@ export function clearAuthStorage() {
       // allow callers to reject waiting requests and redirect to login.
     }
   }
+  try {
+    sessionStorage.removeItem('weknora_lite_last_path')
+  } catch {
+    // 清理会话不依赖 sessionStorage 可用。
+  }
+
+  const teardown = authLifecycle?.ended()?.catch(() => {})
+  if (teardown) {
+    pendingTeardown = teardown
+    void teardown.finally(() => {
+      if (pendingTeardown === teardown) pendingTeardown = undefined
+    })
+  }
+  return teardown
 }
 
 export function forceReloginRedirect() {
   clearAuthStorage()
-  redirectToLogin()
+  return redirectToLogin()
 }
 
 async function defaultRefresh(refreshToken: string): Promise<TokenRefreshResult> {
@@ -146,7 +187,7 @@ export async function refreshAccessTokenShared(
       refreshToken: localStorage.getItem('weknora_refresh_token'),
     }
   } catch (error) {
-    forceReloginRedirect()
+    await forceReloginRedirect()
     throw error
   }
 
@@ -171,6 +212,7 @@ export async function refreshAccessTokenShared(
       committing = true
       localStorage.setItem('weknora_token', token)
       if (newRefreshToken) localStorage.setItem('weknora_refresh_token', newRefreshToken)
+      authLifecycle?.refreshed(session.accessToken, token, newRefreshToken)
       return token
     } catch (error) {
       if (error instanceof AuthSessionChangedError) throw error
@@ -185,8 +227,7 @@ export async function refreshAccessTokenShared(
           // Inaccessible storage keeps the existing fail-closed cleanup policy.
         }
       }
-      clearAuthStorage()
-      redirectToLogin()
+      await forceReloginRedirect()
       throw error
     } finally {
       // An old attempt must never release a replacement session's refresh lock.

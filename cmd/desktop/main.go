@@ -151,7 +151,7 @@ window.addEventListener('mousedown',function(e){
 document.addEventListener('click',function(e){
   var el=e.target;
   while(el&&el.tagName!=='A')el=el.parentElement;
-  if(!el||!el.href)return;
+  if(!el||!el.href||el.origin===window.location.origin)return;
   var href=el.href;
   if(href.indexOf('http://')===0||href.indexOf('https://')===0){
     if(window.runtime&&window.runtime.BrowserOpenURL){
@@ -189,7 +189,19 @@ func ensureDesktopLiteEdition() {
 
 func main() {
 	// 远程模式在 Lite 的配置、凭据和 Wails 初始化前分流。
-	if handled, err := runDesktopServer(os.Args[1:], browser.OpenURL, runDesktopPairing); handled {
+	args := os.Args[1:]
+	if len(args) == 0 {
+		if server := configuredCloudServer(); server != "" {
+			args = []string{"--server", server}
+		}
+	}
+
+	// 支持本机目录授权的平台使用云端窗口，其余平台仍交给系统浏览器。
+	openServer := browser.OpenURL
+	if localProjectReadsAvailable {
+		openServer = runCloudDesktop
+	}
+	if handled, err := runDesktopServer(args, openServer, runDesktopPairing); handled {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)

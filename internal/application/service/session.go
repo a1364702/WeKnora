@@ -261,6 +261,19 @@ func (s *sessionService) CreateSession(ctx context.Context, session *types.Sessi
 
 	// Owner type and source are server facts, never client input.
 	types.StampSessionOwnerSource(ctx, session)
+	if session.ExecutionTarget != "" || session.ExecutionDeviceID != "" {
+		if err := validateSessionExecution(session); err != nil {
+			return nil, err
+		}
+		tenantID, userID, err := projectOwner(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if tenantID != session.TenantID || userID != session.UserID || session.Kind != "" ||
+			session.OwnerAuthSource != types.AuthSourceWeb || session.HostWorkspaceDir != "" {
+			return nil, apperrors.NewBadRequestError("execution target requires a regular web session")
+		}
+	}
 	if session.ProjectID != nil {
 		tenantID, userID, err := projectOwner(ctx)
 		if err != nil {
@@ -526,6 +539,25 @@ func (s *sessionService) UpdateSession(ctx context.Context, session *types.Sessi
 		return stderrors.New("session id is required")
 	}
 
+	// 仅更新输入区偏好，不走标题更新，也不使用管理员跨用户管理会话的权限。
+	if session.ExecutionTarget != "" || session.ExecutionDeviceID != "" {
+		if err := validateSessionExecution(session); err != nil {
+			return err
+		}
+		tenantID, userID, err := projectOwner(ctx)
+		if err != nil {
+			return err
+		}
+		if tenantID != session.TenantID {
+			return apperrors.ErrSessionNotFound
+		}
+		affected, err := s.sessionRepo.Update(ctx, session, userID)
+		if err == nil && affected == 0 {
+			return apperrors.ErrSessionNotFound
+		}
+		return err
+	}
+
 	// Update session in repository
 	userID := sessionUserIDFromContext(ctx)
 	existing, err := loadSessionForManage(ctx, s.sessionRepo, session.TenantID, userID, session.ID)
@@ -547,6 +579,21 @@ func (s *sessionService) UpdateSession(ctx context.Context, session *types.Sessi
 	}
 
 	logger.Infof(ctx, "Session updated successfully, ID: %s", session.ID)
+	return nil
+}
+
+func validateSessionExecution(session *types.Session) error {
+	switch session.ExecutionTarget {
+	case "ordinary", "cloud", "local":
+	default:
+		return apperrors.NewBadRequestError("invalid execution target")
+	}
+	if session.ExecutionDeviceID != "" {
+		id, err := uuid.Parse(session.ExecutionDeviceID)
+		if session.ExecutionTarget != "local" || err != nil || id == uuid.Nil || id.String() != session.ExecutionDeviceID {
+			return apperrors.NewBadRequestError("invalid execution device ID")
+		}
+	}
 	return nil
 }
 

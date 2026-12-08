@@ -70,6 +70,7 @@ func RegisterSessionRoutes(
 		sessions.GET("", handler.GetSessionsByTenant)
 		sessions.PUT("/:id", handler.UpdateSession)
 		sessions.PATCH("/:id/project", handler.SetSessionProject)
+		sessions.PATCH("/:id/execution-target", handler.SetSessionExecution)
 		sessions.GET("/:id/host-approval-mode", handler.GetHostApprovalMode)
 		sessions.PUT("/:id/host-approval-mode", handler.SetHostApprovalMode)
 		sessions.DELETE("/:id", handler.DeleteSession)

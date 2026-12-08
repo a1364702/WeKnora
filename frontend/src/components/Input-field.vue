@@ -2958,6 +2958,7 @@ onBeforeRouteUpdate((to, from, next) => {
 
 defineExpose({
   focusInput,
+  handleStop,
   getComposerModelId: () => composerModelId.value,
   triggerSend(text: string, options: SendMessageOptions = {}) {
     if (!text.trim()) return;

@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"strings"
-	"unicode/utf8"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -37,8 +35,8 @@ func (s *sessionService) CreateProject(ctx context.Context, name, storageMode st
 	if err != nil {
 		return nil, err
 	}
-	name = strings.TrimSpace(name)
-	if name == "" || utf8.RuneCountInString(name) > 255 || strings.ContainsRune(name, 0) {
+	name, valid := types.NormalizeProjectName(name)
+	if !valid {
 		return nil, apperrors.NewBadRequestError("invalid project name")
 	}
 	if storageMode != types.ProjectStorageCloud && storageMode != types.ProjectStorageLocal {

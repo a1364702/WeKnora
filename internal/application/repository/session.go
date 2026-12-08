@@ -199,7 +199,7 @@ func (r *sessionRepository) QueryPaged(
 		db = db.Where("s.tenant_id = ? AND s.deleted_at IS NULL AND s.kind = ?", q.TenantID, q.Kind)
 		if q.ProjectID != "" {
 			// 项目历史不包含无主旧会话，也不受管理员的渠道读取权限影响。
-			db = projectWebSessions(db, "s").Where("s.project_id = ? AND s.user_id = ? AND s.kind = ''", q.ProjectID, q.UserID)
+			db = db.Where(OrdinaryProjectSessionSQL("s")).Where("s.project_id = ? AND s.user_id = ?", q.ProjectID, q.UserID)
 		} else if q.Kind == types.SessionKindAssistant {
 			db = db.Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
 		} else if q.UserID != "" {
@@ -210,10 +210,9 @@ func (r *sessionRepository) QueryPaged(
 		// than in applySource is deliberate: a source branch only covers its
 		// own bucket, and this row must be absent from all of them, including
 		// the unfiltered listing.
-		db = db.Where(
-			"(s.description IS NULL OR s.description NOT LIKE ?)",
-			types.SkillMaintenanceSessionMarker+"%",
-		)
+		if q.ProjectID == "" {
+			db = db.Where("(s.description IS NULL OR s.description NOT LIKE ?)", types.SkillMaintenanceSessionMarker+"%")
+		}
 		if kw := strings.TrimSpace(q.Keyword); kw != "" {
 			db = db.Where(titleLikeExpr, "%"+escapeLikeKeyword(kw)+"%", likeEscapeChar)
 		}
@@ -343,6 +342,17 @@ func (r *sessionRepository) SetPinned(
 
 // Update updates a session
 func (r *sessionRepository) Update(ctx context.Context, session *types.Session, userID string) (int64, error) {
+	if session.ExecutionTarget != "" {
+		// 仅普通网页会话可保存输入区目标；偏好变更不影响会话时间和列表顺序。
+		query := r.db.WithContext(ctx).Model(&types.Session{}).
+			Where("tenant_id = ? AND id = ? AND user_id = ? AND COALESCE(host_workspace_dir, '') = ''",
+				session.TenantID, session.ID, userID)
+		res := query.Where(OrdinaryProjectSessionSQL("sessions")).UpdateColumns(map[string]any{
+			"execution_target":    session.ExecutionTarget,
+			"execution_device_id": session.ExecutionDeviceID,
+		})
+		return res.RowsAffected, res.Error
+	}
 	session.UpdatedAt = time.Now()
 	res := applySessionUserScope(r.db.WithContext(ctx).
 		Model(&types.Session{}).

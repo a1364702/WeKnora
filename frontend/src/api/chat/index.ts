@@ -1,7 +1,8 @@
-import { get, post, put, del, postChat, getDown, postUpload } from "../../utils/request";
+import { get, post, put, patch, del, postChat, getDown, postUpload } from "../../utils/request";
 import type { ProjectRequestScope } from '@/api/projects';
 
 export type SessionKind = '' | 'assistant';
+export type SessionExecutionTarget = 'ordinary' | 'local' | 'cloud';
 
 export interface SessionSummary {
   id: string;
@@ -18,6 +19,10 @@ export interface CreateSessionRequest {
   project_dir?: string;
   project_id?: string;
   kind?: SessionKind;
+  /** 保存输入区的执行目标偏好，不授予对应的执行权限。 */
+  execution_target?: SessionExecutionTarget;
+  /** 网页端本地模式选中的设备；桌面端使用本机状态，不依赖此偏好。 */
+  execution_device_id?: string;
 }
 
 export async function createSessions(data: CreateSessionRequest = {}, scope?: ProjectRequestScope) {
@@ -73,6 +78,19 @@ export async function updateSession(session_id: string, data: { title: string; d
   return put(`/api/v1/sessions/${session_id}`, data);
 }
 
+/** 仅保存输入区偏好；不会修改标题、移动项目或授权设备。 */
+export function updateSessionExecution(
+  sessionId: string,
+  target: SessionExecutionTarget,
+  deviceId: string,
+  scope: ProjectRequestScope,
+) {
+  return patch(`/api/v1/sessions/${sessionId}/execution-target`, {
+    execution_target: target,
+    execution_device_id: deviceId,
+  }, scope);
+}
+
 export async function forkSession(
   session_id: string,
   data: { message_id: string; title?: string },
@@ -126,8 +144,9 @@ export async function deleteAllSessions() {
   return del(`/api/v1/sessions/batch`, { delete_all: true });
 }
 
-export async function getSession(session_id: string) {
-  return get(`/api/v1/sessions/${session_id}`);
+/** 会话页面可传入预期账号和空间，避免切换后仍使用旧会话的详情请求。 */
+export async function getSession(session_id: string, scope?: ProjectRequestScope) {
+  return get(`/api/v1/sessions/${session_id}`, scope);
 }
 
 export async function stopSession(session_id: string, message_id: string) {

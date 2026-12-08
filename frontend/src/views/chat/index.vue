@@ -8,13 +8,7 @@
         '--references-panel-width': `${referencesPanelWidth}px`,
     }">
         <div v-if="!embeddedMode" class="chat-topbar">
-            <ChatHeader :session="currentSession">
-                <template v-if="currentSession && !currentSession.kind && (!currentSession.source || currentSession.source === 'web')" #project>
-                    <ProjectPicker :key="currentSession.id" :session-id="currentSession.id"
-                        :model-value="currentSession.project_id || ''"
-                        @update:model-value="currentSession.project_id = $event || null" />
-                </template>
-            </ChatHeader>
+            <ChatHeader :session="currentSession" />
             <div v-if="!sandboxPanel.visible.value" class="sandbox-header-toggle">
                 <t-tooltip placement="bottom">
                     <template #content>{{ t('chatHeader.toggleSandboxPanel') }}</template>
@@ -57,7 +51,7 @@
                             </div>
                         </div>
                         <!-- 推荐问题卡片 - 仅在新会话（无消息）时展示 -->
-                        <div v-if="!embeddedMode && currentSession && !isAutomationSession && messagesList.length === 0 && !loading"
+                        <div v-if="!embeddedMode && executionMode === 'ordinary' && currentSession && !isAutomationSession && messagesList.length === 0 && !loading"
                             class="suggested-questions-container"
                             :class="{ 'has-questions': suggestedQuestions.length > 0 || suggestedQuestionsLoading }">
                             <!-- 骨架屏占位 -->
@@ -124,7 +118,7 @@
                                     :created-at="session.created_at"
                                     :can-fork="!embeddedMode && forkAffordanceOf(session.id).canFork"
                                     :can-rewind="canRewindMessage(session.id)"
-                                    :steer-failed="Boolean(session._steerFailed)"
+                                    :steer-failed="Boolean(session._steerFailed) && canSendOrdinary"
                                     @retry-steer="handleRetrySteer(session.steer_id)"
                                     @remove-steer="handleRemoveSteer(session.steer_id)"
                                     @fork="handleFork"
@@ -156,6 +150,8 @@
                                     @dismiss="(set) => dismissSuggestions(session, set)" />
                             </div>
                         </div>
+                        <LocalTaskHistory v-if="localProjectId && executionScope" ref="localTaskHistory"
+                            :project-id="localProjectId" :session-id="currentSession.id" :scope="executionScope" />
                         <div v-if="showGlobalTypingIndicator" class="chat-global-wait" role="status"
                             :aria-label="t('chat.thinkingAlt')">
                             <span class="chat-global-wait__spinner" aria-hidden="true"></span>
@@ -182,11 +178,34 @@
                         </div>
                     </transition>
                     <PendingPromptDock :embedded-mode="embeddedMode" />
+                    <ComposerExecution v-if="showExecution" :key="currentSession.id" :model-value="executionMode"
+                        :device-id="currentSession.execution_device_id" :project-id="localProjectId" :initial-local-task="firstLocalTaskDraft"
+                        :submit-local-task="sendLocalTask" :disabled="projectBusy || executionBusy"
+                        @target-change="selectExecution" @busy="localBusy = $event">
+                        <ProjectPicker :session-id="currentSession.id" :model-value="currentSession.project_id || ''"
+                            :disabled="localBusy || executionBusy" @update:model-value="currentSession.project_id = $event || null"
+                            @project-change="selectedProject = $event" @desktop-project="selectExecution('local', '')"
+                            @busy="projectBusy = $event" />
+                        <template #cloud>
+                            <p v-if="!cloudConfig" class="cloud-target-hint" role="status">{{ t('projects.execution.cloudUnavailable') }}</p>
+                            <div v-else class="cloud-target-actions">
+                                <span>{{ cloudConfig.name }}</span>
+                                <t-button size="small" theme="primary" @click="openCloudComputer">{{ t('projects.execution.openCloud') }}</t-button>
+                            </div>
+                            <t-button v-if="cloudSupported && !cloudConfig && auth.hasRole('admin')" size="small" variant="text"
+                                @click="uiStore.openSettings('sandbox')">{{ t('projects.execution.sandboxSettings') }}</t-button>
+                        </template>
+                    </ComposerExecution>
+                    <t-button v-if="showExecution && executionMode !== 'ordinary' && isReplying" size="small" variant="outline"
+                        :disabled="!currentAssistantMessageId" @click="inputFieldRef?.handleStop()">
+                        {{ t('input.stopGeneration') }}
+                    </t-button>
                     <div v-if="isAutomationSession" class="automation-session-notice" role="note">
                         <t-icon name="time" size="14px" />
                         <span>{{ t('automation.conversationNotice') }}</span>
                     </div>
-                    <InputField v-else-if="embeddedMode || currentSession" ref="inputFieldRef" :auto-focus="focusComposerOnMount" compact
+                    <InputField v-else-if="embeddedMode || currentSession" v-show="!showExecution || executionMode === 'ordinary'"
+                        ref="inputFieldRef" :auto-focus="focusComposerOnMount" compact
                         @send-msg="(query, modelId, mentionedItems, imageFiles, attachmentFiles, options) => sendMsg(query, modelId, mentionedItems, imageFiles, attachmentFiles, options)"
                         @steer-msg="(query, mentionedItems, delivery) => handleSteerMsg(query, mentionedItems, delivery)"
                         @promote-steer="handlePromoteSteer"
@@ -194,11 +213,12 @@
                         @retry-steer="handleRetrySteer"
                         @stop-generation="handleStopGeneration"
                         @stop-confirmed="handleStopConfirmed"
-                        @stop-failed="handleStopFailed" :isReplying="isReplying" :composer-locked="composerLocked" :sessionId="session_id"
+                        @stop-failed="handleStopFailed" :isReplying="isReplying"
+                        :composer-locked="!canSendOrdinary" :sessionId="session_id"
                         :assistantMessageId="currentAssistantMessageId" :embeddedMode="embeddedMode"
                         :model-id="modelId" :default-model-id="defaultModelId"
                         @update:model-id="(id) => emit('update:modelId', id)"
-                        :queuedSteers="steerQueue.filter(item => item.delivery === 'after')" :canSteer="isAgentStreamSession()">
+                        :queuedSteers="steerQueue.filter(item => item.delivery === 'after')" :canSteer="canSendOrdinary && isAgentStreamSession()">
                         <template v-if="$slots['composer-chips']" #chips>
                             <slot name="composer-chips" />
                         </template>
@@ -253,7 +273,7 @@ import {
 } from './components/hostApproval';
 import botmsg from './components/botmsg.vue';
 import usermsg from './components/usermsg.vue';
-import { getMessageList, getSession, forkSession, rewindSession } from "@/api/chat/index";
+import { getMessageList, getSession, forkSession, rewindSession, updateSessionExecution } from "@/api/chat/index";
 import { resolveForkAffordance } from './forkPoint';
 import { rewindSkipMessage } from './rewindNotice';
 import { rewindPrefillText, rewindBlockedByOutgoingWork, canReplaceRewindTranscript, shouldApplyRewindLocally, rewindHistoryHasMore, keepMessagesThroughRewindPoint, rewindableMessageIds, rewindHttpConflictCode, rewindConflictI18nKey } from './rewindView';
@@ -284,6 +304,12 @@ import { shouldShowConversationTimestamp } from '@/utils/messageTimestamp';
 import { historyHasMoreAfterAttempt } from '@/utils/historyPagination';
 import ChatHeader from '@/components/ChatHeader.vue';
 import ProjectPicker from '@/components/ProjectPicker.vue';
+import ComposerExecution from '@/components/chat/ComposerExecution.vue';
+import LocalTaskHistory from '@/components/chat/LocalTaskHistory.vue';
+import { submitLocalProjectTask } from '@/api/local-projects';
+import { useCloudComputer } from '@/composables/useCloudComputer';
+import { firstLocalTaskDrafts, localTaskDraftKey } from '@/utils/composerExecution';
+import { useAuthStore } from '@/stores/auth';
 import {
     notifySessionMutation,
     SESSION_MUTATION_EVENT,
@@ -385,6 +411,102 @@ watch(session_id, () => childTabs.reset(), { flush: 'sync' });
 const currentSession = ref(null);
 // A session ID can be revisited while requests from its previous visit are still pending.
 let chatLoadVersion = 0;
+let loadedSessionVersion = -1;
+let sessionVisit = 0;
+const auth = useAuthStore();
+const executionScope = computed(() => auth.user?.id && auth.effectiveTenantId
+    ? { expectedUserId: auth.user.id, expectedTenantId: auth.effectiveTenantId } : undefined);
+const selectedProject = ref();
+const localBusy = ref(false);
+const projectBusy = ref(false);
+const executionBusy = ref(false);
+const localTaskHistory = ref(null);
+
+// 执行目标只适用于普通网页会话，嵌入式及其他来源保留原输入行为。
+const showExecution = computed(() => {
+    if (props.embeddedMode) return false;
+    const session = currentSession.value;
+    return Boolean(session?.id && !session.kind && (!session.source || session.source === 'web'));
+});
+const executionMode = computed(() => showExecution.value ? (currentSession.value.execution_target || 'ordinary') : 'ordinary');
+const canSendOrdinary = computed(() => {
+    if (composerLocked.value || executionBusy.value) return false;
+    return props.embeddedMode || (currentSession.value?.id === session_id.value && executionMode.value === 'ordinary');
+});
+const localProjectId = computed(() => {
+    if (!showExecution.value || auth.isLiteMode) return;
+    const project = selectedProject.value;
+    if (project?.storage_mode === 'local' && project.id === currentSession.value?.project_id) return project.id;
+});
+const firstLocalTaskDraft = computed(() => {
+    const scope = executionScope.value;
+    if (scope && localProjectId.value) {
+        return firstLocalTaskDrafts.get(localTaskDraftKey(scope, session_id.value, localProjectId.value));
+    }
+});
+const { config: cloudConfig, supported: cloudSupported } = useCloudComputer(executionMode, openCloudComputer);
+
+watch([session_id, executionScope], () => {
+    sessionVisit++;
+    selectedProject.value = undefined;
+    localBusy.value = false;
+    projectBusy.value = false;
+    executionBusy.value = false;
+}, { immediate: true, flush: 'sync' });
+
+async function selectExecution(mode, deviceId) {
+    const scope = executionScope.value;
+    const sessionId = session_id.value;
+    if (!scope || !showExecution.value || currentSession.value.id !== sessionId) return;
+    if (executionBusy.value || localBusy.value) return;
+
+    const session = currentSession.value;
+    if (mode === executionMode.value && (!deviceId || deviceId === session.execution_device_id)) return;
+
+    const isCurrent = () => session_id.value === sessionId && executionScope.value === scope;
+    executionBusy.value = true;
+    try {
+        const response = await updateSessionExecution(sessionId, mode, deviceId, scope);
+        if (!isCurrent()) return;
+
+        if (response.data?.execution_target !== mode || (response.data.execution_device_id || '') !== deviceId) {
+            throw new Error('Execution preference was not saved');
+        }
+        // 只应用目标字段，避免覆盖同时到达的标题和项目变更。
+        Object.assign(currentSession.value || session, {
+            execution_target: mode,
+            execution_device_id: deviceId,
+        });
+    } catch {
+        if (isCurrent()) MessagePlugin.error(t('projects.execution.saveTargetFailed'));
+    } finally {
+        if (isCurrent()) executionBusy.value = false;
+    }
+}
+
+function openCloudComputer() {
+    if (cloudConfig.value && executionMode.value === 'cloud') sandboxPanel.open('desktop');
+}
+
+watch(executionMode, (mode, previous) => {
+    if (previous === 'cloud' && mode !== 'cloud' && sandboxPanel.activeTab.value === 'desktop') sandboxPanel.close();
+});
+
+async function sendLocalTask(task) {
+    const scope = executionScope.value;
+    const sessionId = currentSession.value?.id;
+    const projectId = localProjectId.value;
+    if (!scope || !sessionId || sessionId !== session_id.value || !projectId) return false;
+    // 项目移动请求已开始时，不再用界面上尚未更新的旧项目排队。
+    if (projectBusy.value || executionBusy.value || executionMode.value !== 'local') return false;
+
+    const response = await submitLocalProjectTask(projectId, sessionId, task, scope);
+    firstLocalTaskDrafts.delete(localTaskDraftKey(scope, sessionId, projectId));
+    if (session_id.value !== sessionId || localProjectId.value !== projectId || executionScope.value !== scope) return false;
+
+    localTaskHistory.value?.add(response.data);
+    return true;
+}
 const isAutomationSession = computed(() => currentSession.value?.kind === 'automation');
 const backgroundItems = ref([]);
 const viewingWorkId = ref('');
@@ -2341,6 +2463,9 @@ onBeforeRouteUpdate((to, from, next) => {
         overflow-x: clip;
     }
 }
+
+.cloud-target-hint { margin: 0; color: var(--td-text-color-secondary); font-size: 12px; }
+.cloud-target-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
 .automation-session-notice {
     display: flex;

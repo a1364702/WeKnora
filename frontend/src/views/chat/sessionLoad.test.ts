@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { computed, ref } from 'vue'
+import { firstLocalTaskDrafts, localTaskDraftKey } from '../../utils/composerExecution'
 import { historyHasMoreAfterAttempt } from '../../utils/historyPagination'
 
 // Exercise the page's actual load and route handlers with deferred transports.
-const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8')
+const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 function block(from: string, to: string) {
   const start = source.indexOf(from)
   const end = source.indexOf(to, start)
@@ -29,6 +30,7 @@ function fixture(
     queue?: (id: string) => Promise<any>
     embedded?: boolean
     stream?: () => Promise<void>
+    saveTarget?: (id: string, mode: string, deviceId: string) => Promise<any>
   } = {},
 ) {
   let change!: (value: { chatid: string }[]) => Promise<void>
@@ -48,6 +50,11 @@ function fixture(
     session_id: ref('A'),
     route: {},
     props: { embeddedMode: options.embedded ?? false },
+    useAuthStore: () => ({ user: { id: 'owner' }, effectiveTenantId: 1 }),
+    useCloudComputer: () => ({}),
+    firstLocalTaskDrafts,
+    localTaskDraftKey,
+    updateSessionExecution: options.saveTarget,
     firstQuery: ref(''),
     messagesList: rows,
     steerQueue: ref([]),
@@ -135,7 +142,7 @@ function fixture(
     block('const sendMsg = ', '    const reasoningEffort = ') +
     'recordSend(value); };\n' +
     block('const clearData = ', '</script>') +
-    '\nreturn { currentSession, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue, handleSessionMutation, sendMsg, clearData };'
+    '\nreturn { currentSession, executionMode, selectExecution, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue, handleSessionMutation, sendMsg, clearData };'
   const page = new Function(...Object.keys(context), code)(...Object.values(context))
   afterHistory = page.afterHistory
   return {

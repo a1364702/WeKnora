@@ -26,6 +26,19 @@ type desktopLocalProject struct {
 	read func(string) (string, bool) // 只从已授权目录读取相对路径；失败时不返回任何内容。
 }
 
+// desktopProjectFolder 的操作共享一份已验证的目录句柄，调用方用完后必须释放句柄。
+type desktopProjectFolder struct {
+	identity string                                          // 从句柄取得的卷和目录身份，用于重新打开时复核授权。
+	read     func(string) (string, bool)                     // 只读受限的相对路径，失败不返回内容。
+	list     func(string) ([]desktopFolderEntry, bool, bool) // 返回直接子项、是否截断、操作是否成功；"." 表示根目录。
+	close    func()                                          // 释放根句柄，此后不得再读或枚举。
+}
+
+type desktopFolderEntry struct {
+	Name string `json:"name"` // 直接子项的名称。
+	Kind string `json:"kind"` // 枚举结果类型：file 或 directory。
+}
+
 // confirmDesktopProject 只从本机控制台接受目录和明确确认，目录不进入 HTTP 请求或输出。
 func confirmDesktopProject(input *os.File, output io.Writer, host, projectID string) (func(string) (string, bool), func(), error) {
 	restore, err := hideDeviceInput(input)

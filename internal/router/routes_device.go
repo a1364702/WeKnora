@@ -14,7 +14,9 @@ func registerDeviceClientRoutes(engine *gin.Engine, h *desktopdevice.Handler) {
 	devices := engine.Group("/api/v1/devices")
 	devices.POST("/pair", middleware.PublicAuthRateLimit(), h.Pair)
 	devices.POST("/heartbeat", h.Heartbeat)
+	devices.POST("/disconnect", h.Disconnect)
 	devices.POST("/project-bindings", h.BindProject)
+	devices.POST("/folder-projects", h.CreateFolderProject)
 	devices.POST("/project-jobs/claim", h.ClaimRead)
 	devices.POST("/project-jobs/:id/result", h.FinishRead)
 }
@@ -25,6 +27,7 @@ func registerDeviceWebRoutes(v1 *gin.RouterGroup, h *desktopdevice.Handler, guar
 		return
 	}
 	devices := v1.Group("/devices")
+	devices.POST("/register", guards.Contributor(), h.Register)
 	devices.POST("/pairings", guards.Contributor(), h.Issue)
 	devices.GET("", guards.Viewer(), h.List)
 	devices.DELETE("/:id", guards.Viewer(), h.Revoke)
