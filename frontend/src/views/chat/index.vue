@@ -8,7 +8,13 @@
         '--references-panel-width': `${referencesPanelWidth}px`,
     }">
         <div v-if="!embeddedMode" class="chat-topbar">
-            <ChatHeader :session="currentSession" />
+            <ChatHeader :session="currentSession">
+                <template v-if="currentSession && !currentSession.kind && (!currentSession.source || currentSession.source === 'web')" #project>
+                    <ProjectPicker :key="currentSession.id" :session-id="currentSession.id"
+                        :model-value="currentSession.project_id || ''"
+                        @update:model-value="currentSession.project_id = $event || null" />
+                </template>
+            </ChatHeader>
             <div v-if="!sandboxPanel.visible.value" class="sandbox-header-toggle">
                 <t-tooltip placement="bottom">
                     <template #content>{{ t('chatHeader.toggleSandboxPanel') }}</template>
@@ -277,6 +283,7 @@ import ChatQuestionMinimap from '@/components/chat/ChatQuestionMinimap.vue';
 import { shouldShowConversationTimestamp } from '@/utils/messageTimestamp';
 import { historyHasMoreAfterAttempt } from '@/utils/historyPagination';
 import ChatHeader from '@/components/ChatHeader.vue';
+import ProjectPicker from '@/components/ProjectPicker.vue';
 import {
     notifySessionMutation,
     SESSION_MUTATION_EVENT,

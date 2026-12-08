@@ -1,4 +1,27 @@
 export default {
+  projects: {
+    title: '项目', project: '对话所属项目', create: '新建项目', manage: '管理项目', name: '项目名称',
+    storage: '文件存储', cloud: '云端', local: '本地电脑', noProject: '不归入项目',
+    localFilesHint: '在服务器的项目页绑定桌面设备后，即可提交只读文件任务。',
+    cloudFilesHint: '文件随项目保存。助手的工作区目前与此列表分开。',
+    files: '项目文件', noFiles: '还没有文件。', uploadFile: '上传文件', downloadFile: '下载',
+    uploadFailed: '未能上传文件，请重试。', downloadFailed: '未能下载文件，请重试。',
+    devices: '桌面设备', devicesHint: '配对只建立连接。本机目录需要在桌面端单独授权。',
+    pairDevice: '生成配对码', refreshDevices: '刷新状态', pairingCode: '配对码，有效至 {time}：',
+    pairingCommand: '在电脑上用下方参数启动桌面版，把 HTTPS_URL 换成当前服务器地址，再按提示输入配对码。',
+    pairingFailed: '未能生成配对码，请重试。', noDevices: '还没有配对的设备。', online: '在线', offline: '离线',
+    revokeDevice: '撤销', revokeDeviceConfirm: '撤销设备「{name}」的连接权限？', revokeFailed: '未能撤销设备，请重试。',
+    localRead: {
+      title: '本机文件', bindHint: '在 Windows 电脑上运行下方命令，用实际服务器地址替换 HTTPS_URL。输入配对码并授权项目目录。',
+      path: '相对文件路径，例如 notes/plan.md', read: '读取文本',
+      confirm: '读取「{path}」并把文本保存到服务器？设备离线时，任务会等待设备上线。',
+      unbind: '解绑目录', unbindConfirm: '解绑后，设备将不能继续处理这个项目的文件任务。',
+      pending: '等待设备领取', running: '读取中', completed: '已完成', failed: '未能读取',
+      unknown: '结果待确认', canceled: '已取消', expired: '已过期', result: '查看文本', requestFailed: '未能提交读取任务。',
+    },
+    empty: '新建一个项目，把相关对话放在一起。', conversations: '项目对话', retry: '重试',
+    loadFailed: '加载失败。', createFailed: '未能创建项目，请重试。', moveFailed: '未能更改对话所属项目，请重试。',
+  },
   localTest: {
     title: '本地测试台',
     description: '手动触发功能链路，并观察处理状态。',

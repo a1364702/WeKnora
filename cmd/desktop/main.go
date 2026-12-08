@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pkg/browser"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/menu/keys"
@@ -187,6 +188,14 @@ func ensureDesktopLiteEdition() {
 }
 
 func main() {
+	// 远程模式在 Lite 的配置、凭据和 Wails 初始化前分流。
+	if handled, err := runDesktopServer(os.Args[1:], browser.OpenURL, runDesktopPairing); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		return
+	}
 	ensureDesktopLiteEdition()
 
 	// For macOS .app bundle, the working directory is usually "/" or the MacOS folder.

@@ -103,6 +103,8 @@ type Session struct {
 	// UserID is the owner scope for this session. WeKnora user UUIDs, API
 	// external-user principals, and embed visitor principals all use this column.
 	UserID string `json:"user_id,omitempty" gorm:"type:varchar(512);index"`
+	// ProjectID 是普通网页会话所属的项目；未归属时返回 null。
+	ProjectID *string `json:"project_id" gorm:"type:varchar(36);index"`
 	// OwnerAuthSource records, server-side, how UserID was authenticated when
 	// the session was created or its owner first bound (AuthSource*).
 	// Per-user sandbox allocation reads it; client input never sets it
@@ -297,8 +299,10 @@ type SessionListQuery struct {
 	Keyword  string
 	Source   string
 	AgentID  string
-	Page     int
-	PageSize int
+	// ProjectID 非空时，只查本人在指定项目中的普通网页会话。
+	ProjectID string
+	Page      int
+	PageSize  int
 }
 
 // SessionListItem is a session row enriched with its IM origin (when any).

@@ -117,6 +117,10 @@ func (s *localFileService) GetFile(ctx context.Context, filePath string) (io.Rea
 		logger.Errorf(ctx, "Path traversal denied for GetFile: %v", err)
 		return nil, fmt.Errorf("invalid file path: %w", err)
 	}
+	// 使用实际磁盘路径校验，防止另一个存储实例将根目录指向项目目录。
+	if !projectFileAccessible(ctx, resolved) {
+		return nil, os.ErrPermission
+	}
 
 	file, err := os.Open(resolved)
 	if err != nil {
@@ -142,6 +146,9 @@ func (s *localFileService) DeleteFile(ctx context.Context, filePath string) erro
 	if err != nil {
 		logger.Errorf(ctx, "Path traversal denied for DeleteFile: %v", err)
 		return fmt.Errorf("invalid file path: %w", err)
+	}
+	if !projectFileAccessible(ctx, resolved) {
+		return os.ErrPermission
 	}
 
 	err = os.Remove(resolved)
@@ -174,6 +181,9 @@ func (s *localFileService) CopyFile(ctx context.Context,
 	if err != nil {
 		logger.Errorf(ctx, "Path traversal denied for CopyFile src: %v", err)
 		return "", fmt.Errorf("invalid source path: %w", err)
+	}
+	if !projectFileAccessible(ctx, srcResolved) {
+		return "", os.ErrPermission
 	}
 
 	// Build destination path with the knowledge-owned layout.

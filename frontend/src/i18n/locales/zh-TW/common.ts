@@ -1,4 +1,27 @@
 export default {
+  projects: {
+    title: '專案', project: '對話所屬專案', create: '新增專案', manage: '管理專案', name: '專案名稱',
+    storage: '檔案儲存', cloud: '雲端', local: '本機電腦', noProject: '不歸入專案',
+    localFilesHint: '在伺服器的專案頁綁定桌面裝置後，即可提交唯讀檔案工作。',
+    cloudFilesHint: '檔案隨專案儲存。目前助理工作區與此清單分開。',
+    files: '專案檔案', noFiles: '還沒有檔案。', uploadFile: '上傳檔案', downloadFile: '下載',
+    uploadFailed: '無法上傳檔案，請重試。', downloadFailed: '無法下載檔案，請重試。',
+    devices: '桌面裝置', devicesHint: '配對只建立連線。本機資料夾需要在桌面端另行授權。',
+    pairDevice: '產生配對碼', refreshDevices: '重新整理狀態', pairingCode: '配對碼，有效至 {time}：',
+    pairingCommand: '使用下方參數啟動桌面版，將 HTTPS_URL 換成目前的伺服器位址，再依提示輸入配對碼。',
+    pairingFailed: '無法產生配對碼，請重試。', noDevices: '還沒有配對的裝置。', online: '在線', offline: '離線',
+    revokeDevice: '撤銷', revokeDeviceConfirm: '撤銷裝置「{name}」的連線權限？', revokeFailed: '無法撤銷裝置，請重試。',
+    localRead: {
+      title: '本機檔案', bindHint: '在 Windows 電腦上執行下方命令，以實際伺服器位址替換 HTTPS_URL。輸入配對碼並授權專案資料夾。',
+      path: '相對檔案路徑，例如 notes/plan.md', read: '讀取文字',
+      confirm: '讀取「{path}」並將文字儲存到伺服器？裝置離線時，工作會等待裝置上線。',
+      unbind: '解除資料夾綁定', unbindConfirm: '解除綁定後，裝置將無法繼續處理這個專案的檔案工作。',
+      pending: '等待裝置領取', running: '讀取中', completed: '已完成', failed: '無法讀取',
+      unknown: '結果待確認', canceled: '已取消', expired: '已到期', result: '查看文字', requestFailed: '無法提交讀取工作。',
+    },
+    empty: '新增一個專案，把相關對話放在一起。', conversations: '專案對話', retry: '重試',
+    loadFailed: '載入失敗。', createFailed: '無法新增專案，請重試。', moveFailed: '無法變更對話所屬專案，請重試。',
+  },
   localTest: {
     title: '本機測試台',
     description: '手動觸發功能並查看處理狀態。',

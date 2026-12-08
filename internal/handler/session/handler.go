@@ -35,9 +35,11 @@ type Handler struct {
 	fileService          interfaces.FileService          // Service for file storage (image uploads)
 	resourceCatalog      interfaces.ResourceCatalog
 	storageResolver      interfaces.StorageBackendResolver
-	modelService         interfaces.ModelService // Service for model management (VLM access)
-	attachmentProcessor  *AttachmentProcessor    // Processor for file attachments
-	temporaryDocuments   interfaces.TemporaryDocumentService
+	// projectFiles 管理个人云项目文件，不与会话沙箱共享目录。
+	projectFiles        *service.ProjectFileService
+	modelService        interfaces.ModelService // Service for model management (VLM access)
+	attachmentProcessor *AttachmentProcessor    // Processor for file attachments
+	temporaryDocuments  interfaces.TemporaryDocumentService
 	// artifactCollector drains skill-generated files from the session sandbox
 	// after an agent turn completes. May be nil when the sandbox backend does
 	// not support artifact collection; handlers must check before using.
@@ -173,6 +175,7 @@ func NewHandler(
 // @Summary      创建会话
 // @Description  创建新的对话会话。
 // @Description  kind 为空时为普通会话，assistant 为助手会话。
+// @Description  普通网页会话可通过 project_id 归入当前用户在当前空间下的项目。
 // @Tags         会话
 // @Accept       json
 // @Produce      json
@@ -227,6 +230,7 @@ func (h *Handler) CreateSession(c *gin.Context) {
 		Title:            request.Title,
 		Description:      types.SanitizeClientSessionDescription(request.Description, ""),
 		HostWorkspaceDir: hostDir,
+		ProjectID:        request.ProjectID,
 	}
 	// Attach the calling user as the session owner when available.
 	// API-key callers scope sessions per external user when configured;
@@ -239,6 +243,11 @@ func (h *Handler) CreateSession(c *gin.Context) {
 	logger.Infof(ctx, "Calling session service to create session")
 	createdSession, err := h.sessionService.CreateSession(ctx, createdSession)
 	if err != nil {
+		var appErr *errors.AppError
+		if request.ProjectID != nil && stderrors.As(err, &appErr) {
+			_ = c.Error(appErr)
+			return
+		}
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return
@@ -311,6 +320,7 @@ func (h *Handler) GetSession(c *gin.Context) {
 // @Param        keyword    query     string  false  "标题模糊搜索"  extensions(x-agent)
 // @Param        source     query     string  false  "来源过滤：web / embed / api / feishu / wechat / slack / ...（api、embed、IM 渠道需 Admin+）"
 // @Param        agent_id   query     string  false  "按 Agent 过滤（仅对 IM 会话生效）"
+// @Param        project_id query     string  false  "仅查询本人在指定项目中的普通网页会话"
 // @Success      200        {object}  sessionListResponse  "会话列表"
 // @Failure      400        {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
@@ -337,15 +347,22 @@ func (h *Handler) GetSessionsByTenant(c *gin.Context) {
 	// Response items always include pin state and (when available) IM origin
 	// fields so the frontend can render pin icons / source badges without a
 	// second roundtrip. An omitted kind selects normal conversations.
+	projectID := c.Query("project_id")
 	result, err := h.sessionService.ListSessions(ctx, &types.SessionListQuery{
-		Kind:     kind,
-		Keyword:  c.Query("keyword"),
-		Source:   c.Query("source"),
-		AgentID:  c.Query("agent_id"),
-		Page:     pagination.Page,
-		PageSize: pagination.PageSize,
+		Kind:      kind,
+		Keyword:   c.Query("keyword"),
+		Source:    c.Query("source"),
+		AgentID:   c.Query("agent_id"),
+		ProjectID: projectID,
+		Page:      pagination.Page,
+		PageSize:  pagination.PageSize,
 	})
 	if err != nil {
+		var appErr *errors.AppError
+		if projectID != "" && stderrors.As(err, &appErr) {
+			_ = c.Error(appErr)
+			return
+		}
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return

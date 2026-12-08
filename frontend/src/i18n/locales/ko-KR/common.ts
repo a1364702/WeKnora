@@ -1,4 +1,27 @@
 export default {
+  projects: {
+    title: '프로젝트', project: '대화의 프로젝트', create: '새 프로젝트', manage: '프로젝트 관리', name: '프로젝트 이름',
+    storage: '파일 저장 위치', cloud: '클라우드', local: '로컬 컴퓨터', noProject: '프로젝트 없음',
+    localFilesHint: '서버 프로젝트 페이지에서 기기를 연결하면 읽기 전용 파일 작업을 보낼 수 있습니다.',
+    cloudFilesHint: '파일이 프로젝트에 저장됩니다. 어시스턴트 작업 공간은 현재 이 목록과 분리되어 있습니다.',
+    files: '프로젝트 파일', noFiles: '아직 파일이 없습니다.', uploadFile: '파일 업로드', downloadFile: '다운로드',
+    uploadFailed: '파일을 업로드하지 못했습니다. 다시 시도하세요.', downloadFailed: '파일을 다운로드하지 못했습니다. 다시 시도하세요.',
+    devices: '데스크톱 기기', devicesHint: '페어링으로 연결을 설정합니다. 로컬 폴더 접근은 데스크톱에서 별도로 승인해야 합니다.',
+    pairDevice: '페어링 코드 생성', refreshDevices: '상태 새로 고침', pairingCode: '페어링 코드({time}까지 유효):',
+    pairingCommand: '아래 인수로 데스크톱 앱을 시작하세요. HTTPS_URL을 서버 주소로 바꾸고 안내에 따라 코드를 입력하세요.',
+    pairingFailed: '페어링 코드를 생성하지 못했습니다. 다시 시도하세요.', noDevices: '아직 페어링된 기기가 없습니다.', online: '온라인', offline: '오프라인',
+    revokeDevice: '연결 해제', revokeDeviceConfirm: '{name}의 연결 권한을 해제할까요?', revokeFailed: '연결 권한을 해제하지 못했습니다. 다시 시도하세요.',
+    localRead: {
+      title: '로컬 파일', bindHint: 'Windows에서 아래 명령을 실행하세요. HTTPS_URL을 서버 주소로 바꾸고 코드를 입력한 다음 프로젝트 폴더를 승인하세요.',
+      path: '상대 파일 경로(예: notes/plan.md)', read: '텍스트 읽기',
+      confirm: '{path}을(를) 읽고 텍스트를 서버에 저장할까요? 기기가 오프라인이면 작업이 대기합니다.',
+      unbind: '폴더 연결 해제', unbindConfirm: '연결을 해제하면 이 프로젝트의 파일 작업이 중지됩니다.',
+      pending: '기기 대기 중', running: '읽는 중', completed: '완료', failed: '읽기 실패',
+      unknown: '결과 미확인', canceled: '취소됨', expired: '만료됨', result: '텍스트 보기', requestFailed: '읽기 작업을 보내지 못했습니다.',
+    },
+    empty: '프로젝트를 만들어 관련 대화를 모아 보세요.', conversations: '프로젝트 대화', retry: '다시 시도',
+    loadFailed: '목록을 불러오지 못했습니다.', createFailed: '프로젝트를 만들지 못했습니다. 다시 시도하세요.', moveFailed: '대화의 프로젝트를 변경하지 못했습니다. 다시 시도하세요.',
+  },
   localTest: {
     title: '로컬 테스트 콘솔',
     description: '기능을 직접 실행하고 처리 상태를 확인합니다.',

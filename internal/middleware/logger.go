@@ -200,6 +200,11 @@ func skipsBodyLogging(path string) bool {
 		strings.HasPrefix(path, "/api/v1/agent/secure-forms/") ||
 		strings.HasPrefix(path, "/api/v1/agent/tool-approvals/") ||
 		strings.HasPrefix(path, "/api/v1/agent/prompts/") ||
+		strings.HasPrefix(path, "/api/v1/projects/") ||
+		path == "/api/v1/devices" ||
+		strings.HasPrefix(path, "/api/v1/devices/") ||
+		path == "/api/v1/local-projects" ||
+		strings.HasPrefix(path, "/api/v1/local-projects/") ||
 		path == "/api/v1/todos" ||
 		strings.HasPrefix(path, "/api/v1/todos/") ||
 		path == "/api/v1/notifications" ||

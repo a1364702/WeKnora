@@ -1,4 +1,5 @@
 import { get, post, put, del, postChat, getDown, postUpload } from "../../utils/request";
+import type { ProjectRequestScope } from '@/api/projects';
 
 export type SessionKind = '' | 'assistant';
 
@@ -8,17 +9,19 @@ export interface SessionSummary {
   title: string;
   created_at: string;
   updated_at: string;
+  project_id?: string | null;
 }
 
 export interface CreateSessionRequest {
   title?: string;
   description?: string;
   project_dir?: string;
+  project_id?: string;
   kind?: SessionKind;
 }
 
-export async function createSessions(data: CreateSessionRequest = {}) {
-  return post("/api/v1/sessions", data);
+export async function createSessions(data: CreateSessionRequest = {}, scope?: ProjectRequestScope) {
+  return post("/api/v1/sessions", data, scope);
 }
 
 export interface VoiceTranscription {
@@ -44,13 +47,14 @@ export async function transcribeVoice(
   return postUpload("/api/v1/sessions/transcriptions", form, undefined, { timeout: 120000 });
 }
 
-export async function getSessionsList(page: number, page_size: number, source?: string, kind?: SessionKind) {
+export async function getSessionsList(page: number, page_size: number, source?: string, kind?: SessionKind, projectId?: string, scope?: ProjectRequestScope) {
   const params = new URLSearchParams({ page: String(page), page_size: String(page_size) });
   if (source) {
     params.set("source", source);
   }
   if (kind) params.set("kind", kind);
-  return get(`/api/v1/sessions?${params.toString()}`);
+  if (projectId) params.set("project_id", projectId);
+  return get(`/api/v1/sessions?${params.toString()}`, scope);
 }
 
 export async function pinSession(session_id: string) {

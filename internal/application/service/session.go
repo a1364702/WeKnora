@@ -261,6 +261,21 @@ func (s *sessionService) CreateSession(ctx context.Context, session *types.Sessi
 
 	// Owner type and source are server facts, never client input.
 	types.StampSessionOwnerSource(ctx, session)
+	if session.ProjectID != nil {
+		tenantID, userID, err := projectOwner(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if session.Kind != "" {
+			return nil, apperrors.NewBadRequestError("only regular sessions can join a project")
+		}
+		if tenantID != session.TenantID || userID != session.UserID || session.OwnerAuthSource != types.AuthSourceWeb {
+			return nil, apperrors.NewNotFoundError("project not found")
+		}
+		if _, err := s.sessionRepo.GetProject(ctx, tenantID, userID, *session.ProjectID); err != nil {
+			return nil, err
+		}
+	}
 
 	// Create session in repository
 	createdSession, err := s.sessionRepo.Create(ctx, session)
@@ -416,12 +431,22 @@ func (s *sessionService) ListSessions(
 	if !types.IsValidSessionKind(query.Kind) {
 		return nil, apperrors.NewBadRequestError("invalid session kind")
 	}
-	query.TenantID = types.MustTenantIDFromContext(ctx)
+	if query.ProjectID == "" {
+		query.TenantID = types.MustTenantIDFromContext(ctx)
+	}
 	// API / IM / embed source filters are tenant-wide admin views over channel
 	// traffic. Gate them behind Admin+ and drop the per-user owner scope so an
 	// Owner/admin can observe sessions that are otherwise isolated per key,
 	// visitor, or IM identity; everyone else stays scoped to their own principal.
-	if query.Kind == types.SessionKindAssistant {
+	if query.ProjectID != "" {
+		// 指定项目后，无论来源过滤如何设置，都不能放宽项目所属者范围。
+		project, err := s.GetOwnedProject(ctx, query.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		query.TenantID = project.TenantID
+		query.UserID = project.UserID
+	} else if query.Kind == types.SessionKindAssistant {
 		query.UserID = types.SessionOwnerIDFromContext(ctx)
 	} else if types.SessionListSourceRequiresAdmin(query.Source) {
 		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {

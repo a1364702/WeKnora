@@ -197,7 +197,10 @@ func (r *sessionRepository) QueryPaged(
 	// Base filter shared by count and list queries.
 	applyBase := func(db *gorm.DB) *gorm.DB {
 		db = db.Where("s.tenant_id = ? AND s.deleted_at IS NULL AND s.kind = ?", q.TenantID, q.Kind)
-		if q.Kind == types.SessionKindAssistant {
+		if q.ProjectID != "" {
+			// 项目历史不包含无主旧会话，也不受管理员的渠道读取权限影响。
+			db = projectWebSessions(db, "s").Where("s.project_id = ? AND s.user_id = ? AND s.kind = ''", q.ProjectID, q.UserID)
+		} else if q.Kind == types.SessionKindAssistant {
 			db = db.Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
 		} else if q.UserID != "" {
 			db = db.Where("(s.user_id = ? OR s.user_id IS NULL OR s.user_id = '')", q.UserID)

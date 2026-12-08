@@ -10,6 +10,14 @@ import (
 
 // SessionService defines the session service interface
 type SessionService interface {
+	// ListProjects 返回当前用户在当前空间下的个人项目。
+	ListProjects(ctx context.Context) ([]*types.Project, error)
+	// CreateProject 在当前空间创建个人项目，只记录文件存储选择。
+	CreateProject(ctx context.Context, name, storageMode string) (*types.Project, error)
+	// GetOwnedProject 读取本人在当前空间下的项目，不提供管理员访问回退。
+	GetOwnedProject(ctx context.Context, projectID string) (*types.Project, error)
+	// SetSessionProject 移动本人的普通网页会话，传 nil 移出项目。
+	SetSessionProject(ctx context.Context, sessionID string, projectID *string) error
 	// CreateSession creates a session
 	CreateSession(ctx context.Context, session *types.Session) (*types.Session, error)
 	// GetSession gets a session, honoring the caller's per-user scope with an
@@ -84,6 +92,14 @@ type SessionService interface {
 
 // SessionRepository defines the session repository interface
 type SessionRepository interface {
+	// ListProjects 按空间和用户精确查询个人项目。
+	ListProjects(ctx context.Context, tenantID uint64, userID string) ([]*types.Project, error)
+	// CreateProject 保存已确定归属的个人项目。
+	CreateProject(ctx context.Context, project *types.Project) error
+	// GetProject 读取指定空间和用户所属的项目。
+	GetProject(ctx context.Context, tenantID uint64, userID, projectID string) (*types.Project, error)
+	// SetSessionProject 只修改指定空间下本人普通网页会话的项目归属。
+	SetSessionProject(ctx context.Context, tenantID uint64, userID, sessionID string, projectID *string) error
 	// Create creates a session
 	Create(ctx context.Context, session *types.Session) (*types.Session, error)
 	// Get gets a session visible to the tenant/user scope.

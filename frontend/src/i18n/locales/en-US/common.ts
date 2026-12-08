@@ -1,4 +1,27 @@
 export default {
+  projects: {
+    title: 'Projects', project: 'Conversation project', create: 'New project', manage: 'Manage projects', name: 'Project name',
+    storage: 'File storage', cloud: 'Cloud', local: 'Local computer', noProject: 'No project',
+    localFilesHint: 'Link a desktop device on the server project page to submit read-only file tasks.',
+    cloudFilesHint: 'Files are saved with this project. The assistant workspace is currently separate from this list.',
+    files: 'Project files', noFiles: 'No files yet.', uploadFile: 'Upload file', downloadFile: 'Download',
+    uploadFailed: 'Could not upload the file. Try again.', downloadFailed: 'Could not download the file. Try again.',
+    devices: 'Desktop devices', devicesHint: 'Pairing sets up the connection. Local folder access requires separate approval on the desktop.',
+    pairDevice: 'Generate pairing code', refreshDevices: 'Refresh status', pairingCode: 'Pairing code, valid until {time}:',
+    pairingCommand: 'Start the desktop app with the arguments below. Replace HTTPS_URL with this server, then enter the code when prompted.',
+    pairingFailed: 'Could not generate a pairing code. Try again.', noDevices: 'No paired devices yet.', online: 'Online', offline: 'Offline',
+    revokeDevice: 'Revoke', revokeDeviceConfirm: 'Revoke connection access for {name}?', revokeFailed: 'Could not revoke the device. Try again.',
+    localRead: {
+      title: 'Local files', bindHint: 'Run the command below on Windows. Replace HTTPS_URL with the server address, enter a pairing code, and approve the project folder.',
+      path: 'Relative file path, e.g. notes/plan.md', read: 'Read text file',
+      confirm: 'Read {path} and save its text on the server? The task waits if the device is offline.',
+      unbind: 'Unlink folder', unbindConfirm: 'Unlinking stops the device from processing file tasks for this project.',
+      pending: 'Waiting for device', running: 'Reading', completed: 'Completed', failed: 'Read failed',
+      unknown: 'Result unconfirmed', canceled: 'Canceled', expired: 'Expired', result: 'View text', requestFailed: 'Could not submit the read task.',
+    },
+    empty: 'Create a project to keep related conversations together.', conversations: 'Project conversations', retry: 'Retry',
+    loadFailed: 'Could not load the list.', createFailed: 'Could not create the project. Try again.', moveFailed: 'Could not change the conversation project. Try again.',
+  },
   localTest: {
     title: 'Local Test Console',
     description: 'Trigger feature workflows and watch their status.',

@@ -1,4 +1,27 @@
 export default {
+  projects: {
+    title: 'プロジェクト', project: '会話のプロジェクト', create: '新規プロジェクト', manage: 'プロジェクトを管理', name: 'プロジェクト名',
+    storage: 'ファイルの保存先', cloud: 'クラウド', local: 'ローカル PC', noProject: 'プロジェクトなし',
+    localFilesHint: 'サーバーのプロジェクトページで端末を連携すると、読み取り専用のファイルタスクを送信できます。',
+    cloudFilesHint: 'ファイルはプロジェクトに保存されます。アシスタントの作業領域はこの一覧とは別です。',
+    files: 'プロジェクトファイル', noFiles: 'ファイルはまだありません。', uploadFile: 'ファイルをアップロード', downloadFile: 'ダウンロード',
+    uploadFailed: 'ファイルをアップロードできませんでした。再試行してください。', downloadFailed: 'ファイルをダウンロードできませんでした。再試行してください。',
+    devices: 'デスクトップ端末', devicesHint: 'ペアリングで接続を設定します。フォルダーへのアクセスは端末側で別途許可します。',
+    pairDevice: 'ペアリングコードを生成', refreshDevices: '状態を更新', pairingCode: 'ペアリングコード（{time} まで有効）：',
+    pairingCommand: '以下の引数でデスクトップ版を起動します。HTTPS_URL をサーバーのアドレスに置き換え、表示に従ってコードを入力してください。',
+    pairingFailed: 'ペアリングコードを生成できませんでした。再試行してください。', noDevices: 'ペアリング済みの端末はありません。', online: 'オンライン', offline: 'オフライン',
+    revokeDevice: '取り消す', revokeDeviceConfirm: '{name} の接続権限を取り消しますか？', revokeFailed: '接続権限を取り消せませんでした。再試行してください。',
+    localRead: {
+      title: 'ローカルファイル', bindHint: 'Windows で以下のコマンドを実行します。HTTPS_URL をサーバーのアドレスに置き換え、コードを入力し、フォルダーを許可してください。',
+      path: '相対ファイルパス（例：notes/plan.md）', read: 'テキストを読み取る',
+      confirm: '{path} を読み取り、テキストをサーバーに保存しますか？端末がオフラインの場合は待機します。',
+      unbind: 'フォルダーの連携を解除', unbindConfirm: '連携を解除すると、このプロジェクトのファイルタスクを処理できなくなります。',
+      pending: '端末を待機中', running: '読み取り中', completed: '完了', failed: '読み取り失敗',
+      unknown: '結果未確認', canceled: 'キャンセル済み', expired: '期限切れ', result: 'テキストを表示', requestFailed: '読み取りタスクを送信できませんでした。',
+    },
+    empty: 'プロジェクトを作成して、関連する会話をまとめましょう。', conversations: 'プロジェクトの会話', retry: '再試行',
+    loadFailed: '一覧を読み込めませんでした。', createFailed: 'プロジェクトを作成できませんでした。もう一度お試しください。', moveFailed: '会話のプロジェクトを変更できませんでした。もう一度お試しください。',
+  },
   localTest: {
     title: 'ローカルテストコンソール',
     description: '機能を手動で実行し、処理の状態を確認できます。',

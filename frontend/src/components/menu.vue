@@ -99,7 +99,8 @@
                         <div class="menu_item-box">
                             <div class="menu_icon" :class="`menu_icon--${item.icon}`">
                                 <t-icon v-if="item.icon === 'todo'" name="task" size="18px" aria-hidden="true" />
-                                <t-icon v-else-if="item.icon === 'skill-package'" name="folder-zip" size="18px" aria-hidden="true" />
+                                 <t-icon v-else-if="item.icon === 'skill-package'" name="folder-zip" size="18px" aria-hidden="true" />
+                                 <t-icon v-else-if="item.icon === 'project'" name="folder" size="18px" aria-hidden="true" />
                                 <img v-else class="icon"
                                     :src="getImgSrc(item.icon == 'zhishiku' ? knowledgeIcon : item.icon == 'agent' ? agentIcon : item.icon == 'artifact' ? artifactIcon : item.icon == 'automation' ? automationIcon : item.icon == 'toolbox' ? toolboxIcon : item.icon == 'organization' ? organizationIcon : item.icon == 'logout' ? logoutIcon : item.icon == 'setting' ? settingIcon : prefixIcon)"
                                     alt="">
@@ -504,8 +505,8 @@ const getIconActiveState = (itemPath: string) => {
 };
 
 // 分离上下两部分菜单（使用 visibleMenuArr 以便 lite 模式过滤 logout）
-const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'skill-packages', 'artifacts', 'agents', 'automations', 'todos', 'toolbox', 'organizations']);
-const keyboardMenuPaths = new Set(['todos', 'skill-packages']);
+const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'projects', 'skill-packages', 'artifacts', 'agents', 'automations', 'todos', 'toolbox', 'organizations']);
+const keyboardMenuPaths = new Set(['todos', 'projects', 'skill-packages']);
 
 const topMenuItems = computed<MenuItem[]>(() => {
     return (visibleMenuArr.value as unknown as MenuItem[]).filter((item: MenuItem) => TOP_MENU_PATHS.has(item.path));

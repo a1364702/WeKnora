@@ -44,6 +44,7 @@
                 </transition>
             </div>
             <div class="create-chat-composer">
+                <ProjectPicker class="composer-project-picker" v-model="selectedProjectId" />
                 <div v-if="hostSandboxEnabled" class="project-dir-bar">
                     <button type="button" class="project-dir-bar__btn"
                         :class="{ 'is-bound': !!selectedProjectDir, 'is-picking': pickingProjectDir }"
@@ -73,6 +74,7 @@
 import { ref, watch, onMounted, nextTick, computed } from 'vue';
 import ContextualGuide from '@/components/ContextualGuide.vue';
 import InputField from '@/components/Input-field.vue';
+import ProjectPicker from '@/components/ProjectPicker.vue';
 import { createSessions } from "@/api/chat/index";
 import { pickHostProjectDir } from '@/utils/desktopProjectDir';
 import { projectDirBasename, shouldRenderHostProjectSettings, withOptionalProjectDir } from '@/utils/hostWorkspace';
@@ -83,6 +85,7 @@ import { useMenuStore } from '@/stores/menu';
 import { useSettingsStore } from '@/stores/settings';
 import { useUIStore } from '@/stores/ui';
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities';
+import { useAuthStore } from '@/stores/auth';
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { useI18n } from 'vue-i18n';
@@ -93,6 +96,7 @@ const router = useRouter();
 const route = useRoute();
 const usemenuStore = useMenuStore();
 const settingsStore = useSettingsStore();
+const auth = useAuthStore();
 onBeforeRouteLeave((to) => {
     // The first send carries the draft into its new session; abandoning the
     // composer must not make this a default for the next conversation.
@@ -109,6 +113,13 @@ const hostSandboxEnabled = computed(() =>
     shouldRenderHostProjectSettings(deploymentCapabilities.isSupported('settings.sandbox.host')),
 );
 const selectedProjectDir = ref('');
+const selectedProjectId = ref('');
+watch(() => route.query.project, value => {
+    selectedProjectId.value = typeof value === 'string' ? value : '';
+}, { immediate: true });
+watch([() => auth.user?.id, () => auth.effectiveTenantId], () => {
+    selectedProjectId.value = '';
+}, { flush: 'sync' });
 const pickingProjectDir = ref(false);
 
 const showChatContextualGuide = computed(() => {
@@ -263,7 +274,12 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
     };
 
     try {
-        const res = await createSessions(withOptionalProjectDir(sessionData, selectedProjectDir.value));
+        if (selectedProjectId.value) sessionData.project_id = selectedProjectId.value;
+        const expectedUserId = auth.user?.id;
+        const expectedTenantId = auth.effectiveTenantId;
+        const scope = expectedUserId && expectedTenantId ? { expectedUserId, expectedTenantId } : undefined;
+        const res = await createSessions(withOptionalProjectDir(sessionData, selectedProjectDir.value), scope);
+        if (expectedUserId !== auth.user?.id || expectedTenantId !== auth.effectiveTenantId) return;
         if (res.data && res.data.id) {
             await navigateToSession(res.data.id, value, modelId, mentionedItems, imageFiles, attachmentFiles, options);
         } else {
@@ -344,6 +360,10 @@ async function openProjectDir() {
     align-items: stretch;
     gap: 8px;
     width: 100%;
+}
+
+.composer-project-picker {
+    padding: 0 8px 8px;
 }
 
 .project-dir-bar {

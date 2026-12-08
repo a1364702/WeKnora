@@ -3275,6 +3275,7 @@ func (e *installAgentEngine) Resume(context.Context, string, string, []chat.Mess
 }
 
 type installSessionService struct {
+	interfaces.SessionService
 	fx *installFixture
 }
 
