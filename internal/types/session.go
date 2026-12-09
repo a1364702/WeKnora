@@ -197,6 +197,11 @@ type Session struct {
 
 	// Association relationship, not stored in the database
 	Messages []Message `json:"-" gorm:"foreignKey:SessionID"`
+
+	// 会话所属的项目Id 可以是空字符串代表普通会话不属于任何的项目
+	ProjectID string `json:"project_id,omitempty" gorm:"type:varchar(36);not null;default:'';index"`
+	// 会话当前选中的执行环境 nil 表示未指定额外的执行环境，走普通对话的默认流程；非 nil 表示选中了某个环境。
+	EnvironmentID *string `json:"environment_id,omitempty" gorm:"-"`
 }
 
 func (s *Session) BeforeCreate(tx *gorm.DB) (err error) {

@@ -567,6 +567,8 @@ type Message struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// Soft delete timestamp
 	DeletedAt gorm.DeletedAt `json:"deleted_at"            gorm:"index"`
+	// 当前消息是从哪个设备发送过来的 区分不同的设备
+	SourcePlatform DevicePlatform `json:"source_platform" gorm:"column:source_platform"`
 }
 
 // MessageExecutionContext is a message-level snapshot of the non-secret
