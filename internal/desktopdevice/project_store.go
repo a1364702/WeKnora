@@ -84,7 +84,6 @@ type readResult struct {
 }
 
 type projectReadJob struct {
-	chatTool    bool              // 聊天工具须在入队时再核对会话选中的设备。
 	ID          string            `json:"id"`                                       // 单次只读任务 ID。
 	DirectoryID string            `json:"directory_id,omitempty"`                   // 提交时指定或解析出的目录代次。
 	Path        string            `json:"path"`                                     // 项目内相对路径，目录根使用 .。
@@ -389,11 +388,6 @@ func (storage store) enqueueRead(ctx context.Context, projectID, deviceID string
 				return err
 			}
 		}
-		if job.chatTool {
-			if err := checkChatDevice(tx, owner, job.SessionID, projectID, deviceID); err != nil {
-				return err
-			}
-		}
 
 		job.CreatedAt = time.Now().UTC()
 		// 已失去会话范围的任务不能领取，也不再占用设备绑定的排队额度。
@@ -408,9 +402,6 @@ func (storage store) enqueueRead(ctx context.Context, projectID, deviceID string
 			return errQueueFull
 		}
 		expiresAt := job.CreatedAt.Add(queuedReadTTL)
-		if job.chatTool {
-			expiresAt = job.CreatedAt.Add(chatFileWait)
-		}
 
 		if !selected.Legacy {
 			return tx.Exec(`INSERT INTO `+directoryJobs+` (id, project_id, directory_id, path, operation, session_id, status, created_at, expires_at)
