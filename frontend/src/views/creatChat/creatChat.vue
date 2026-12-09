@@ -44,13 +44,7 @@
                 </transition>
             </div>
             <div class="create-chat-composer">
-                <ComposerExecution :model-value="executionMode" :device-id="executionDeviceId"
-                    :disabled="creatingSession || projectBusy" @target-change="selectExecution">
-                    <ProjectPicker v-model="selectedProjectId" :disabled="creatingSession"
-                        @desktop-project="selectExecution('local', $event.device_id)"
-                        @busy="projectBusy = $event" />
-                </ComposerExecution>
-                <div v-if="hostSandboxEnabled && executionMode === 'ordinary'" class="project-dir-bar">
+                <div v-if="hostSandboxEnabled" class="project-dir-bar">
                     <button type="button" class="project-dir-bar__btn"
                         :class="{ 'is-bound': !!selectedProjectDir, 'is-picking': pickingProjectDir }"
                         :disabled="pickingProjectDir" :title="selectedProjectDir || $t('createChat.openProject')"
@@ -63,9 +57,7 @@
                     <button v-if="selectedProjectDir" type="button" class="project-dir-bar__clear"
                         :aria-label="$t('createChat.clearProject')" @click="clearProjectDir">×</button>
                 </div>
-                <InputField ref="inputFieldRef"
-                    :device-execution="executionMode !== 'ordinary'"
-                    :composer-locked="creatingSession || projectBusy" @send-msg="sendMsg"></InputField>
+                <InputField ref="inputFieldRef" @send-msg="sendMsg"></InputField>
             </div>
         </div>
     </div>
@@ -81,10 +73,7 @@
 import { ref, watch, onMounted, nextTick, computed } from 'vue';
 import ContextualGuide from '@/components/ContextualGuide.vue';
 import InputField from '@/components/Input-field.vue';
-import ProjectPicker from '@/components/ProjectPicker.vue';
-import ComposerExecution from '@/components/chat/ComposerExecution.vue';
-import { createSessions, type ChatExecution, type SessionExecutionTarget } from "@/api/chat/index";
-import { resolveChatExecution } from '@/api/devices';
+import { createSessions } from "@/api/chat/index";
 import { pickHostProjectDir } from '@/utils/desktopProjectDir';
 import { projectDirBasename, shouldRenderHostProjectSettings, withOptionalProjectDir } from '@/utils/hostWorkspace';
 import { getSuggestedQuestions } from "@/api/agent/index";
@@ -94,7 +83,6 @@ import { useMenuStore } from '@/stores/menu';
 import { useSettingsStore } from '@/stores/settings';
 import { useUIStore } from '@/stores/ui';
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities';
-import { useAuthStore } from '@/stores/auth';
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { useI18n } from 'vue-i18n';
@@ -105,7 +93,6 @@ const router = useRouter();
 const route = useRoute();
 const usemenuStore = useMenuStore();
 const settingsStore = useSettingsStore();
-const auth = useAuthStore();
 onBeforeRouteLeave((to) => {
     // The first send carries the draft into its new session; abandoning the
     // composer must not make this a default for the next conversation.
@@ -122,28 +109,6 @@ const hostSandboxEnabled = computed(() =>
     shouldRenderHostProjectSettings(deploymentCapabilities.isSupported('settings.sandbox.host')),
 );
 const selectedProjectDir = ref('');
-const selectedProjectId = ref('');
-const executionMode = ref<SessionExecutionTarget>('ordinary');
-const executionDeviceId = ref('');
-const creatingSession = ref(false);
-const projectBusy = ref(false);
-const executionScope = computed(() => auth.user?.id && auth.effectiveTenantId
-    ? { expectedUserId: auth.user.id, expectedTenantId: auth.effectiveTenantId } : undefined);
-
-watch(() => route.query.project, value => {
-    selectedProjectId.value = typeof value === 'string' ? value : '';
-}, { immediate: true });
-watch(executionScope, () => {
-    selectedProjectId.value = '';
-    executionMode.value = 'ordinary';
-    executionDeviceId.value = '';
-}, { flush: 'sync' });
-
-function selectExecution(mode: SessionExecutionTarget, deviceId: string) {
-    if (creatingSession.value) return;
-    executionMode.value = mode;
-    executionDeviceId.value = deviceId;
-}
 const pickingProjectDir = ref(false);
 
 const showChatContextualGuide = computed(() => {
@@ -281,13 +246,6 @@ const sendMsg = (value: string, modelId: string, mentionedItems: any[], imageFil
 }
 
 async function createNewSession(value: string, modelId: string, mentionedItems: any[] = [], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) {
-    if (creatingSession.value || projectBusy.value) return;
-    const mode = executionMode.value;
-    const selectedDeviceId = executionDeviceId.value;
-    if (mode !== 'ordinary' && (imageFiles.length || attachmentFiles.length)) {
-        MessagePlugin.error(t('projects.execution.textOnly'));
-        return;
-    }
     const selectedKbs = settingsStore.settings.selectedKnowledgeBases || [];
     const selectedFiles = settingsStore.settings.selectedFiles || [];
 
@@ -304,48 +262,21 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
         allowed_tools: settingsStore.agentConfig.allowedTools
     };
 
-    const projectId = selectedProjectId.value;
-    const hostDir = mode === 'ordinary' ? selectedProjectDir.value : '';
-    const scope = executionScope.value;
-    const origin = router.currentRoute.value;
-    const isCurrent = () => executionScope.value === scope && router.currentRoute.value === origin;
-    creatingSession.value = true;
     try {
-        const execution = await resolveChatExecution(mode, selectedDeviceId, scope);
-        if (!isCurrent()) return;
-        if (!execution.ok) {
-            MessagePlugin.error(t(execution.error));
-            inputFieldRef.value?.prefill(value);
-            return;
+        const res = await createSessions(withOptionalProjectDir(sessionData, selectedProjectDir.value));
+        if (res.data && res.data.id) {
+            await navigateToSession(res.data.id, value, modelId, mentionedItems, imageFiles, attachmentFiles, options);
+        } else {
+            console.error('[createChat] Failed to create session');
+            MessagePlugin.error(t('createChat.messages.createFailed'));
         }
-        const sessionInput = {
-            ...(mode === 'ordinary' ? sessionData : {}),
-            project_id: projectId || undefined,
-            ...execution.fields,
-        };
-        const res = await createSessions(withOptionalProjectDir(sessionInput, hostDir), scope);
-        if (!isCurrent()) return;
-        if (!res.data?.id) throw new Error('Session creation did not return a session ID');
-        await navigateToSession(res.data.id, value, modelId, mentionedItems, imageFiles, attachmentFiles, options, execution.fields);
     } catch (error) {
         console.error('[createChat] Create session error:', error);
-        if (isCurrent()) {
-            MessagePlugin.error(t('createChat.messages.createError'));
-            if (mode !== 'ordinary') inputFieldRef.value?.prefill(value);
-        }
-    } finally {
-        creatingSession.value = false;
+        MessagePlugin.error(t('createChat.messages.createError'));
     }
 }
 
-const navigateToSession = async (sessionId: string, value: string, modelId: string, mentionedItems: any[], imageFiles: any[], attachmentFiles: any[], options: SendMessageOptions, execution: ChatExecution) => {
-    addSessionToMenu(sessionId);
-    usemenuStore.changeIsFirstSession(true);
-    usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null, execution);
-    await router.push(`/platform/chat/${sessionId}`);
-}
-
-function addSessionToMenu(sessionId: string) {
+const navigateToSession = async (sessionId: string, value: string, modelId: string, mentionedItems: any[], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) => {
     const now = new Date().toISOString();
     let obj = {
         title: t('createChat.newSessionTitle'),
@@ -357,6 +288,9 @@ function addSessionToMenu(sessionId: string) {
         updated_at: now
     };
     usemenuStore.updataMenuChildren(obj);
+    usemenuStore.changeIsFirstSession(true);
+    usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null);
+    router.push(`/platform/chat/${sessionId}`);
 }
 
 const handleKBEditorSuccess = (kbId: string) => {

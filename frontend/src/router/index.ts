@@ -122,12 +122,6 @@ const router = createRouter({
           meta: { requiresInit: true, requiresAuth: true }
         },
         {
-          path: "projects",
-          name: "projects",
-          component: () => import("../views/projects/Projects.vue"),
-          meta: { requiresInit: true, requiresAuth: true },
-        },
-        {
           path: "skill-packages",
           name: "skillPackageList",
           component: () => import("../views/skill-packages/SkillPackageList.vue"),

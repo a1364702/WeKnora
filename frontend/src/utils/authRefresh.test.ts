@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test, { type TestContext } from 'node:test'
-import * as pinia from 'pinia'
-import * as vue from 'vue'
-import { fixture, flush } from '../test-utils/vueFixture.ts'
-import * as sequencedRefresh from '../stores/sequencedRefresh.ts'
-import * as desktop from './desktop-cloud.ts'
+import test from 'node:test'
 
 import {
   StreamAuthError,
   clearAuthStorage,
   forceReloginRedirect,
-  invalidateAuthRefresh,
   isStreamAuthError,
-  registerAuthLifecycle,
   refreshAccessTokenShared,
   resetAuthRefreshStateForTests,
   runStreamWithAuthRetry,
@@ -121,152 +114,6 @@ test('a failed refresh clears the newly irrelevant session and redirects', async
   assert.equal(location.href, '/login')
 })
 
-test('Cloud browser fallback is independent of local files and never uses the Lite bridge', () => {
-  const app = { async GetAutoSetupToken() { return 'lite' } }
-  const cloud = { async OpenCloudInBrowser() {} }
-  const host = {
-    __WEKNORA_DESKTOP_CLOUD__: { server: 'https://cloud.example', localFiles: false },
-    go: { main: { CloudApp: cloud, App: app } },
-  }
-  assert.equal(desktop.desktopCloudBridge(host), cloud)
-  assert.equal(desktop.desktopLiteBridge(host), undefined)
-  assert.equal(desktop.desktopDeviceBridge(host), undefined)
-  assert.equal(desktop.desktopLiteBridge({ go: host.go }), app)
-  assert.equal(desktop.desktopCloudBridge({ go: host.go }), undefined)
-  assert.equal(desktop.desktopCloudBridge({ ...host, go: { main: { App: app } } }), undefined)
-})
-
-function setupDesktopAuth(t: TestContext, bridge: NonNullable<ReturnType<typeof desktop.desktopCloudBridge>>) {
-  const browser = installBrowser()
-  const host = Object.assign(new EventTarget(), window, {
-    __WEKNORA_DESKTOP_CLOUD__: { server: 'https://cloud.example', localFiles: true },
-    go: { main: { CloudApp: bridge } },
-  })
-  globalThis.window = host
-  Object.assign(browser.store, {
-    weknora_token: 'cached-access',
-    weknora_refresh_token: 'cached-refresh',
-    weknora_user: '{"id":"cached-user"}',
-    weknora_tenant: '{"id":"9"}',
-  })
-  const { evaluate } = fixture(t, localStorage, { globals: { window: host } })
-  const getCurrentUser = t.mock.fn(async () => ({
-    success: true, data: { user: { id: 'verified-user' }, tenant: { id: 10 } },
-  }))
-  const invalidate = t.mock.fn()
-  const { useAuthStore } = evaluate(readFileSync(new URL('../stores/auth.ts', import.meta.url), 'utf8'), {
-    vue, pinia,
-    '@/api/auth': { getCurrentUser, userInfoFromApi: (user: object) => user },
-    '@/i18n': {},
-    '@/composables/useFont': { reloadFontFromStorage() {} },
-    '@/composables/useTheme': { reloadThemeFromStorage() {} },
-    '@/composables/preferenceStorage': { resetMigrationLatch() {}, safeRemoveItem() {}, userKey() {} },
-    '@/api/agent': {},
-    '@/stores/chatResources': { useChatResourcesStore: () => ({ invalidate }) },
-    '@/stores/editorResources': { useEditorResourcesStore: () => ({ invalidate() {} }) },
-    '@/stores/organization': { useOrganizationStore: () => ({ clearState() {} }) },
-    '@/stores/sequencedRefresh': sequencedRefresh,
-    '@/utils/authRefresh': { clearAuthStorage, invalidateAuthRefresh, registerAuthLifecycle },
-    '@/utils/desktop-cloud': desktop,
-    '@/utils/security': { clearProtectedFileCache() {} },
-  })
-  const root = pinia.createPinia()
-  pinia.setActivePinia(root)
-  t.after(() => pinia.disposePinia(root))
-  return { ...browser, host, invalidate, getCurrentUser, auth: useAuthStore() as ReturnType<typeof import('../stores/auth.ts')['useAuthStore']> }
-}
-
-test('desktop startup verifies cached auth, and refresh and tenant switches sync canonical credentials', async t => {
-  const sync = t.mock.fn<(...args: string[]) => Promise<void>>(async () => {})
-  const end = t.mock.fn(async () => {})
-  const { auth, host } = setupDesktopAuth(t, { SyncCloudDevice: sync, EndCloudDevice: end })
-  await flush()
-  assert.equal(sync.mock.callCount(), 0)
-  assert.equal(end.mock.callCount(), 1)
-
-  assert.equal(await auth.refreshFromAuthMe(), true)
-  await flush()
-  assert.deepEqual(sync.mock.calls[0].arguments, ['cached-access', 'verified-user', '10'])
-  await refreshAccessTokenShared({
-    refresh: async () => ({ success: true, data: { token: 'rotated', refreshToken: 'rotated-refresh' } }),
-  })
-  auth.setSelectedTenant(11)
-  await flush()
-  assert.equal(auth.token, 'rotated')
-  assert.equal(auth.refreshToken, 'rotated-refresh')
-  assert.deepEqual(sync.mock.calls.at(-1)?.arguments, ['rotated', 'verified-user', '11'])
-
-  delete host.go.main.CloudApp.SyncCloudDevice
-  auth.setSelectedTenant(12)
-  await flush()
-  const calls = sync.mock.callCount()
-  host.go.main.CloudApp.SyncCloudDevice = sync
-  host.dispatchEvent(new Event('weknora:desktop-ready'))
-  await flush()
-  assert.equal(sync.mock.callCount(), calls + 1)
-  assert.deepEqual(sync.mock.calls.at(-1)?.arguments, ['rotated', 'verified-user', '12'])
-})
-
-test('normal logout discards queued syncs and ends the native device before a replacement login', async t => {
-  const oldSync = deferred<void>()
-  const calls: string[] = []
-  const { auth, store, getCurrentUser, invalidate } = setupDesktopAuth(t, {
-    async SyncCloudDevice(token) {
-      calls.push(`sync:${token}`)
-      if (token === 'cached-access') await oldSync.promise
-    },
-    async EndCloudDevice() { calls.push('end') },
-  })
-  await auth.refreshFromAuthMe()
-  await flush()
-  assert.deepEqual(calls, ['end', 'sync:cached-access'])
-  auth.setSelectedTenant(11)
-  await flush()
-
-  const lateAuthMe = deferred<Awaited<ReturnType<typeof getCurrentUser>>>()
-  getCurrentUser.mock.mockImplementationOnce(() => lateAuthMe.promise)
-  const staleRequest = auth.refreshFromAuthMe()
-  await flush()
-  const logout = auth.logout()
-  assert.equal(auth.isLoggedIn, false)
-  assert.equal(store.weknora_token, undefined)
-  assert.equal(invalidate.mock.callCount(), 1)
-  lateAuthMe.resolve({ success: true, data: { user: { id: 'old-user' }, tenant: { id: 11 } } })
-  assert.equal(await staleRequest, false)
-
-  auth.setToken('replacement')
-  await auth.refreshFromAuthMe()
-  await flush()
-  oldSync.resolve()
-  await logout
-  await flush()
-  assert.deepEqual(calls, ['end', 'sync:cached-access', 'end', 'sync:replacement'])
-})
-
-for (const replacement of [false, true]) {
-  test(`forced desktop relogin waits for native teardown${replacement ? ' without redirecting a replacement login' : ''}`, async t => {
-    const disconnect = deferred<void>()
-    let ending = false
-    const end = t.mock.fn(async () => { if (ending) await disconnect.promise })
-    const { auth, store, location } = setupDesktopAuth(t, { SyncCloudDevice: async () => {}, EndCloudDevice: end })
-    await auth.refreshFromAuthMe()
-    await flush()
-    ending = true
-    const refresh = refreshAccessTokenShared({ refresh: async () => ({ success: false, message: 'revoked' }) })
-    const rejected = assert.rejects(refresh, /revoked/)
-    await flush()
-    assert.equal(auth.user, null)
-    assert.equal(store.weknora_token, undefined)
-    assert.equal(end.mock.callCount(), 2)
-    assert.equal(location.href, 'http://localhost/chat')
-
-    if (replacement) auth.setToken('replacement')
-    disconnect.resolve()
-    await rejected
-    assert.equal(location.href, replacement ? 'http://localhost/chat' : '/login')
-  })
-}
-
 async function settleRefreshes(promises: Promise<string>[]) {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -281,17 +128,15 @@ async function settleRefreshes(promises: Promise<string>[]) {
   }
 }
 
-function deferred<T>() {
-  let resolve!: (result: T) => void
+function deferredRefresh() {
+  let resolve!: (result: TokenRefreshResult) => void
   let reject!: (error: Error) => void
-  const promise = new Promise<T>((res, rej) => {
+  const promise = new Promise<TokenRefreshResult>((res, rej) => {
     resolve = res
     reject = rej
   })
   return { promise, resolve, reject }
 }
-
-const deferredRefresh = () => deferred<TokenRefreshResult>()
 
 function assertSessionChanged(result: PromiseSettledResult<string>) {
   assert.equal(result.status, 'rejected')

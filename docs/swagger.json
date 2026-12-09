@@ -17458,81 +17458,6 @@
                 ]
             }
         },
-        "/projects": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "项目"
-                ],
-                "summary": "获取个人项目列表",
-                "responses": {
-                    "200": {
-                        "description": "项目列表",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    }
-                },
-                "security": [
-                    {
-                        "Bearer": []
-                    }
-                ]
-            },
-            "post": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "项目"
-                ],
-                "summary": "创建个人项目",
-                "parameters": [
-                    {
-                        "description": "项目资料",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler_session.createProjectRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "201": {
-                        "description": "创建的项目",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    }
-                },
-                "security": [
-                    {
-                        "Bearer": []
-                    }
-                ]
-            }
-        },
-        "/projects/{id}/files": {
-            "get": {
-                "responses": {}
-            },
-            "post": {
-                "responses": {}
-            }
-        },
-        "/projects/{id}/files/{file_id}/download": {
-            "get": {
-                "responses": {}
-            }
-        },
         "/sandbox-configs": {
             "get": {
                 "description": "List workspace sandbox backend configs with credentials masked.",
@@ -18892,12 +18817,6 @@
                         "description": "按 Agent 过滤（仅对 IM 会话生效）",
                         "name": "agent_id",
                         "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "仅查询本人在指定项目中的普通网页会话",
-                        "name": "project_id",
-                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -18929,7 +18848,7 @@
                 "x-agent-hint": "The user's own conversations, pinned ones first, then most recently active. keyword matches titles only, which are often auto-generated; to find a conversation by what was said, use message.search. Read one with message.list."
             },
             "post": {
-                "description": "创建新的对话会话。\nkind 为空时为普通会话，assistant 为助手会话。\n普通网页会话可通过 project_id 归入当前用户在当前空间下的项目。",
+                "description": "创建新的对话会话。\nkind 为空时为普通会话，assistant 为助手会话。",
                 "consumes": [
                     "application/json"
                 ],
@@ -19407,52 +19326,6 @@
                     },
                     {
                         "ApiKeyAuth": []
-                    }
-                ]
-            }
-        },
-        "/sessions/{id}/project": {
-            "patch": {
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "会话"
-                ],
-                "summary": "移动普通网页会话",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "会话ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "目标项目，project_id 为 null 时移出",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/internal_handler_session.setSessionProjectRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "更新后的归属",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": true
-                        }
-                    }
-                },
-                "security": [
-                    {
-                        "Bearer": []
                     }
                 ]
             }
@@ -36157,10 +36030,6 @@
                     "description": "PinnedAt records when the session was pinned; nil when not pinned.",
                     "type": "string"
                 },
-                "project_id": {
-                    "description": "ProjectID 是普通网页会话所属的项目；未归属时返回 null。",
-                    "type": "string"
-                },
                 "sandbox_config_id": {
                     "description": "SandboxConfigID pins which sandbox config this session's CURRENT live\nsandbox was created on. Empty means no live sandbox;\nSandboxConfigIDGlobalDefault means the deployment-wide default config.\n\nThis is an ephemeral pin that dies with the sandbox, not a permanent\nowner: sessions outlive sandboxes by months, so treating it as\npermanent would make \"no session references this config\" never true.",
                     "type": "string"
@@ -36320,10 +36189,6 @@
                 },
                 "pinned_at": {
                     "description": "PinnedAt records when the session was pinned; nil when not pinned.",
-                    "type": "string"
-                },
-                "project_id": {
-                    "description": "ProjectID 是普通网页会话所属的项目；未归属时返回 null。",
                     "type": "string"
                 },
                 "sandbox_config_id": {
@@ -44776,10 +44641,6 @@
                     "description": "ProjectDir is an optional Lite host-sandbox binding. When set it must\nbe an absolute path already present in the user-approved ProjectDirs\nlist. Empty means the session gets an auto-allocated workspace.",
                     "type": "string"
                 },
-                "project_id": {
-                    "description": "ProjectID 可指定当前用户在当前空间下的项目，仅普通网页会话支持。",
-                    "type": "string"
-                },
                 "title": {
                     "description": "Title for the session (optional)",
                     "type": "string"
@@ -45035,23 +44896,6 @@
                 }
             }
         },
-        "internal_handler_session.createProjectRequest": {
-            "type": "object",
-            "properties": {
-                "name": {
-                    "description": "Name 是项目在界面上显示的名称。",
-                    "type": "string"
-                },
-                "storage_mode": {
-                    "description": "StorageMode 记录用户选择将文件放在云端或本机。",
-                    "type": "string",
-                    "enum": [
-                        "cloud",
-                        "local"
-                    ]
-                }
-            }
-        },
         "internal_handler_session.sessionListResponse": {
             "type": "object",
             "properties": {
@@ -45075,15 +44919,6 @@
                 "total": {
                     "type": "integer",
                     "x-agent": true
-                }
-            }
-        },
-        "internal_handler_session.setSessionProjectRequest": {
-            "type": "object",
-            "properties": {
-                "project_id": {
-                    "description": "ProjectID 是目标项目编号，必须显式传入；传 null 时移出项目。",
-                    "type": "string"
                 }
             }
         }

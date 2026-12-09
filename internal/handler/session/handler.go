@@ -9,7 +9,6 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/config"
-	"github.com/Tencent/WeKnora/internal/desktopdevice"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -36,11 +35,9 @@ type Handler struct {
 	fileService          interfaces.FileService          // Service for file storage (image uploads)
 	resourceCatalog      interfaces.ResourceCatalog
 	storageResolver      interfaces.StorageBackendResolver
-	// projectFiles 管理个人云项目文件，不与会话沙箱共享目录。
-	projectFiles        *service.ProjectFileService
-	modelService        interfaces.ModelService // Service for model management (VLM access)
-	attachmentProcessor *AttachmentProcessor    // Processor for file attachments
-	temporaryDocuments  interfaces.TemporaryDocumentService
+	modelService         interfaces.ModelService // Service for model management (VLM access)
+	attachmentProcessor  *AttachmentProcessor    // Processor for file attachments
+	temporaryDocuments   interfaces.TemporaryDocumentService
 	// artifactCollector drains skill-generated files from the session sandbox
 	// after an agent turn completes. May be nil when the sandbox backend does
 	// not support artifact collection; handlers must check before using.
@@ -85,8 +82,7 @@ type Handler struct {
 	delegatedPrompt   func(context.Context, *types.AgentPrompt) bool
 	background        *service.BackgroundWork
 	// hostModes switches the Lite host approval mode. Nil outside Lite.
-	hostModes      HostApprovalModes
-	workspaceTurns workspaceTurnRelay
+	hostModes HostApprovalModes
 }
 
 // NewHandler creates a new instance of Handler with all necessary dependencies
@@ -173,18 +169,10 @@ func NewHandler(
 	return h
 }
 
-// WithWorkspaceTurns 在启动时接入经过设备鉴权的整轮中转服务。
-func (h *Handler) WithWorkspaceTurns(relay *desktopdevice.Handler) {
-	if relay != nil {
-		h.workspaceTurns = relay
-	}
-}
-
 // CreateSession godoc
 // @Summary      创建会话
 // @Description  创建新的对话会话。
 // @Description  kind 为空时为普通会话，assistant 为助手会话。
-// @Description  普通网页会话可通过 project_id 归入当前用户在当前空间下的项目。
 // @Tags         会话
 // @Accept       json
 // @Produce      json
@@ -234,14 +222,11 @@ func (h *Handler) CreateSession(c *gin.Context) {
 
 	// Create session object with base properties
 	createdSession := &types.Session{
-		TenantID:          tenantID.(uint64),
-		Kind:              request.Kind,
-		Title:             request.Title,
-		Description:       types.SanitizeClientSessionDescription(request.Description, ""),
-		HostWorkspaceDir:  hostDir,
-		ProjectID:         request.ProjectID,
-		ExecutionTarget:   request.ExecutionTarget,
-		ExecutionDeviceID: request.ExecutionDeviceID,
+		TenantID:         tenantID.(uint64),
+		Kind:             request.Kind,
+		Title:            request.Title,
+		Description:      types.SanitizeClientSessionDescription(request.Description, ""),
+		HostWorkspaceDir: hostDir,
 	}
 	// Attach the calling user as the session owner when available.
 	// API-key callers scope sessions per external user when configured;
@@ -254,11 +239,6 @@ func (h *Handler) CreateSession(c *gin.Context) {
 	logger.Infof(ctx, "Calling session service to create session")
 	createdSession, err := h.sessionService.CreateSession(ctx, createdSession)
 	if err != nil {
-		var appErr *errors.AppError
-		if stderrors.As(err, &appErr) {
-			_ = c.Error(appErr)
-			return
-		}
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return
@@ -331,9 +311,6 @@ func (h *Handler) GetSession(c *gin.Context) {
 // @Param        keyword    query     string  false  "标题模糊搜索"  extensions(x-agent)
 // @Param        source     query     string  false  "来源过滤：web / embed / api / feishu / wechat / slack / ...（api、embed、IM 渠道需 Admin+）"
 // @Param        agent_id   query     string  false  "按 Agent 过滤（仅对 IM 会话生效）"
-// @Param        project_id query     string  false  "仅查询本人在指定项目中的普通网页会话"
-// @Param        archived   query     bool    false  "仅查询已归档的普通网页会话"
-// @Param        unassigned query     bool    false  "仅查询本人没有项目归属的普通网页会话"
 // @Success      200        {object}  sessionListResponse  "会话列表"
 // @Failure      400        {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
@@ -350,12 +327,8 @@ func (h *Handler) GetSessionsByTenant(c *gin.Context) {
 	}
 
 	// Parse pagination parameters from query
-	var filters struct {
-		types.Pagination
-		Archived   bool `form:"archived"`
-		Unassigned bool `form:"unassigned"`
-	}
-	if err := c.ShouldBindQuery(&filters); err != nil {
+	var pagination types.Pagination
+	if err := c.ShouldBindQuery(&pagination); err != nil {
 		logger.Error(ctx, "Failed to parse pagination parameters", err)
 		c.Error(errors.NewBadRequestError(err.Error()))
 		return
@@ -365,22 +338,14 @@ func (h *Handler) GetSessionsByTenant(c *gin.Context) {
 	// fields so the frontend can render pin icons / source badges without a
 	// second roundtrip. An omitted kind selects normal conversations.
 	result, err := h.sessionService.ListSessions(ctx, &types.SessionListQuery{
-		Kind:       kind,
-		Keyword:    c.Query("keyword"),
-		Source:     c.Query("source"),
-		AgentID:    c.Query("agent_id"),
-		ProjectID:  c.Query("project_id"),
-		Archived:   filters.Archived,
-		Unassigned: filters.Unassigned,
-		Page:       filters.Page,
-		PageSize:   filters.PageSize,
+		Kind:     kind,
+		Keyword:  c.Query("keyword"),
+		Source:   c.Query("source"),
+		AgentID:  c.Query("agent_id"),
+		Page:     pagination.Page,
+		PageSize: pagination.PageSize,
 	})
 	if err != nil {
-		var appErr *errors.AppError
-		if stderrors.As(err, &appErr) {
-			_ = c.Error(appErr)
-			return
-		}
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return
@@ -447,8 +412,6 @@ func (h *Handler) UpdateSession(c *gin.Context) {
 
 	session.ID = id
 	session.TenantID = tenantID.(uint64)
-	session.ExecutionTarget = ""
-	session.ExecutionDeviceID = ""
 
 	// Call service to update session
 	if err := h.sessionService.UpdateSession(ctx, &session); err != nil {
@@ -476,37 +439,6 @@ func (h *Handler) UpdateSession(c *gin.Context) {
 		"success": true,
 		"data":    updatedSession,
 	})
-}
-
-// SetSessionExecution 保存本人普通网页会话的输入区偏好；不用旧版标题接口，避免混合版本误改标题。
-func (handler *Handler) SetSessionExecution(ginContext *gin.Context) {
-	var request setSessionExecutionRequest
-	if err := ginContext.ShouldBindJSON(&request); err != nil {
-		_ = ginContext.Error(errors.NewBadRequestError(err.Error()))
-		return
-	}
-
-	ctx := ginContext.Request.Context()
-	session := &types.Session{
-		ID:                ginContext.Param("id"),
-		TenantID:          types.MustTenantIDFromContext(ctx),
-		ExecutionTarget:   request.Target,
-		ExecutionDeviceID: request.DeviceID,
-	}
-	if err := handler.sessionService.UpdateSession(ctx, session); err != nil {
-		var appErr *errors.AppError
-		switch {
-		case stderrors.Is(err, errors.ErrSessionNotFound):
-			_ = ginContext.Error(errors.NewNotFoundError(err.Error()))
-		case stderrors.As(err, &appErr):
-			_ = ginContext.Error(appErr)
-		default:
-			_ = ginContext.Error(errors.NewInternalServerError("Could not save execution target"))
-		}
-		return
-	}
-
-	ginContext.JSON(http.StatusOK, gin.H{"success": true, "data": request})
 }
 
 // DeleteSession godoc

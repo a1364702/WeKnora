@@ -118,7 +118,7 @@
                                     :created-at="session.created_at"
                                     :can-fork="!embeddedMode && forkAffordanceOf(session.id).canFork"
                                     :can-rewind="canRewindMessage(session.id)"
-                                    :steer-failed="Boolean(session._steerFailed) && canSendMessage"
+                                    :steer-failed="Boolean(session._steerFailed)"
                                     @retry-steer="handleRetrySteer(session.steer_id)"
                                     @remove-steer="handleRemoveSteer(session.steer_id)"
                                     @fork="handleFork"
@@ -176,20 +176,11 @@
                         </div>
                     </transition>
                     <PendingPromptDock :embedded-mode="embeddedMode" />
-                    <ComposerExecution v-if="showExecution" :key="currentSession.id" :model-value="executionMode"
-                        :device-id="executionDeviceId" :disabled="projectBusy || executionBusy"
-                        @target-change="selectExecution">
-                        <ProjectPicker :session-id="currentSession.id" :model-value="currentSession.project_id || ''"
-                            :disabled="executionBusy" @update:model-value="currentSession.project_id = $event || null"
-                            @desktop-project="selectExecution('local', $event.device_id)"
-                            @busy="projectBusy = $event" />
-                    </ComposerExecution>
                     <div v-if="isAutomationSession" class="automation-session-notice" role="note">
                         <t-icon name="time" size="14px" />
                         <span>{{ t('automation.conversationNotice') }}</span>
                     </div>
-                    <InputField v-else-if="embeddedMode || currentSession"
-                        ref="inputFieldRef" :auto-focus="focusComposerOnMount" compact
+                    <InputField v-else-if="embeddedMode || currentSession" ref="inputFieldRef" :auto-focus="focusComposerOnMount" compact
                         @send-msg="(query, modelId, mentionedItems, imageFiles, attachmentFiles, options) => sendMsg(query, modelId, mentionedItems, imageFiles, attachmentFiles, options)"
                         @steer-msg="(query, mentionedItems, delivery) => handleSteerMsg(query, mentionedItems, delivery)"
                         @promote-steer="handlePromoteSteer"
@@ -197,13 +188,11 @@
                         @retry-steer="handleRetrySteer"
                         @stop-generation="handleStopGeneration"
                         @stop-confirmed="handleStopConfirmed"
-                        @stop-failed="handleStopFailed" :isReplying="isReplying"
-                        :composer-locked="!canSendMessage" :device-execution="executionMode !== 'ordinary'" :sessionId="session_id"
+                        @stop-failed="handleStopFailed" :isReplying="isReplying" :composer-locked="composerLocked" :sessionId="session_id"
                         :assistantMessageId="currentAssistantMessageId" :embeddedMode="embeddedMode"
                         :model-id="modelId" :default-model-id="defaultModelId"
                         @update:model-id="(id) => emit('update:modelId', id)"
-                        :queuedSteers="activeDeviceTurn && isReplying ? [] : steerQueue.filter(item => item.delivery === 'after')"
-                        :canSteer="canSendMessage && isAgentStreamSession() && !activeDeviceTurn && executionMode === 'ordinary'">
+                        :queuedSteers="steerQueue.filter(item => item.delivery === 'after')" :canSteer="isAgentStreamSession()">
                         <template v-if="$slots['composer-chips']" #chips>
                             <slot name="composer-chips" />
                         </template>
@@ -258,7 +247,7 @@ import {
 } from './components/hostApproval';
 import botmsg from './components/botmsg.vue';
 import usermsg from './components/usermsg.vue';
-import { getMessageList, getSession, forkSession, rewindSession, updateSessionExecution } from "@/api/chat/index";
+import { getMessageList, getSession, forkSession, rewindSession } from "@/api/chat/index";
 import { resolveForkAffordance } from './forkPoint';
 import { rewindSkipMessage } from './rewindNotice';
 import { rewindPrefillText, rewindBlockedByOutgoingWork, canReplaceRewindTranscript, shouldApplyRewindLocally, rewindHistoryHasMore, keepMessagesThroughRewindPoint, rewindableMessageIds, rewindHttpConflictCode, rewindConflictI18nKey } from './rewindView';
@@ -288,10 +277,6 @@ import ChatQuestionMinimap from '@/components/chat/ChatQuestionMinimap.vue';
 import { shouldShowConversationTimestamp } from '@/utils/messageTimestamp';
 import { historyHasMoreAfterAttempt } from '@/utils/historyPagination';
 import ChatHeader from '@/components/ChatHeader.vue';
-import ProjectPicker from '@/components/ProjectPicker.vue';
-import ComposerExecution from '@/components/chat/ComposerExecution.vue';
-import { resolveChatExecution } from '@/api/devices';
-import { useAuthStore } from '@/stores/auth';
 import {
     notifySessionMutation,
     SESSION_MUTATION_EVENT,
@@ -345,20 +330,19 @@ const emit = defineEmits(['update:modelId']);
 
 const usemenuStore = useMenuStore();
 const useSettingsStoreInstance = useSettingsStore();
-const activeDeviceTurn = ref(false);
 
 // Whether the active chat session is using the Agent pipeline (not quick-answer).
 const isAgentStreamSession = () => {
     if (props.embeddedMode) {
         return !!(props.agentId && props.agentId !== 'builtin-quick-answer');
     }
-    return activeDeviceTurn.value || useSettingsStoreInstance.isAgentStreamMode;
+    return useSettingsStoreInstance.isAgentStreamMode;
 };
 
 const uiStore = useUIStore();
 const { navigateToKnowledgeBaseList } = useKnowledgeBaseCreationNavigation();
 const { t } = useI18n();
-const { firstQuery, firstMentionedItems, firstModelId, firstImageFiles, firstAttachmentFiles, firstQuestionOrigin, firstExecution } = storeToRefs(usemenuStore);
+const { firstQuery, firstMentionedItems, firstModelId, firstImageFiles, firstAttachmentFiles, firstQuestionOrigin } = storeToRefs(usemenuStore);
 // Capture before the initial send consumes firstQuery; the child focuses after mounting.
 const focusComposerOnMount = Boolean(props.embeddedMode ? props.initialQuery : firstQuery.value);
 const { onChunk, error, isStreaming, startStream, stopStream, lastStreamRequest } = useStream();
@@ -394,64 +378,6 @@ watch(session_id, () => childTabs.reset(), { flush: 'sync' });
 const currentSession = ref(null);
 // A session ID can be revisited while requests from its previous visit are still pending.
 let chatLoadVersion = 0;
-let loadedSessionVersion = -1;
-let sessionVisit = 0;
-const auth = useAuthStore();
-const executionScope = computed(() => auth.user?.id && auth.effectiveTenantId
-    ? { expectedUserId: auth.user.id, expectedTenantId: auth.effectiveTenantId } : undefined);
-const projectBusy = ref(false);
-const executionBusy = ref(false);
-const executionSending = ref(false);
-const executionChoice = ref(null);
-
-// 执行目标只适用于普通网页会话，嵌入式及其他来源保留原输入行为。
-const showExecution = computed(() => {
-    if (props.embeddedMode) return false;
-    const session = currentSession.value;
-    return Boolean(session?.id && !session.kind && (!session.source || session.source === 'web'));
-});
-const executionMode = computed(() => showExecution.value
-    ? (executionChoice.value?.mode ?? currentSession.value.execution_target ?? 'ordinary') : 'ordinary');
-const executionDeviceId = computed(() => executionChoice.value?.deviceId ?? currentSession.value?.execution_device_id ?? '');
-const canSendMessage = computed(() => {
-    if (composerLocked.value || projectBusy.value || executionSending.value) return false;
-    return props.embeddedMode || currentSession.value?.id === session_id.value;
-});
-
-watch([session_id, executionScope], () => {
-    sessionVisit++;
-    projectBusy.value = false;
-    executionBusy.value = false;
-    executionSending.value = false;
-    executionChoice.value = null;
-    activeDeviceTurn.value = false;
-}, { immediate: true, flush: 'sync' });
-
-async function selectExecution(mode, deviceId = '') {
-    const scope = executionScope.value;
-    const sessionId = session_id.value;
-    if (!scope || !showExecution.value || currentSession.value.id !== sessionId || executionBusy.value) return false;
-
-    const visit = sessionVisit;
-    const isCurrent = () => sessionVisit === visit && currentSession.value?.id === sessionId;
-    if (mode === executionMode.value && deviceId === executionDeviceId.value) return true;
-    executionChoice.value = { mode, deviceId };
-    executionBusy.value = true;
-    try {
-        const execution = await resolveChatExecution(mode, deviceId, scope, false);
-        if (!isCurrent()) return false;
-        if (!execution.ok) return false;
-
-        await updateSessionExecution(sessionId, mode, execution.fields.execution_device_id || '', scope);
-        return true;
-    } catch {
-        if (isCurrent()) MessagePlugin.warning(t('projects.execution.saveTargetFailed'));
-        return false;
-    } finally {
-        if (sessionVisit === visit) executionBusy.value = false;
-    }
-}
-
 const isAutomationSession = computed(() => currentSession.value?.kind === 'automation');
 const backgroundItems = ref([]);
 const viewingWorkId = ref('');
@@ -1223,8 +1149,7 @@ const {
         if (!props.embeddedMode && !locallyRunning && !lastMessage) {
             sessionActivity.update(activitySessionId.value, false);
         }
-        if (lastMessage && !locallyRunning) {
-            activeDeviceTurn.value = lastMessage.workspace_target === 'local' || lastMessage.workspace_target === 'cloud';
+        if (lastMessage) {
             isReplying.value = true;
             // Such a turn renders as several assistant segments; only the
             // persisted id addresses the row continue-stream and stop
@@ -1250,8 +1175,6 @@ const {
         }
     },
     onAgentQuery: (data, existingMessage) => {
-        const target = data.workspace_target ?? data.data?.workspace_target;
-        if (target === 'local' || target === 'cloud') activeDeviceTurn.value = true;
         pendingStreamDebug.value = buildStreamDebugPayload();
         if (existingMessage) attachStreamDebugToMessage(existingMessage);
     },
@@ -1276,7 +1199,6 @@ const {
         steerQueue.value = [];
     },
     onTurnComplete: (message) => {
-        if (activeDeviceTurn.value) return;
         void loadFollowUpSuggestions(message, true);
         void flushSteerAfterTurn(persistedAssistantId(message));
     },
@@ -1378,7 +1300,7 @@ const findSteerQueueItem = (steerId) =>
 
 // Enter queues a follow-up; an explicit inject appears in the transcript immediately.
 const handleSteerMsg = async (value, mentionedItems = [], delivery = 'after', retryId = '') => {
-    if (!canSendMessage.value || (isReplying.value && activeDeviceTurn.value)) return;
+    if (composerLocked.value) return
     if (!session_id.value || !value?.trim()) return;
     if (!isReplying.value && !retryId) {
         // 空闲时没有运行中的 turn 可排队：直接走正常发送，而不是把
@@ -1467,7 +1389,7 @@ const handleRetrySteer = async (steerId) => {
 };
 
 const handlePromoteSteer = async (steerId) => {
-    if (!session_id.value || !steerId || (isReplying.value && activeDeviceTurn.value)) return;
+    if (!session_id.value || !steerId) return;
     const item = findSteerQueueItem(steerId) || steerQueue.value.find((entry) => entry.client_id === steerId);
     if (!item || item.delivery === 'inject') return;
     if (item.pending || item.promoting || item.failed) return;
@@ -1651,59 +1573,19 @@ const attachSteerFollowUp = async (completedAssistantId) => {
     }
 };
 
-const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = [], attachmentFiles = [], options = {}, firstTurnExecution) => {
-    const sendSessionId = session_id.value;
-    const visit = sessionVisit;
-    const isCurrent = () => sessionVisit === visit && session_id.value === sendSessionId;
+const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = [], attachmentFiles = [], options = {}) => {
     if (!props.embeddedMode && !currentSession.value) {
         const version = chatLoadVersion;
         await loadSessionAndHydrate(session_id.value);
-        if (!isCurrent() || version !== chatLoadVersion || !currentSession.value) return;
+        if (version !== chatLoadVersion || !currentSession.value) return;
     }
-    if (!canSendMessage.value || (isReplying.value && activeDeviceTurn.value)) return;
-
-    const mode = firstTurnExecution?.execution_target ?? executionMode.value;
-    let execution = firstTurnExecution ?? (showExecution.value ? { execution_target: 'ordinary' } : undefined);
-    const isDeviceTurn = mode !== 'ordinary';
-    if (isDeviceTurn) {
-        if (isReplying.value) return;
-        if (imageFiles.length || attachmentFiles.length) {
-            MessagePlugin.error(t('projects.execution.textOnly'));
-            inputFieldRef.value?.prefill(value);
-            return;
-        }
-        if (!firstTurnExecution) {
-            executionSending.value = true;
-            try {
-                const target = await resolveChatExecution(mode, executionDeviceId.value, executionScope.value);
-                if (!isCurrent()) return;
-                if (!target.ok) {
-                    MessagePlugin.error(t(target.error));
-                    inputFieldRef.value?.prefill(value);
-                    return;
-                }
-                execution = target.fields;
-            } finally {
-                if (isCurrent()) executionSending.value = false;
-            }
-        }
-    }
+    if (composerLocked.value) return
     const reasoningEffort = props.embeddedMode ? undefined : (useSettingsStoreInstance.reasoningEffortOverride || undefined);
     stopStream();
     prepareForNewOutgoingMessage();
-    activeDeviceTurn.value = isDeviceTurn;
     activitySessionId.value = String(session_id.value);
     isReplying.value = true;
     loading.value = true;
-    if (isDeviceTurn) {
-        pendingSuggestionAttribution = null;
-        pendingSuggestionKnowledgeBaseIds = [];
-        messagesList.push({ content: value, role: 'user', channel: 'web', created_at: new Date().toISOString() });
-        userHasScrolledUp.value = false;
-        scrollToBottom(true);
-        await startStream({ session_id: sendSessionId, query: value, execution, method: 'POST', url: '/api/v1/agent-chat' });
-        return;
-    }
     const selectedAgentId = props.embeddedMode ? props.agentId : (useSettingsStoreInstance.selectedAgentId || '');
     const selectedAgentSourceTenantId = props.embeddedMode
         ? undefined
@@ -1735,7 +1617,7 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
             }
             try {
                 const upload = await uploadTemporaryAttachment(
-                    sendSessionId, file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
+                    session_id.value, file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
                 );
                 imageAttachmentIds.push(upload.data.id);
             } catch (e) {
@@ -1756,7 +1638,7 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
             await Promise.all(localAttachments.map(async (attachment) => {
                 attachment.status = 'uploading';
                 const upload = await uploadTemporaryAttachment(
-                    sendSessionId, attachment.file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
+                    session_id.value, attachment.file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
                 );
                 attachment.documentId = upload.data.id;
                 attachment.status = upload.data.status;
@@ -1765,7 +1647,7 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
             console.error('[Attachment] Temporary document upload failed:', error);
             await Promise.all(localAttachments
                 .filter(attachment => attachment.documentId)
-                .map(attachment => deleteTemporaryAttachment(sendSessionId, attachment.documentId).catch(() => undefined)));
+                .map(attachment => deleteTemporaryAttachment(session_id.value, attachment.documentId).catch(() => undefined)));
             MessagePlugin.error(error?.message || t('chat.attachmentParseFailed'));
             loading.value = false;
             isReplying.value = false;
@@ -1814,7 +1696,6 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
         }
     }
 
-    if (!isCurrent()) return;
     // 将@提及的知识库和文件信息存入用户消息
     messagesList.push({ content: value, role: 'user', mentioned_items: mentionedItems, images: userImages, attachments: attachmentFiles.map(a => ({ id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase() })), channel: 'web', created_at: new Date().toISOString() });
     userHasScrolledUp.value = false;
@@ -1862,7 +1743,7 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
     pendingSuggestionAttribution = null;
     pendingSuggestionKnowledgeBaseIds = [];
     await startStream({
-        session_id: sendSessionId,
+        session_id: session_id.value,
         knowledge_base_ids: kbIds,
         knowledge_ids: knowledgeIds,
         agent_enabled: agentEnabled,
@@ -1870,7 +1751,6 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
         agent_source_tenant_id: selectedAgentSourceTenantId,
         web_search_enabled: webSearchEnabled,
         local_browser_enabled: !props.embeddedMode && agentEnabled && useSettingsStoreInstance.isLocalBrowserEnabled && !useBrowserConnectionStore().knownOffline,
-        execution,
         summary_model_id: modelId,
         reasoning_effort: reasoningEffort,
         mcp_service_ids: requestMcpServiceIds,
@@ -2097,7 +1977,7 @@ onMounted(async () => {
                 rerankModelId: '',
             });
         }
-        sendMsg(firstQuery.value, firstModelId.value || '', firstMentionedItems.value || [], firstImageFiles.value || [], firstAttachmentFiles.value || [], { questionOrigin: firstQuestionOrigin.value || undefined }, firstExecution.value);
+        sendMsg(firstQuery.value, firstModelId.value || '', firstMentionedItems.value || [], firstImageFiles.value || [], firstAttachmentFiles.value || [], { questionOrigin: firstQuestionOrigin.value || undefined });
         usemenuStore.changeFirstQuery('', [], '', [], []);
     } else {
         scrollLock.value = false;
@@ -2454,7 +2334,6 @@ onBeforeRouteUpdate((to, from, next) => {
         overflow-x: clip;
     }
 }
-
 
 .automation-session-notice {
     display: flex;

@@ -562,16 +562,8 @@ func (s *messageService) ListArtifactLibrary(
 	if query == nil {
 		query = &types.ArtifactLibraryQuery{}
 	}
-	if query.ProjectID != "" {
-		tenantID, userID, err := projectOwner(ctx)
-		if err != nil {
-			return nil, err
-		}
-		query.TenantID, query.UserID = tenantID, userID
-	} else {
-		query.TenantID = types.MustTenantIDFromContext(ctx)
-		query.UserID = types.SessionOwnerIDFromContext(ctx)
-	}
+	query.TenantID = types.MustTenantIDFromContext(ctx)
+	query.UserID = types.SessionOwnerIDFromContext(ctx)
 	pagination := &types.Pagination{Page: query.Page, PageSize: query.PageSize}
 	query.Page = pagination.GetPage()
 	query.PageSize = min(pagination.GetPageSize(), artifactLibraryMaxPageSize)

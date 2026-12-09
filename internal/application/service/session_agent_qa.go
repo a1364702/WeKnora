@@ -607,13 +607,12 @@ func (s *sessionService) buildAgentConfig(
 
 	// An unset list selects the default tools; an empty one means none.
 	agentConfig.AllowedTools = tools.EffectiveAllowedTools(customAgent.Config.AllowedTools)
-	// 先按 Agent 配置处理本轮提及，再移除超出项目筛选范围的提醒和工具。
+	// Apply per-turn @Skill / @MCP scope. Each helper narrows the agent's
+	// whitelist to the mentioned items and records the pinned set used for the
+	// <must_use> hint, keeping all scope logic in one place per resource type.
 	isSharedAgent := req.SharedAgentReadOnly
 	applyPerRequestSkillScope(ctx, agentConfig, customAgent.Config.SkillsSelectionMode, req.SkillNames)
 	applyPerRequestMCPScope(ctx, agentConfig, customAgent.Config.MCPServices, isSharedAgent, req.MCPServiceIDs)
-	if err := s.applyProjectToolPreferences(ctx, req.Session, agentConfig); err != nil {
-		return nil, fmt.Errorf("load project tool preferences: %w", err)
-	}
 
 	// Use custom agent's system prompt if specified
 	if systemPrompt, _ := s.cfg.ResolveCustomAgentPrompts(customAgent); systemPrompt != "" {

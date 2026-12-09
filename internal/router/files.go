@@ -90,10 +90,6 @@ func requireFilePathQuery(c *gin.Context) (string, bool) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file path"})
 		return "", false
 	}
-	if _, private := secutils.ProjectFileStorageScope(filePath); private {
-		c.Status(http.StatusNotFound)
-		return "", false
-	}
 	return filePath, true
 }
 
@@ -118,11 +114,6 @@ func resolveCatalogResource(
 	}
 	if resource == nil {
 		return filePath, false, true
-	}
-	// 项目文件需要按账号和项目鉴权，空间级代理不提供这个权限。
-	if _, private := secutils.ProjectFileStorageScope(resolvedPath); private {
-		c.Status(http.StatusNotFound)
-		return "", false, false
 	}
 	if resource.TenantID != ownerTenantID {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden: resource not accessible"})
@@ -280,10 +271,6 @@ func serveResourceGrants(
 		ctx := c.Request.Context()
 		resource, err := resourceCatalog.ResolveAccessGrant(ctx, c.Param("token"))
 		if err != nil || resource == nil {
-			c.Status(http.StatusNotFound)
-			return
-		}
-		if _, private := secutils.ProjectFileStorageScope(resource.PhysicalPath); private {
 			c.Status(http.StatusNotFound)
 			return
 		}
@@ -578,10 +565,6 @@ func presignedFileHandler(tenantService interfaces.TenantService, absDir string,
 		if strings.Contains(filePath, "..") {
 			logger.Warnf(ctx, "[Router] /files/presigned rejected path traversal: client_ip=%s file_path=%q", clientIP, filePath)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file path"})
-			return
-		}
-		if _, private := secutils.ProjectFileStorageScope(filePath); private {
-			c.Status(http.StatusNotFound)
 			return
 		}
 

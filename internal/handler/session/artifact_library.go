@@ -26,7 +26,6 @@ type artifactLibraryResponse struct {
 // @Produce      json
 // @Param        keyword     query  string  false  "按文件名过滤"  extensions(x-agent)
 // @Param        file_types  query  string  false  "逗号分隔的扩展名，如 .pdf,.pptx"  extensions(x-agent)
-// @Param        project_id  query  string  false  "仅列出本人指定项目中的会话产物"
 // @Param        page        query  int     false  "页码"  minimum(1)  extensions(x-agent,x-agent-maximum=10000)
 // @Param        page_size   query  int     false  "每页数量（最大 100）"  minimum(1)  maximum(100)  extensions(x-agent,x-agent-maximum=20)
 // @Success      200  {object}  artifactLibraryResponse{data=[]types.ArtifactLibraryItem}
@@ -50,18 +49,8 @@ func (h *Handler) ListArtifactLibrary(c *gin.Context) {
 	if raw := c.Query("file_types"); raw != "" {
 		fileTypes = strings.Split(raw, ",")
 	}
-	projectID, scoped := c.GetQuery("project_id")
-	if scoped {
-		project, err := h.sessionService.GetOwnedProject(ctx, projectID)
-		if err != nil {
-			_ = c.Error(err)
-			return
-		}
-		projectID = project.ID
-	}
 
 	result, err := h.messageService.ListArtifactLibrary(ctx, &types.ArtifactLibraryQuery{
-		ProjectID: projectID,
 		Keyword:   c.Query("keyword"),
 		FileTypes: fileTypes,
 		Page:      pagination.Page,

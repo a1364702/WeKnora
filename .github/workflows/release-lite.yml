@@ -212,14 +212,6 @@ jobs:
           go build -p 1 -buildvcs=false -tags "desktop,sqlite_fts5,production" -o _prebuild_tmp.exe . || true
           rm -f _prebuild_tmp.exe
 
-      # Windows 云端窗口只从安装包加载带桥接的界面；NSIS 将此步骤的产物放到程序同级 web 目录。
-      - name: Build packaged cloud UI (Windows)
-        if: runner.os == 'Windows'
-        working-directory: frontend
-        run: |
-          npm ci
-          npm run build-only
-
       - name: Build desktop app
         shell: bash
         run: |

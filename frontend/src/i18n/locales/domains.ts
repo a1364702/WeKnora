@@ -31,7 +31,6 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   promptTemplate: 'common',
   language: 'common',
   menu: 'common',
-  projects: 'common',
   notifications: 'common',
   todos: 'common',
   imPersonalAccount: 'common',

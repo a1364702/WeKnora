@@ -4,7 +4,7 @@ function parseSSE(raw) {
   }
 
   return raw
-    .split(/\r?\n(?:\r?\n)+/)
+    .split(/\n\n+/)
     .map((block) => block.trim())
     .filter(Boolean)
     .map((block) => {
@@ -22,32 +22,21 @@ function parseSSE(raw) {
     .filter((event) => event.data);
 }
 
-function readChatStream(raw) {
-  const result = { answer: "", error: "" };
-  parseSSE(raw).forEach((event) => {
-    let payload;
-    try {
-      payload = JSON.parse(event.data);
-    } catch (error) {
-      return;
-    }
-    if (!payload) return;
-    if (payload.response_type === "answer" && typeof payload.content === "string") {
-      result.answer += payload.content;
-    }
-    if (payload.response_type === "error" || event.event === "error") {
-      result.error = payload.content || payload.message || "Chat request failed.";
-    }
-  });
-  return result;
-}
-
 function collectAnswerFromSSE(raw) {
-  return readChatStream(raw).answer;
+  return parseSSE(raw).reduce((answer, event) => {
+    try {
+      const payload = JSON.parse(event.data);
+      if (payload.response_type === "answer" && payload.content) {
+        return answer + payload.content;
+      }
+    } catch (error) {
+      return answer;
+    }
+    return answer;
+  }, "");
 }
 
 module.exports = {
   collectAnswerFromSSE,
-  parseSSE,
-  readChatStream
+  parseSSE
 };

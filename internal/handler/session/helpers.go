@@ -433,9 +433,6 @@ func (h *Handler) writeAgentQueryEvent(
 	agentQueryEvent := createAgentQueryEvent(
 		sessionID, assistantMessageID, userMessageID, userCreatedAt, assistantCreatedAt,
 	)
-	if assistantMessage != nil && assistantMessage.ExecutionContext.WorkspaceTarget != "" {
-		agentQueryEvent.Data["workspace_target"] = assistantMessage.ExecutionContext.WorkspaceTarget
-	}
 	if resume != nil && resume.Prompt != nil {
 		agentQueryEvent.Data["resume_pending_id"] = resume.Prompt.ID
 		agentQueryEvent.Data["resume_tool_call_id"] = resume.Prompt.ToolCallID

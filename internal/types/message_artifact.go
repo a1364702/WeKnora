@@ -113,8 +113,6 @@ func (r MessageArtifactRecord) Artifact() MessageArtifact {
 type ArtifactLibraryQuery struct {
 	TenantID uint64
 	UserID   string
-	// ProjectID 将列表和计数限制在本人指定项目中的普通网页会话。
-	ProjectID string
 	// Keyword matches the file name, case-insensitively.
 	Keyword string
 	// FileTypes restricts results to these extensions (".pdf", ".pptx", ...).

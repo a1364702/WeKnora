@@ -8277,9 +8277,6 @@ definitions:
       pinned_at:
         description: PinnedAt records when the session was pinned; nil when not pinned.
         type: string
-      project_id:
-        description: ProjectID 是普通网页会话所属的项目；未归属时返回 null。
-        type: string
       sandbox_config_id:
         description: |-
           SandboxConfigID pins which sandbox config this session's CURRENT live
@@ -8429,9 +8426,6 @@ definitions:
         type: string
       pinned_at:
         description: PinnedAt records when the session was pinned; nil when not pinned.
-        type: string
-      project_id:
-        description: ProjectID 是普通网页会话所属的项目；未归属时返回 null。
         type: string
       sandbox_config_id:
         description: |-
@@ -14750,9 +14744,6 @@ definitions:
           be an absolute path already present in the user-approved ProjectDirs
           list. Empty means the session gets an auto-allocated workspace.
         type: string
-      project_id:
-        description: ProjectID 可指定当前用户在当前空间下的项目，仅普通网页会话支持。
-        type: string
       title:
         description: Title for the session (optional)
         type: string
@@ -14948,18 +14939,6 @@ definitions:
           type: string
         type: array
     type: object
-  internal_handler_session.createProjectRequest:
-    properties:
-      name:
-        description: Name 是项目在界面上显示的名称。
-        type: string
-      storage_mode:
-        description: StorageMode 记录用户选择将文件放在云端或本机。
-        enum:
-        - cloud
-        - local
-        type: string
-    type: object
   internal_handler_session.sessionListResponse:
     properties:
       data:
@@ -14977,12 +14956,6 @@ definitions:
       total:
         type: integer
         x-agent: true
-    type: object
-  internal_handler_session.setSessionProjectRequest:
-    properties:
-      project_id:
-        description: ProjectID 是目标项目编号，必须显式传入；传 null 时移出项目。
-        type: string
     type: object
 info:
   contact:
@@ -26221,52 +26194,6 @@ paths:
       summary: 搜索可加入的空间
       tags:
       - 组织管理
-  /projects:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 项目列表
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - Bearer: []
-      summary: 获取个人项目列表
-      tags:
-      - 项目
-    post:
-      consumes:
-      - application/json
-      parameters:
-      - description: 项目资料
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_handler_session.createProjectRequest'
-      produces:
-      - application/json
-      responses:
-        "201":
-          description: 创建的项目
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - Bearer: []
-      summary: 创建个人项目
-      tags:
-      - 项目
-  /projects/{id}/files:
-    get:
-      responses: {}
-    post:
-      responses: {}
-  /projects/{id}/files/{file_id}/download:
-    get:
-      responses: {}
   /sandbox-configs:
     get:
       description: List workspace sandbox backend configs with credentials masked.
@@ -27169,10 +27096,6 @@ paths:
         in: query
         name: agent_id
         type: string
-      - description: 仅查询本人在指定项目中的普通网页会话
-        in: query
-        name: project_id
-        type: string
       produces:
       - application/json
       responses:
@@ -27202,7 +27125,6 @@ paths:
       description: |-
         创建新的对话会话。
         kind 为空时为普通会话，assistant 为助手会话。
-        普通网页会话可通过 project_id 归入当前用户在当前空间下的项目。
       parameters:
       - description: 会话创建请求
         in: body
@@ -27377,35 +27299,6 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: 取消置顶会话
-      tags:
-      - 会话
-  /sessions/{id}/project:
-    patch:
-      consumes:
-      - application/json
-      parameters:
-      - description: 会话ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: 目标项目，project_id 为 null 时移出
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/internal_handler_session.setSessionProjectRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 更新后的归属
-          schema:
-            additionalProperties: true
-            type: object
-      security:
-      - Bearer: []
-      summary: 移动普通网页会话
       tags:
       - 会话
   /sessions/{id}/steer:

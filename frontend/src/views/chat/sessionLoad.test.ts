@@ -5,7 +5,7 @@ import { computed, ref } from 'vue'
 import { historyHasMoreAfterAttempt } from '../../utils/historyPagination'
 
 // Exercise the page's actual load and route handlers with deferred transports.
-const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8')
 function block(from: string, to: string) {
   const start = source.indexOf(from)
   const end = source.indexOf(to, start)
@@ -29,8 +29,6 @@ function fixture(
     queue?: (id: string) => Promise<any>
     embedded?: boolean
     stream?: () => Promise<void>
-    saveTarget?: (id: string, mode: string, deviceId: string) => Promise<any>
-    resolveTarget?: (mode: string, id: string, scope: unknown, checkOnline?: boolean) => Promise<any>
   } = {},
 ) {
   let change!: (value: { chatid: string }[]) => Promise<void>
@@ -50,15 +48,6 @@ function fixture(
     session_id: ref('A'),
     route: {},
     props: { embeddedMode: options.embedded ?? false },
-    useAuthStore: () => ({ user: { id: 'owner' }, effectiveTenantId: 1 }),
-    updateSessionExecution: options.saveTarget ?? (async () => {}),
-    resolveChatExecution: options.resolveTarget ?? (async (mode: string, id: string) => ({
-      ok: true, fields: { execution_target: mode, ...(id ? { execution_device_id: id } : {}) },
-    })),
-    activeDeviceTurn: ref(false),
-    MessagePlugin: { error: (key: string) => errors.push(key), warning: (key: string) => errors.push(key) },
-    t: (key: string) => key,
-    inputFieldRef: ref(null),
     firstQuery: ref(''),
     messagesList: rows,
     steerQueue: ref([]),
@@ -70,7 +59,6 @@ function fixture(
     },
     listSteerSession: options.queue ?? (async () => ({ items: [] })),
     useSettingsStoreInstance: {
-      settings: {},
       hydrateSessionInputState: (...args: any[]) => hydrated.push(args),
       restoreDefaultsIfSnapshotted() {},
     },
@@ -93,10 +81,6 @@ function fixture(
     sessionActivity: { detach() {}, update() {} },
     activitySessionId: ref('A'),
     stopStream() {},
-    prepareForNewOutgoingMessage() {},
-    scrollToBottom() {},
-    pendingSuggestionAttribution: null,
-    pendingSuggestionKnowledgeBaseIds: [],
     referencesDrawer: { close() {} },
     fullContent: ref(''),
     recoverPollTimer: null,
@@ -111,12 +95,12 @@ function fixture(
     previewSteerMessage: (_rows: any[], item: any) => rows.push({ id: item.steer_id }),
     startStream: async (request: any) => {
       streams.push(request)
-      if (request.method === 'POST') sent.push(request.query)
       await options.stream?.()
     },
     error: ref(null),
     isAttachingImStream: ref(false),
     composerLocked: ref(false),
+    recordSend: (value: string) => sent.push(value),
   }
   for (const name of [
     'isFirstEnter',
@@ -148,9 +132,10 @@ function fixture(
     block('const getmsgList = ', '// 发送消息') +
     after +
     block('const handleSessionMutation = ', 'onBeforeMount(') +
-    block('const sendMsg = ', '// Quietly recover an in-flight IM reply') +
+    block('const sendMsg = ', '    const reasoningEffort = ') +
+    'recordSend(value); };\n' +
     block('const clearData = ', '</script>') +
-    '\nreturn { currentSession, executionMode, selectExecution, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue, handleSessionMutation, sendMsg, clearData };'
+    '\nreturn { currentSession, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue, handleSessionMutation, sendMsg, clearData };'
   const page = new Function(...Object.keys(context), code)(...Object.values(context))
   afterHistory = page.afterHistory
   return {
@@ -348,71 +333,6 @@ test('current detail retains a new-chat draft and embedded detail skips global s
   await embedded.change('B')
   assert.deepEqual(embedded.hydrated, [])
   assert.deepEqual(embedded.calls, [])
-})
-
-test('device sends use only text and the explicit device, without requiring a project', async () => {
-  for (const mode of ['local', 'cloud']) {
-    const f = fixture({ session: async (id) => ({ data: { id, execution_target: mode, execution_device_id: 'chosen' } }) })
-    await f.page.loadSessionAndHydrate('A')
-    assert.equal(f.page.executionMode.value, mode)
-    assert.equal(f.page.currentSession.value.project_id, undefined)
-    await f.page.sendMsg('Project-free message', 'server-model', [{ id: 'server-kb', type: 'kb' }])
-    assert.deepEqual(f.streams, [{ session_id: 'A', query: 'Project-free message', method: 'POST', url: '/api/v1/agent-chat',
-      execution: { execution_target: mode, execution_device_id: 'chosen' } }])
-  }
-})
-
-test('picker changes and preference failures cannot retarget an in-flight preflight', async () => {
-  const preflight = deferred()
-  const preference = deferred()
-  const f = fixture({
-    session: async id => ({ data: { id, execution_target: 'local', execution_device_id: 'windows' } }),
-    resolveTarget: async (mode, id, _scope, checkOnline) => checkOnline === false
-      ? { ok: true, fields: { execution_target: mode, execution_device_id: id } } : preflight.promise,
-    saveTarget: () => preference.promise,
-  })
-  await f.page.loadSessionAndHydrate('A')
-  const pending = f.page.sendMsg('Use Windows')
-  const saving = f.page.selectExecution('cloud', 'worker')
-  assert.equal(f.page.executionMode.value, 'cloud')
-  preflight.resolve({ ok: true, fields: { execution_target: 'local', execution_device_id: 'windows' } })
-  await pending
-  assert.deepEqual(f.streams[0].execution, { execution_target: 'local', execution_device_id: 'windows' })
-  preference.reject(new Error('Preference save failed'))
-  await saving
-  assert.equal(f.page.executionMode.value, 'cloud')
-})
-
-test('a first turn uses the create-page snapshot, not the hydrated preference', async () => {
-  const f = fixture({ resolveTarget: async () => assert.fail('snapshot was resolved before navigation') })
-  const snapshot = { execution_target: 'cloud', execution_device_id: 'worker' }
-  await f.page.sendMsg('First question', '', [], [], [], {}, snapshot)
-  assert.equal(f.page.executionMode.value, 'ordinary')
-  assert.deepEqual(f.streams[0].execution, snapshot)
-})
-
-test('offline and attachment rejections never start an ordinary request', async () => {
-  const f = fixture({
-    session: async id => ({ data: { id, execution_target: 'cloud', execution_device_id: 'worker' } }),
-    resolveTarget: async () => ({ ok: false, error: 'projects.execution.deviceOffline' }),
-  })
-  await f.page.sendMsg('Offline')
-  await f.page.sendMsg('With attachment', '', [], [], [{}])
-  assert.deepEqual(f.streams, [])
-  assert.deepEqual(f.errors, ['projects.execution.deviceOffline', 'projects.execution.textOnly'])
-})
-
-test('a workspace reply resumed from history stays a device turn regardless of the picker', async () => {
-  const f = fixture({ messages: async () => ({ data: [
-    { id: 'reply', role: 'assistant', is_completed: false, workspace_target: 'cloud' },
-  ] }) })
-  await f.page.loadSessionAndHydrate('A')
-  await f.page.getmsgList({ session_id: 'A' })
-  assert.equal(f.page.executionMode.value, 'ordinary')
-  assert.equal(f.context.activeDeviceTurn.value, true)
-  await f.page.sendMsg('Another message')
-  assert.equal(f.streams.length, 1)
-  assert.equal(f.streams[0].method, 'GET')
 })
 
 test('a send waiting for old detail hydration cannot continue in the next visit', async () => {

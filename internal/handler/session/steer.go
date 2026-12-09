@@ -564,17 +564,6 @@ func (h *Handler) SteerMessage(c *gin.Context) {
 		c.JSON(200, gin.H{"success": true, "status": "new_run"})
 		return
 	}
-	if h.workspaceTurns != nil {
-		message, err := h.messageService.GetMessage(ctx, sessionID, assistantID)
-		if err != nil || message == nil {
-			_ = c.Error(errors.NewServiceUnavailableError("Failed to look up running turn"))
-			return
-		}
-		if message.ExecutionContext.WorkspaceTarget != "" {
-			_ = c.Error(errors.NewConflictError("Device turns do not accept mid-turn messages. Send a new turn when this one finishes."))
-			return
-		}
-	}
 
 	// Queue depth guard: refuse rather than silently accumulate. Only pending
 	// messages count — a turn that already absorbed ten injects still has an

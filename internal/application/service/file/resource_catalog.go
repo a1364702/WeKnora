@@ -16,21 +16,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
-	"github.com/Tencent/WeKnora/internal/utils"
 )
-
-type projectFileAccessKey struct{}
-
-// WithProjectFileAccess 仅在校验个人云项目归属后使用，用于读取或清理该项目的私有文件。
-func WithProjectFileAccess(ctx context.Context, projectID string) context.Context {
-	return context.WithValue(ctx, projectFileAccessKey{}, projectID)
-}
-
-func projectFileAccessible(ctx context.Context, storagePath string) bool {
-	projectID, private := utils.ProjectFileStorageScope(storagePath)
-	allowedProjectID, _ := ctx.Value(projectFileAccessKey{}).(string)
-	return !private || (projectID != "" && projectID == allowedProjectID)
-}
 
 // resourceCatalogFileService keeps provider drivers physical-path-only while
 // exposing stable resource:// references to the application layer.
@@ -137,11 +123,7 @@ func (s *resourceCatalogFileService) SaveFile(
 		return "", err
 	}
 	if knowledgeID != "" {
-		ownerType, ownerID := types.ResourceOwnerKnowledge, knowledgeID
-		if _, private := utils.ProjectFileStorageScope(knowledgeID); private {
-			ownerType, ownerID = types.ResourceOwnerProjectFile, filepath.Base(knowledgeID)
-		}
-		if err := s.catalog.Bind(ctx, ref, ownerType, ownerID, types.ResourceRelationSourceFile); err != nil {
+		if err := s.catalog.Bind(ctx, ref, types.ResourceOwnerKnowledge, knowledgeID, types.ResourceRelationSourceFile); err != nil {
 			_ = s.DeleteFile(ctx, ref)
 			return "", fmt.Errorf("bind stored resource: %w", err)
 		}
@@ -206,9 +188,6 @@ func (s *resourceCatalogFileService) SaveBytes(
 
 func (s *resourceCatalogFileService) resolve(ctx context.Context, value string) (string, bool, error) {
 	physical, resource, err := s.catalog.ResolvePath(ctx, value)
-	if !projectFileAccessible(ctx, physical) {
-		return "", false, os.ErrPermission
-	}
 	return physical, resource != nil, err
 }
 

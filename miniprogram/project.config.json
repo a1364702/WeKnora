@@ -32,7 +32,7 @@
     "appid": "wxbaf7dc10724effab",
     "simulatorPluginLibVersion": {},
     "packOptions": {
-        "ignore": [{ "type": "folder", "value": "tests" }],
+        "ignore": [],
         "include": []
     },
     "editorSetting": {}

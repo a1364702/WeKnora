@@ -73,10 +73,6 @@
       <template #content>
         <div class="card-menu" @click.stop @keydown.esc="dismissMenu">
           <template v-if="menuMode === 'menu'">
-            <button v-if="$slots.project" type="button" class="card-menu-item" @click="menuMode = 'project'">
-              <t-icon class="icon" name="folder" />
-              <span>{{ t('projects.project') }}</span>
-            </button>
             <button type="button" class="card-menu-item" @click="onMenuAction('rename')">
               <t-icon class="icon" name="edit-1" />
               <span>{{ t('menu.renameSession') }}</span>
@@ -94,13 +90,6 @@
               <span>{{ t('chatHeader.deleteSession') }}</span>
             </button>
           </template>
-
-          <div v-else-if="menuMode === 'project'" class="chat-header-confirm">
-            <slot name="project" />
-            <div class="chat-header-confirm__footer">
-              <button type="button" class="chat-header-confirm__btn" @click="backToMenu">{{ t('common.back') }}</button>
-            </div>
-          </div>
 
           <div v-else-if="menuMode === 'grants'" class="chat-header-confirm">
             <div class="chat-header-confirm__title">{{ t('chatHeader.grants.menu') }}</div>
@@ -178,7 +167,7 @@ interface ChatHeaderSession {
   host_workspace_dir?: string
 }
 
-type MenuMode = 'menu' | 'delete' | 'grants' | 'project'
+type MenuMode = 'menu' | 'delete' | 'grants'
 
 const props = defineProps<{
   session: ChatHeaderSession | null

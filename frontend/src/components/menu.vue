@@ -99,8 +99,7 @@
                         <div class="menu_item-box">
                             <div class="menu_icon" :class="`menu_icon--${item.icon}`">
                                 <t-icon v-if="item.icon === 'todo'" name="task" size="18px" aria-hidden="true" />
-                                 <t-icon v-else-if="item.icon === 'skill-package'" name="folder-zip" size="18px" aria-hidden="true" />
-                                 <t-icon v-else-if="item.icon === 'project'" name="folder" size="18px" aria-hidden="true" />
+                                <t-icon v-else-if="item.icon === 'skill-package'" name="folder-zip" size="18px" aria-hidden="true" />
                                 <img v-else class="icon"
                                     :src="getImgSrc(item.icon == 'zhishiku' ? knowledgeIcon : item.icon == 'agent' ? agentIcon : item.icon == 'artifact' ? artifactIcon : item.icon == 'automation' ? automationIcon : item.icon == 'toolbox' ? toolboxIcon : item.icon == 'organization' ? organizationIcon : item.icon == 'logout' ? logoutIcon : item.icon == 'setting' ? settingIcon : prefixIcon)"
                                     alt="">
@@ -129,65 +128,15 @@
                 </t-tooltip>
             </div>
 
-            <section v-if="!uiStore.sidebarCollapsed && requestScope && !batchMode" class="sidebar-projects"
-                aria-labelledby="sidebar-projects-title">
-                <div class="sidebar-section-header">
-                    <RouterLink id="sidebar-projects-title" :to="{ name: 'projects' }" data-guide="nav-projects"
-                        :aria-current="isMenuItemActive('projects') ? 'page' : undefined">
-                        {{ t('projects.title') }}
-                    </RouterLink>
-                </div>
-                <div v-if="projectsLoading && !projects.length" class="sidebar-project-status" role="status">
-                    <t-loading size="small" />
-                </div>
-                <button v-else-if="projectsFailed" type="button" class="sidebar-project-more" @click="loadProjects">
-                    {{ t('projects.retry') }}
-                </button>
-                <div v-for="project in projects" :key="project.id">
-                    <SidebarProjectRow :project="project" :expanded="projectBranches.get(project.id)?.expanded ?? false"
-                        :current="route.name === 'projects' && route.query.project === project.id"
-                        @toggle="toggleProject(project.id)" />
-                    <div v-if="projectBranches.get(project.id)?.expanded" class="sidebar-project-sessions">
-                        <div v-for="session in projectBranches.get(project.id)?.sessions" :key="session.id"
-                            class="submenu_item_p session-chat-row" :data-session-id="session.id"
-                            :class="{
-                                'session-chat-row--active': session.path === currentSecondpath,
-                                'session-chat-row--revealed': revealedSessionId === session.id,
-                            }">
-                            <div class="session-list-row session-list-row--flat">
-                                <div class="session-list-row__body">
-                                    <SessionSidebarRow :item="session" :batch-mode="false" :selected-ids="[]"
-                                        role="link" tabindex="0" :aria-current="session.path === currentSecondpath ? 'page' : undefined"
-                                        :active-path="currentSecondpath" :running="Boolean(sessionActivityEntries[session.id])"
-                                        :unread="Boolean(sessionUnread[session.id])" :menu-options="buildSessionMenuOptions(session, false)"
-                                        @keydown.enter.self="gotopage(session.path)"
-                                        @navigate="gotopage(session.path)" @menu-click="handleSessionMenuClick($event, session)"
-                                        @rename-submit="renameSessionTitle(session, $event.title)" />
-                                </div>
-                            </div>
-                        </div>
-                        <div v-if="projectBranches.get(project.id)?.loading" class="sidebar-project-status" role="status">
-                            <t-loading size="small" />
-                        </div>
-                        <button v-else-if="projectBranches.get(project.id)?.failed || projectBranches.get(project.id)?.hasMore"
-                            type="button" class="sidebar-project-more" @click="loadProjectSessions(project.id)">
-                            {{ projectBranches.get(project.id)?.failed ? t('projects.retry') : t('menu.loadMoreSessions') }}
-                        </button>
-                        <div v-else-if="!projectBranches.get(project.id)?.sessions.length" class="sidebar-project-status">
-                            {{ t('menu.noSessions') }}
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 近期会话：普通对话只展示未归入项目的会话，渠道保留独立来源筛选。 -->
-            <section class="submenu" v-if="!uiStore.sidebarCollapsed" aria-labelledby="sidebar-recent-title">
-                <div class="sidebar-section-header">
-                    <span id="sidebar-recent-title">{{ t('menu.recent') }}</span>
-                    <div v-if="showSessionSourceFilter && !batchMode" class="session-list-scope-header">
-                        <SessionSourceFilter inline :emphasized="sessionScopeFilterPinned" :sources="sessionSourceOptions"
-                            :current="activeSessionBucketKey" @select="switchSessionBucket" />
-                    </div>
+            <!-- 历史会话：按来源筛选后统一按日期分组展示 -->
+            <div class="submenu" v-if="!uiStore.sidebarCollapsed">
+                <!-- Stable, always-mounted source filter: reserving its row here
+                     (instead of embedding it in the first date group, which
+                     appears/disappears while a bucket loads) prevents the
+                     top-right control from jumping when switching session type. -->
+                <div v-if="showSessionSourceFilter && !batchMode" class="session-list-scope-header">
+                    <SessionSourceFilter inline :emphasized="sessionScopeFilterPinned" :sources="sessionSourceOptions"
+                        :current="activeSessionBucketKey" @select="switchSessionBucket" />
                 </div>
                 <template v-if="sessionListBooting && !hasAnySession">
                     <div v-for="n in 4" :key="'skel-' + n" class="submenu_item_p session-chat-row">
@@ -209,9 +158,7 @@
                         </div>
                     </template>
                     <template v-else-if="activeBucket?.loaded && filteredGroupedSessions.length === 0">
-                        <button v-if="canLoadBucketPage(activeBucket)" type="button" class="sidebar-project-more"
-                            @click="loadBucketPage(activeSessionBucketKey)">{{ t('menu.loadMoreSessions') }}</button>
-                        <div v-else class="submenu_empty">{{ t('menu.noSessions') }}</div>
+                        <div class="submenu_empty">{{ t('menu.noSessions') }}</div>
                     </template>
                     <template v-else>
                         <template v-for="group in filteredGroupedSessions" :key="group.key">
@@ -250,7 +197,7 @@
                         </div>
                     </template>
                 </div>
-            </section>
+            </div>
         </div>
 
         <!-- 批量管理底部操作条：固定在侧栏底部、用户头像上方 -->
@@ -282,15 +229,12 @@
 
 <script setup lang="ts">
 import { storeToRefs } from 'pinia';
-import { onMounted, onUnmounted, watch, computed, shallowRef, ref, h, nextTick } from 'vue';
+import { onMounted, onUnmounted, watch, computed, ref, h, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { getSessionsList, batchDelSessions, getSession } from "@/api/chat/index";
-import { useSidebarProjects } from '@/composables/useSidebarProjects';
-import { PROJECTS_CHANGED, type ProjectRequestScope } from '@/api/projects';
+import { getSessionsList, batchDelSessions, deleteAllSessions, getSession } from "@/api/chat/index";
 import { useChatResourcesStore } from '@/stores/chatResources';
 import { listAllIMChannels } from '@/api/agent/index';
 import SessionSidebarRow from './SessionSidebarRow.vue';
-import SidebarProjectRow from './SidebarProjectRow.vue';
 import PanelResizeHandle from './PanelResizeHandle.vue';
 import { SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from '@/utils/sidebarWidth';
 import {
@@ -306,6 +250,7 @@ import {
     SIDEBAR_BUCKET_PAGE_SIZE,
     applyBucketCountProbe,
     buildBucketDefinitions,
+    bucketHasMore,
     bucketVisible,
     createEmptyBucket,
     flattenBucketItems,
@@ -316,6 +261,7 @@ import {
     removeSessionFromBuckets,
     type SidebarSessionBucket,
 } from './sessionSidebarBuckets';
+import type { SessionForGrouping } from './sessionGrouping';
 import { listAllEmbedChannels } from '@/api/embed/index';
 import {
     classifyDateBucket,
@@ -385,14 +331,6 @@ const sessionActivity = useSessionActivityStore();
 const { entries: sessionActivityEntries, unread: sessionUnread } = storeToRefs(sessionActivity);
 let sessionActivityTimer: ReturnType<typeof setInterval> | undefined;
 const authStore = useAuthStore();
-const requestScope = shallowRef<ProjectRequestScope>();
-watch([() => authStore.user?.id, () => authStore.effectiveTenantId], ([userId, tenantId], _, onCleanup) => {
-    const controller = new AbortController();
-    requestScope.value = userId && tenantId
-        ? { expectedUserId: userId, expectedTenantId: tenantId, signal: controller.signal }
-        : undefined;
-    onCleanup(() => controller.abort());
-}, { immediate: true, flush: 'sync' });
 const deploymentCapabilities = useDeploymentCapabilitiesStore();
 const toolboxPreview = computed(() => TOOLBOX_ITEMS.filter((item) => canAccessToolboxSection(item.key, {
     currentTenantRole: authStore.currentTenantRole,
@@ -423,6 +361,7 @@ const cmdModKeyLabel = isMacLike ? '⌘' : 'Ctrl';
 const route = useRoute();
 const router = useRouter();
 const currentpath = ref('');
+const total = ref(0);
 const sessionBuckets = ref<Record<string, SidebarSessionBucket>>({});
 const bucketOrder = ref<string[]>([]);
 let bucketRequestToken = 0;
@@ -456,7 +395,6 @@ const sessionSourceOptions = computed(() =>
     ),
 );
 const activeBucket = computed(() => sessionBuckets.value[activeSessionBucketKey.value]);
-const canLoadBucketPage = (bucket: SidebarSessionBucket) => bucket.page * SIDEBAR_BUCKET_PAGE_SIZE < bucket.total;
 const hasAnySession = computed(() =>
     Object.values(sessionBuckets.value).some((bucket) => bucket.items.length > 0),
 );
@@ -470,7 +408,11 @@ const batchMode = ref(false)
 const batchSelectedIds = ref<string[]>([])
 const batchDeleting = ref(false)
 
-const allSessionIds = computed(() => activeBucket.value?.items.map(item => item.id) ?? []);
+const allSessionIds = computed(() => {
+    const chatMenu = (menuArr.value as unknown as MenuItem[]).find((item: MenuItem) => item.path === 'creatChat');
+    if (!chatMenu?.children) return [];
+    return (chatMenu.children as any[]).map((s: any) => s.id);
+})
 
 const isAllBatchSelected = computed(() =>
     allSessionIds.value.length > 0 && batchSelectedIds.value.length === allSessionIds.value.length
@@ -480,7 +422,9 @@ const isBatchIndeterminate = computed(() =>
     batchSelectedIds.value.length > 0 && batchSelectedIds.value.length < allSessionIds.value.length
 )
 
-const batchDisplayCount = computed(() => batchSelectedIds.value.length);
+const batchDisplayCount = computed(() =>
+    isAllBatchSelected.value ? total.value : batchSelectedIds.value.length
+)
 
 // 是否可以访问所有空间
 const canAccessAllTenants = computed(() => authStore.canAccessAllTenants);
@@ -534,8 +478,6 @@ const isMenuItemActive = (itemPath: string): boolean => {
             return currentRoute === 'todoList';
         case 'organizations':
             return currentRoute === 'organizationList';
-        case 'projects':
-            return currentRoute === 'projects' && (uiStore.sidebarCollapsed || !route.query.project);
         case 'creatChat':
             return currentRoute === 'kbCreatChat' || currentRoute === 'globalCreatChat';
         case 'settings':
@@ -562,13 +504,11 @@ const getIconActiveState = (itemPath: string) => {
 };
 
 // 分离上下两部分菜单（使用 visibleMenuArr 以便 lite 模式过滤 logout）
-const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'projects', 'skill-packages', 'artifacts', 'agents', 'automations', 'todos', 'toolbox', 'organizations']);
-const keyboardMenuPaths = new Set(['todos', 'projects', 'skill-packages']);
+const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'skill-packages', 'artifacts', 'agents', 'automations', 'todos', 'toolbox', 'organizations']);
+const keyboardMenuPaths = new Set(['todos', 'skill-packages']);
 
 const topMenuItems = computed<MenuItem[]>(() => {
-    return (visibleMenuArr.value as unknown as MenuItem[]).filter((item: MenuItem) =>
-        TOP_MENU_PATHS.has(item.path) && (item.path !== 'projects' || uiStore.sidebarCollapsed),
-    );
+    return (visibleMenuArr.value as unknown as MenuItem[]).filter((item: MenuItem) => TOP_MENU_PATHS.has(item.path));
 });
 
 const bottomMenuItems = computed<MenuItem[]>(() => {
@@ -622,8 +562,7 @@ watch(
     () => {
         const id = pendingForkRevealId.value;
         return id && !uiStore.sidebarCollapsed && currentSecondpath.value === `chat/${id}`
-            && (filteredGroupedSessions.value.some((group) => group.items.some((item) => item.id === id))
-                || [...projectBranches.values()].some(branch => branch.expanded && branch.sessions.some(item => item.id === id)))
+            && filteredGroupedSessions.value.some((group) => group.items.some((item) => item.id === id))
             ? id : '';
     },
     (id) => {
@@ -661,14 +600,14 @@ const ensureBucketFillsViewport = async (key: string) => {
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         const container = scrollContainer.value;
         const bucket = sessionBuckets.value[key];
-        if (!container || !bucket || !canLoadBucketPage(bucket) || bucket.loading) break;
+        if (!container || !bucket || !bucketHasMore(bucket) || bucket.loading) break;
 
         const hasOverflow = container.scrollHeight > container.clientHeight + 1;
         if (hasOverflow) break;
 
-        const prevPage = bucket.page;
+        const prevCount = bucket.items.length;
         await loadBucketPage(key);
-        if ((sessionBuckets.value[key]?.page ?? 0) <= prevPage) break;
+        if ((sessionBuckets.value[key]?.items.length ?? 0) <= prevCount) break;
     }
 };
 
@@ -709,13 +648,14 @@ const toggleBatchSelectAll = (checked: boolean) => {
 const handleInlineBatchDelete = () => {
     if (batchDeleting.value || batchSelectedIds.value.length === 0) return;
     const selectedIds = [...batchSelectedIds.value];
-    const scope = requestScope.value;
-    if (!scope) return;
-    const displayCount = selectedIds.length;
+    const isDeleteAll = isAllBatchSelected.value;
+    const displayCount = batchDisplayCount.value;
     let submitted = false;
     const confirmDialog = DialogPlugin.confirm({
         header: t('batchManage.deleteConfirmTitle'),
-        body: t('batchManage.deleteConfirmBody', { count: displayCount }),
+        body: isDeleteAll
+            ? t('batchManage.deleteAllConfirmBody') || t('batchManage.deleteConfirmBody', { count: displayCount })
+            : t('batchManage.deleteConfirmBody', { count: displayCount }),
         confirmBtn: { content: t('batchManage.delete'), theme: 'danger' as const },
         cancelBtn: t('batchManage.cancel'),
         theme: 'warning',
@@ -724,7 +664,7 @@ const handleInlineBatchDelete = () => {
             if (!batchDeleting.value) confirmDialog.destroy();
         },
         onConfirm: async () => {
-            if (submitted || batchDeleting.value || scope !== requestScope.value) return;
+            if (submitted || batchDeleting.value) return;
             submitted = true;
             batchDeleting.value = true;
             try {
@@ -735,15 +675,22 @@ const handleInlineBatchDelete = () => {
                     closeBtn: false,
                     cancelBtn: { content: t('batchManage.cancel'), disabled: true },
                 });
-                const res = await batchDelSessions(selectedIds);
-                if (scope !== requestScope.value) return;
+                const res = isDeleteAll
+                    ? await deleteAllSessions()
+                    : await batchDelSessions(selectedIds);
                 if (res && res.success === true) {
-                    let next = sessionBuckets.value;
-                    for (const id of selectedIds) next = removeSessionFromBuckets(next, id);
-                    sessionBuckets.value = next;
-                    syncMenuStoreFromBuckets();
+                    if (isDeleteAll) {
+                        usemenuStore.clearMenuArr();
+                        total.value = 0;
+                        await getMessageList();
+                    } else {
+                        let next = sessionBuckets.value;
+                        for (const id of selectedIds) next = removeSessionFromBuckets(next, id);
+                        sessionBuckets.value = next;
+                        syncMenuStoreFromBuckets();
+                    }
                     const currentChatId = route.params.chatid as string;
-                    if (currentChatId && selectedIds.includes(currentChatId))
+                    if (currentChatId && (isDeleteAll || selectedIds.includes(currentChatId)))
                         router.push('/platform/creatChat');
                     batchSelectedIds.value = [];
                     batchMode.value = false;
@@ -752,9 +699,9 @@ const handleInlineBatchDelete = () => {
                     MessagePlugin.error(t('batchManage.deleteFailed'));
                 }
             } catch {
-                if (scope === requestScope.value) MessagePlugin.error(t('batchManage.deleteFailed'));
+                MessagePlugin.error(t('batchManage.deleteFailed'));
             } finally {
-                if (scope === requestScope.value) batchDeleting.value = false;
+                batchDeleting.value = false;
                 confirmDialog.destroy();
             }
         },
@@ -775,7 +722,7 @@ const handleSessionMenuClick = (data: { value: string }, item: any) => {
 
 // 基于会话来源推导展示用的短标签已经被 platformLogo(<img>) 取代，Web 会话没有图标。
 
-const buildSessionMenuOptions = (item: any, allowBatch = true) => {
+const buildSessionMenuOptions = (item: any) => {
     const options: any[] = [];
     if (item.is_pinned) {
         options.push({
@@ -793,9 +740,9 @@ const buildSessionMenuOptions = (item: any, allowBatch = true) => {
     options.push(
         { content: t('menu.renameSession'), value: 'rename', prefixIcon: () => h(TIcon, { name: 'edit-1' }) },
         { content: t('menu.clearMessages'), value: 'clearMessages', prefixIcon: () => h(TIcon, { name: 'clear' }) },
+        { content: t('menu.batchManage'), value: 'batchManage', prefixIcon: () => h(TIcon, { name: 'queue' }) },
+        { content: t('upload.deleteRecord'), value: 'delete', theme: 'error', prefixIcon: () => h(TIcon, { name: 'delete' }) },
     );
-    if (allowBatch) options.push({ content: t('menu.batchManage'), value: 'batchManage', prefixIcon: () => h(TIcon, { name: 'queue' }) });
-    options.push({ content: t('upload.deleteRecord'), value: 'delete', theme: 'error', prefixIcon: () => h(TIcon, { name: 'delete' }) });
     return options;
 };
 
@@ -811,12 +758,6 @@ const updateSessionInBuckets = (
         };
     }
     sessionBuckets.value = next;
-    for (const [projectId, branch] of projectBranches) {
-        if (!branch.sessions.some(row => row.id === sessionId)) continue;
-        branch.sessions = branch.sessions.map(row => row.id === sessionId ? { ...row, ...patch } : row);
-        if (patch.is_pinned !== undefined) void loadProjectSessions(projectId, true);
-        break;
-    }
     syncMenuStoreFromBuckets();
 };
 
@@ -869,49 +810,56 @@ const mapSessionRow = (item: any) => ({
     created_at: item.created_at,
     updated_at: item.updated_at,
     is_pinned: !!item.is_pinned,
-    pinned_at: typeof item.pinned_at === 'string' ? item.pinned_at : null,
+    pinned_at: item.pinned_at || null,
     im_platform: item.im_platform || '',
     description: item.description || '',
     user_id: item.user_id || '',
     parent_session_id: item.parent_session_id || '',
 });
 
-const {
-    projects, branches: projectBranches, loading: projectsLoading, failed: projectsFailed,
-    loadProjects, loadProjectSessions, expandProject, toggleProject, refreshProjects,
-} = useSidebarProjects(requestScope, computed(() => !uiStore.sidebarCollapsed), mapSessionRow);
-
-usemenuStore.$onAction(({ name, args, after }) => {
-    if (name !== 'updatasessionTitle') return;
-    const [id, title] = args;
-    after(() => updateSessionInBuckets(id, { title, isNoTitle: false }));
-});
-
 const syncMenuStoreFromBuckets = () => {
     usemenuStore.clearMenuArr();
     const flat = flattenBucketItems(sessionBuckets.value, bucketOrder.value);
     flat.forEach((item) => usemenuStore.updatemenuArr(item));
+    total.value = flat.length;
+};
+
+const menuChildToSessionRow = (item: Record<string, unknown>): SessionForGrouping & { path: string } => {
+    const id = String(item.id);
+    return {
+        id,
+        path: typeof item.path === 'string' ? item.path : `chat/${id}`,
+        title: typeof item.title === 'string' ? item.title : undefined,
+        is_pinned: !!item.is_pinned,
+        created_at: typeof item.created_at === 'string' ? item.created_at : undefined,
+        updated_at: typeof item.updated_at === 'string' ? item.updated_at : undefined,
+        im_platform: typeof item.im_platform === 'string' ? item.im_platform : '',
+        description: typeof item.description === 'string' ? item.description : '',
+        user_id: typeof item.user_id === 'string' ? item.user_id : '',
+        parent_session_id: typeof item.parent_session_id === 'string' ? item.parent_session_id : '',
+    };
 };
 
 const sessionExistsInBuckets = (sessionId: string) =>
     Object.values(sessionBuckets.value).some((bucket) => bucket.items.some((row) => row.id === sessionId));
 
-const isOptimisticSession = (sessionId: string) => {
-    const chatMenu = (menuArr.value as unknown as MenuItem[]).find((item) => item.path === 'creatChat');
-    return chatMenu?.children?.some(item => item.id === sessionId) ?? false;
-};
-
-/** 新会话归属以详情为准，不能凭乐观标题记录推断它属于「近期」。 */
-const ensureSessionInSidebar = (sessionId: string, session: any) => {
-    if (!isOptimisticSession(sessionId) || sessionExistsInBuckets(sessionId) || resolveSessionOrigin(session).kind !== 'web') return;
+/** 创建会话后 menuStore 已乐观写入，但列表实际渲染自 sessionBuckets，需补齐。 */
+const ensureSessionInSidebar = (sessionId: string) => {
+    if (!sessionId || sessionExistsInBuckets(sessionId)) return;
 
     const web = sessionBuckets.value.web;
     if (!web) return;
 
+    const chatMenu = (menuArr.value as unknown as MenuItem[]).find((item) => item.path === 'creatChat');
+    const fromStore = (chatMenu?.children as Record<string, unknown>[] | undefined)
+        ?.find((item) => item.id === sessionId);
+    if (!fromStore) return;
+
     sessionBuckets.value = {
         ...sessionBuckets.value,
-        web: prependSessionToWebBucket(web, mapSessionRow(session)),
+        web: prependSessionToWebBucket(web, menuChildToSessionRow(fromStore)),
     };
+    total.value = flattenBucketItems(sessionBuckets.value, bucketOrder.value).length;
 };
 
 const rebuildBucketDefinitions = () => buildBucketDefinitions(
@@ -928,15 +876,13 @@ const rebuildBucketDefinitions = () => buildBucketDefinitions(
 
 /** 首屏轻量探测各渠道是否有会话（page_size=1 只取 total），避免展示空文件夹 */
 const probeChannelBucketCounts = async (keys: string[], token: number) => {
-    const scope = requestScope.value;
-    if (!scope) return;
     const targets = keys.filter((key) => isChannelBucketKey(key));
     await Promise.all(
         targets.map(async (key) => {
             const bucket = sessionBuckets.value[key];
             if (!bucket) return;
             try {
-                const res = await getSessionsList(1, 1, bucket.apiSource, undefined, undefined, scope);
+                const res: any = await getSessionsList(1, 1, bucket.apiSource);
                 if (token !== bucketRequestToken) return;
                 sessionBuckets.value = {
                     ...sessionBuckets.value,
@@ -956,8 +902,7 @@ const probeChannelBucketCounts = async (keys: string[], token: number) => {
 const loadBucketPage = async (key: string, page?: number, token?: number) => {
     const activeToken = token ?? bucketRequestToken;
     const bucket = sessionBuckets.value[key];
-    const scope = requestScope.value;
-    if (!scope || !bucket || bucket.loading) return;
+    if (!bucket || bucket.loading) return;
 
     const nextPage = page ?? bucket.page + 1;
     sessionBuckets.value = {
@@ -966,13 +911,9 @@ const loadBucketPage = async (key: string, page?: number, token?: number) => {
     };
 
     try {
-        const res = await getSessionsList(
-            nextPage, SIDEBAR_BUCKET_PAGE_SIZE, bucket.apiSource, undefined, undefined, scope, bucket.kind === 'web',
-        );
+        const res: any = await getSessionsList(nextPage, SIDEBAR_BUCKET_PAGE_SIZE, bucket.apiSource);
         if (activeToken !== bucketRequestToken) return;
-        const rows = (res?.data || [])
-            .filter((item: any) => bucket.kind !== 'web' || !item.project_id)
-            .map(mapSessionRow);
+        const rows = (res?.data || []).map((item: any) => mapSessionRow(item));
         const current = sessionBuckets.value[key];
         sessionBuckets.value = {
             ...sessionBuckets.value,
@@ -1002,30 +943,34 @@ const switchSessionBucket = async (key: string) => {
 };
 
 const syncActiveBucketFromChat = async (sessionId: string | undefined) => {
-    const scope = requestScope.value;
-    if (!sessionId || !scope) return;
-    for (const [projectId, branch] of projectBranches) {
-        if (branch.sessions.some(row => row.id === sessionId)) {
-            expandProject(projectId);
-            return;
-        }
-    }
+    if (!sessionId) return;
 
     let bucketKey = findSessionBucketKey(sessionBuckets.value, sessionId);
     if (!bucketKey) {
+        const chatMenu = (menuArr.value as unknown as MenuItem[]).find((item) => item.path === 'creatChat');
+        const fromStore = (chatMenu?.children as Record<string, unknown>[] | undefined)
+            ?.find((item) => item.id === sessionId);
+        if (fromStore) {
+            bucketKey = originGroupKey(resolveSessionOrigin(menuChildToSessionRow(fromStore)));
+        }
+    }
+    // On a hard refresh only the web bucket is loaded, so a session opened from
+    // any other folder (IM, embed, or the admin-only API folder) isn't in any
+    // bucket or the menu store. Fetch its detail and classify its origin folder
+    // so the sidebar stays in sync with the chat pane instead of snapping back
+    // to "my chats". Only switch when that folder is actually present.
+    if (!bucketKey) {
         try {
-            const { data } = await getSession(sessionId, scope);
-            if (!data || scope !== requestScope.value || sessionId !== route.params.chatid) return;
-            if (data.project_id) {
-                if (data.archived_at) return;
-                expandProject(data.project_id);
-                if (isOptimisticSession(sessionId) && projectBranches.get(data.project_id)?.page) {
-                    void loadProjectSessions(data.project_id, true);
-                }
-                return;
+            const res: any = await getSession(sessionId);
+            const candidate = originGroupKey(resolveSessionOrigin({
+                id: sessionId,
+                im_platform: res?.data?.im_platform || '',
+                description: res?.data?.description || '',
+                user_id: res?.data?.user_id || '',
+            }));
+            if (sessionBuckets.value[candidate]) {
+                bucketKey = candidate;
             }
-            if (!data.archived_at) ensureSessionInSidebar(sessionId, data);
-            bucketKey = originGroupKey(resolveSessionOrigin(data));
         } catch {
             // Fall through: leave the default bucket active on lookup failure.
         }
@@ -1040,7 +985,6 @@ const syncActiveBucketFromChat = async (sessionId: string | undefined) => {
 };
 
 const initSessionBuckets = async () => {
-    if (!requestScope.value) return;
     const token = ++bucketRequestToken;
     sessionListBooting.value = true;
 
@@ -1051,7 +995,6 @@ const initSessionBuckets = async () => {
         buckets[def.key] = createEmptyBucket(def);
     }
     sessionBuckets.value = buckets;
-    if (!buckets[activeSessionBucketKey.value]) activeSessionBucketKey.value = DEFAULT_SESSION_BUCKET_KEY;
 
     // 首屏：拉 web 会话 + 轻量探测各渠道 count（不拉完整列表）；有会话的渠道才展示文件夹
     const channelKeys = defs.map((def) => def.key).filter((key) => isChannelBucketKey(key));
@@ -1061,14 +1004,15 @@ const initSessionBuckets = async () => {
     ]);
 
     if (token === bucketRequestToken) {
-        const key = activeSessionBucketKey.value;
-        if (key !== 'web' && !sessionBuckets.value[key].loaded) await loadBucketPage(key, 1, token);
-        if (token !== bucketRequestToken) return;
         sessionListBooting.value = false;
         syncMenuStoreFromBuckets();
-        await ensureBucketFillsViewport(activeSessionBucketKey.value);
+        await ensureBucketFillsViewport('web');
         await refreshSessionListScrollability();
     }
+};
+
+const getMessageList = async () => {
+    await initSessionBuckets();
 };
 
 // 滚动到底时为当前筛选来源加载下一页
@@ -1076,7 +1020,7 @@ const checkScrollBottom = async () => {
     const container = scrollContainer.value;
     const key = activeSessionBucketKey.value;
     const bucket = sessionBuckets.value[key];
-    if (!container || !bucket || !canLoadBucketPage(bucket) || bucket.loading) return;
+    if (!container || !bucket || !bucketHasMore(bucket) || bucket.loading) return;
 
     const { scrollTop, scrollHeight, clientHeight } = container;
     const hasOverflow = scrollHeight > clientHeight + 1;
@@ -1109,26 +1053,21 @@ async function loadCurrentKbInfo(kbId: string) {
 }
 
 const loadSessionOriginMeta = async () => {
-    const scope = requestScope.value;
-    if (!scope) return;
     try {
         const res: any = await listAllIMChannels();
-        if (scope !== requestScope.value) return;
         imPlatforms.value = configuredPlatforms(res?.data || []);
     } catch {
-        if (scope !== requestScope.value) return;
         imPlatforms.value = [];
     }
     try {
         const res: any = await listAllEmbedChannels();
-        if (scope !== requestScope.value) return;
         const names: Record<string, string> = {};
         for (const ch of res?.data || []) {
             if (ch?.id && ch?.name) names[ch.id] = ch.name;
         }
         embedChannelNames.value = names;
     } catch {
-        if (scope === requestScope.value) embedChannelNames.value = {};
+        embedChannelNames.value = {};
     }
 };
 
@@ -1144,44 +1083,12 @@ const handleSessionMutation = (event: Event) => {
     }
     if (detail.removed) {
         sessionBuckets.value = removeSessionFromBuckets(sessionBuckets.value, detail.sessionId);
-        for (const [id, branch] of projectBranches) {
-            if (branch.sessions.some(row => row.id === detail.sessionId)) void loadProjectSessions(id, true);
-        }
         syncMenuStoreFromBuckets();
         if (detail.sessionId === route.params.chatid) {
             router.push('/platform/creatChat');
         }
     }
 };
-
-const handleProjectsChanged = async () => {
-    const scope = requestScope.value;
-    if (!scope) return;
-    refreshProjects();
-    exitBatchMode();
-    await initSessionBuckets();
-    if (scope === requestScope.value) await syncActiveBucketFromChat(route.params.chatid as string | undefined);
-};
-
-watch(requestScope, () => {
-    bucketRequestToken++;
-    sessionBuckets.value = {};
-    bucketOrder.value = [];
-    sessionListBooting.value = Boolean(requestScope.value);
-    activeSessionBucketKey.value = DEFAULT_SESSION_BUCKET_KEY;
-    batchSelectedIds.value = [];
-    batchMode.value = false;
-    batchDeleting.value = false;
-    usemenuStore.clearMenuArr();
-}, { flush: 'sync' });
-
-watch(requestScope, async (scope) => {
-    if (!scope) return;
-    await loadSessionOriginMeta();
-    if (scope !== requestScope.value) return;
-    await initSessionBuckets();
-    if (scope === requestScope.value) await syncActiveBucketFromChat(route.params.chatid as string | undefined);
-}, { immediate: true });
 
 onMounted(async () => {
     sessionActivity.restore();
@@ -1194,7 +1101,6 @@ onMounted(async () => {
     }
 
     window.addEventListener(SESSION_MUTATION_EVENT, handleSessionMutation);
-    window.addEventListener(PROJECTS_CHANGED, handleProjectsChanged);
 
     isLiteEdition.value = authStore.isLiteMode
     editorResources.ensureSystemInfo().then(() => {
@@ -1206,6 +1112,13 @@ onMounted(async () => {
 
     await loadCurrentKbInfo((route.params as any)?.kbId as string)
 
+    await loadSessionOriginMeta();
+    await getMessageList();
+    const initialChatId = route.params.chatid as string | undefined;
+    if (initialChatId) {
+        ensureSessionInSidebar(initialChatId);
+        await syncActiveBucketFromChat(initialChatId);
+    }
     // 若组织列表未加载则拉取一次，用于侧栏「待审批」角标
     if (deploymentCapabilities.isSupported('organizations') && orgStore.organizations.length === 0) {
         orgStore.fetchOrganizations();
@@ -1213,12 +1126,10 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-    bucketRequestToken++;
     clearInterval(sessionActivityTimer);
     clearTimeout(forkRevealTimer);
     sessionActivity.clear();
     window.removeEventListener(SESSION_MUTATION_EVENT, handleSessionMutation);
-    window.removeEventListener(PROJECTS_CHANGED, handleProjectsChanged);
 });
 
 watch([() => route.name, () => route.params], (newvalue, oldvalue) => {
@@ -1230,8 +1141,11 @@ watch([() => route.name, () => route.params], (newvalue, oldvalue) => {
         currentSecondpath.value = "";
     }
 
+    // 创建新会话时 creatChat 会先 updataMenuChildren，再跳转 chat/:id。
+    // 侧栏实际渲染 sessionBuckets，需按 buckets 判断是否缺失，不能把 menuStore 当真相来源。
     const newChatId = (newvalue[1] as any)?.chatid as string | undefined;
     if (nameStr === 'chat' && newChatId) {
+        ensureSessionInSidebar(newChatId);
         void syncActiveBucketFromChat(newChatId);
     }
 
@@ -1679,57 +1593,6 @@ const resizeSidebar = (delta: number, keyboard: boolean) => {
         padding-top: 3px;
     }
 
-    .sidebar-projects {
-        margin-top: 8px;
-    }
-
-    .sidebar-section-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        min-height: 28px;
-        padding: 0 8px 0 var(--sidebar-inset-x);
-        font-size: var(--app-text-xs);
-        font-weight: 600;
-        color: var(--td-text-color-secondary);
-
-        a {
-            color: inherit;
-            text-decoration: none;
-        }
-
-        a:hover, a[aria-current] {
-            color: var(--td-brand-color);
-        }
-    }
-
-    .sidebar-project-sessions {
-        padding-left: 16px;
-    }
-
-    .sidebar-project-status,
-    .sidebar-project-more {
-        display: flex;
-        align-items: center;
-        min-height: 26px;
-        margin-left: var(--sidebar-inset-x);
-        color: var(--td-text-color-secondary);
-        font: inherit;
-        font-size: var(--app-text-xs);
-    }
-
-    .sidebar-project-more {
-        padding: 0;
-        border: none;
-        background: transparent;
-        cursor: pointer;
-
-        &:hover {
-            color: var(--td-brand-color);
-        }
-    }
-
     :deep(.submenu_pin_icon) {
         color: inherit;
         font-size: var(--app-text-sm);
@@ -1813,9 +1676,33 @@ const resizeSidebar = (delta: number, keyboard: boolean) => {
         white-space: nowrap;
     }
 
+    // Stable filter control: always mounted and absolutely pinned to the list's
+    // top-right so it visually sits on the first row (e.g. beside "近30天") and
+    // never jumps when switching session type reloads a bucket. It overlays the
+    // empty right side of the first header row, so it needs no reserved height.
     .session-list-scope-header {
-        min-width: 0;
-        max-width: 100%;
+        position: absolute;
+        top: 4px;
+        right: 8px;
+        z-index: 2;
+        display: flex;
+        justify-content: flex-end;
+        max-width: calc(100% - var(--sidebar-inset-x) - 8px);
+
+        :deep(.session-source-filter--inline) {
+            flex: 0 1 auto;
+            min-width: 0;
+            max-width: 100%;
+            opacity: 0;
+            transition: opacity var(--app-motion-fast) ease;
+        }
+    }
+
+    .submenu:hover .session-list-scope-header :deep(.session-source-filter--inline),
+    .session-list-scope-header:hover :deep(.session-source-filter--inline),
+    .session-list-scope-header:focus-within :deep(.session-source-filter--inline),
+    .session-list-scope-header :deep(.session-source-filter--inline.session-source-filter--emphasized) {
+        opacity: 1;
     }
 
     .submenu_item_p {

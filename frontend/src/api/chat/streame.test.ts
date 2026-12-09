@@ -112,19 +112,3 @@ test('SSE body carries an agent-only page context', async () => {
     assert.equal(body.assistant_scope, undefined)
   } finally { stream.stopStream() }
 })
-
-test('SSE serializes explicit ordinary, local and cloud choices', async () => {
-  let stream!: ReturnType<typeof useStream>
-  await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))
-  try {
-    for (const execution of [
-      { execution_target: 'ordinary' },
-      { execution_target: 'local', execution_device_id: 'windows' },
-      { execution_target: 'cloud', execution_device_id: 'worker' },
-    ] as const) {
-      await stream.startStream({ session_id: 'session', query: 'question', method: 'POST', url: '/api/v1/agent-chat', execution })
-      const body = JSON.parse(transport.requests.at(-1)!.options.body)
-      assert.deepEqual(body, { query: 'question', agent_enabled: true, ...execution, channel: 'web' })
-    }
-  } finally { stream.stopStream() }
-})

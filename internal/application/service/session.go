@@ -261,34 +261,6 @@ func (s *sessionService) CreateSession(ctx context.Context, session *types.Sessi
 
 	// Owner type and source are server facts, never client input.
 	types.StampSessionOwnerSource(ctx, session)
-	if session.ExecutionTarget != "" || session.ExecutionDeviceID != "" {
-		if err := validateSessionExecution(session); err != nil {
-			return nil, err
-		}
-		tenantID, userID, err := projectOwner(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if tenantID != session.TenantID || userID != session.UserID || session.Kind != "" ||
-			session.OwnerAuthSource != types.AuthSourceWeb || session.HostWorkspaceDir != "" {
-			return nil, apperrors.NewBadRequestError("execution target requires a regular web session")
-		}
-	}
-	if session.ProjectID != nil {
-		tenantID, userID, err := projectOwner(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if session.Kind != "" {
-			return nil, apperrors.NewBadRequestError("only regular sessions can join a project")
-		}
-		if tenantID != session.TenantID || userID != session.UserID || session.OwnerAuthSource != types.AuthSourceWeb {
-			return nil, apperrors.NewNotFoundError("project not found")
-		}
-		if _, err := s.sessionRepo.GetProject(ctx, tenantID, userID, *session.ProjectID); err != nil {
-			return nil, err
-		}
-	}
 
 	// Create session in repository
 	createdSession, err := s.sessionRepo.Create(ctx, session)
@@ -444,41 +416,22 @@ func (s *sessionService) ListSessions(
 	if !types.IsValidSessionKind(query.Kind) {
 		return nil, apperrors.NewBadRequestError("invalid session kind")
 	}
-	if query.ProjectID != "" && query.Unassigned {
-		return nil, apperrors.NewBadRequestError("project_id and unassigned are mutually exclusive")
-	}
+	query.TenantID = types.MustTenantIDFromContext(ctx)
 	// API / IM / embed source filters are tenant-wide admin views over channel
 	// traffic. Gate them behind Admin+ and drop the per-user owner scope so an
 	// Owner/admin can observe sessions that are otherwise isolated per key,
 	// visitor, or IM identity; everyone else stays scoped to their own principal.
-	if query.ProjectID != "" {
-		// 指定项目后，无论来源过滤如何设置，都不能放宽项目所属者范围。
-		project, err := s.GetOwnedProject(ctx, query.ProjectID)
-		if err != nil {
-			return nil, err
+	if query.Kind == types.SessionKindAssistant {
+		query.UserID = types.SessionOwnerIDFromContext(ctx)
+	} else if types.SessionListSourceRequiresAdmin(query.Source) {
+		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+			return nil, apperrors.NewForbiddenError(
+				"listing channel sessions requires tenant admin or owner role",
+			)
 		}
-		query.TenantID = project.TenantID
-		query.UserID = project.UserID
-	} else if query.Archived || query.Unassigned {
-		tenantID, userID, err := projectOwner(ctx)
-		if err != nil {
-			return nil, err
-		}
-		query.TenantID, query.UserID = tenantID, userID
-	} else {
-		query.TenantID = types.MustTenantIDFromContext(ctx)
-		if query.Kind == types.SessionKindAssistant {
-			query.UserID = types.SessionOwnerIDFromContext(ctx)
-		} else if types.SessionListSourceRequiresAdmin(query.Source) {
-			if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
-				return nil, apperrors.NewForbiddenError(
-					"listing channel sessions requires tenant admin or owner role",
-				)
-			}
-			query.UserID = ""
-		} else if uid := types.SessionOwnerIDFromContext(ctx); uid != "" {
-			query.UserID = uid
-		}
+		query.UserID = ""
+	} else if uid := types.SessionOwnerIDFromContext(ctx); uid != "" {
+		query.UserID = uid
 	}
 
 	items, total, err := s.sessionRepo.QueryPaged(ctx, query)
@@ -548,25 +501,6 @@ func (s *sessionService) UpdateSession(ctx context.Context, session *types.Sessi
 		return stderrors.New("session id is required")
 	}
 
-	// 仅更新输入区偏好，不走标题更新，也不使用管理员跨用户管理会话的权限。
-	if session.ExecutionTarget != "" || session.ExecutionDeviceID != "" {
-		if err := validateSessionExecution(session); err != nil {
-			return err
-		}
-		tenantID, userID, err := projectOwner(ctx)
-		if err != nil {
-			return err
-		}
-		if tenantID != session.TenantID {
-			return apperrors.ErrSessionNotFound
-		}
-		affected, err := s.sessionRepo.Update(ctx, session, userID)
-		if err == nil && affected == 0 {
-			return apperrors.ErrSessionNotFound
-		}
-		return err
-	}
-
 	// Update session in repository
 	userID := sessionUserIDFromContext(ctx)
 	existing, err := loadSessionForManage(ctx, s.sessionRepo, session.TenantID, userID, session.ID)
@@ -588,21 +522,6 @@ func (s *sessionService) UpdateSession(ctx context.Context, session *types.Sessi
 	}
 
 	logger.Infof(ctx, "Session updated successfully, ID: %s", session.ID)
-	return nil
-}
-
-func validateSessionExecution(session *types.Session) error {
-	switch session.ExecutionTarget {
-	case "ordinary", "cloud", "local":
-	default:
-		return apperrors.NewBadRequestError("invalid execution target")
-	}
-	if session.ExecutionDeviceID != "" {
-		id, err := uuid.Parse(session.ExecutionDeviceID)
-		if session.ExecutionTarget == "ordinary" || err != nil || id == uuid.Nil || id.String() != session.ExecutionDeviceID {
-			return apperrors.NewBadRequestError("invalid execution device ID")
-		}
-	}
 	return nil
 }
 

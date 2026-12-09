@@ -197,21 +197,7 @@ func (r *sessionRepository) QueryPaged(
 	// Base filter shared by count and list queries.
 	applyBase := func(db *gorm.DB) *gorm.DB {
 		db = db.Where("s.tenant_id = ? AND s.deleted_at IS NULL AND s.kind = ?", q.TenantID, q.Kind)
-		if q.Archived {
-			db = db.Where("s.archived_at IS NOT NULL")
-		} else {
-			db = db.Where("s.archived_at IS NULL")
-		}
-		ownedWebOnly := q.ProjectID != "" || q.Archived || q.Unassigned
-		if ownedWebOnly {
-			// 项目和归档视图不包含无主旧会话，也不使用管理员的渠道读取权限。
-			db = db.Where(OrdinaryProjectSessionSQL("s")).Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
-			if q.ProjectID != "" {
-				db = db.Where("s.project_id = ?", q.ProjectID)
-			} else if q.Unassigned {
-				db = db.Where("s.project_id IS NULL")
-			}
-		} else if q.Kind == types.SessionKindAssistant {
+		if q.Kind == types.SessionKindAssistant {
 			db = db.Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
 		} else if q.UserID != "" {
 			db = db.Where("(s.user_id = ? OR s.user_id IS NULL OR s.user_id = '')", q.UserID)
@@ -221,9 +207,10 @@ func (r *sessionRepository) QueryPaged(
 		// than in applySource is deliberate: a source branch only covers its
 		// own bucket, and this row must be absent from all of them, including
 		// the unfiltered listing.
-		if !ownedWebOnly {
-			db = db.Where("(s.description IS NULL OR s.description NOT LIKE ?)", types.SkillMaintenanceSessionMarker+"%")
-		}
+		db = db.Where(
+			"(s.description IS NULL OR s.description NOT LIKE ?)",
+			types.SkillMaintenanceSessionMarker+"%",
+		)
 		if kw := strings.TrimSpace(q.Keyword); kw != "" {
 			db = db.Where(titleLikeExpr, "%"+escapeLikeKeyword(kw)+"%", likeEscapeChar)
 		}
@@ -353,17 +340,6 @@ func (r *sessionRepository) SetPinned(
 
 // Update updates a session
 func (r *sessionRepository) Update(ctx context.Context, session *types.Session, userID string) (int64, error) {
-	if session.ExecutionTarget != "" {
-		// 仅普通网页会话可保存输入区目标；偏好变更不影响会话时间和列表顺序。
-		query := r.db.WithContext(ctx).Model(&types.Session{}).
-			Where("tenant_id = ? AND id = ? AND user_id = ? AND COALESCE(host_workspace_dir, '') = ''",
-				session.TenantID, session.ID, userID)
-		res := query.Where(OrdinaryProjectSessionSQL("sessions")).UpdateColumns(map[string]any{
-			"execution_target":    session.ExecutionTarget,
-			"execution_device_id": session.ExecutionDeviceID,
-		})
-		return res.RowsAffected, res.Error
-	}
 	session.UpdatedAt = time.Now()
 	res := applySessionUserScope(r.db.WithContext(ctx).
 		Model(&types.Session{}).

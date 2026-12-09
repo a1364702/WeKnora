@@ -95,10 +95,6 @@ Section
     File "..\..\..\..\..\THIRD_PARTY_NOTICES.md"
     SetOutPath "$INSTDIR\licenses"
     File /r "..\..\..\..\..\licenses\*"
-
-    ; 云端窗口从程序同级 web 目录加载界面，不直接加载服务端网页。
-    SetOutPath "$INSTDIR\web"
-    File /r "..\..\..\..\..\frontend\dist\*"
     SetOutPath $INSTDIR
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"

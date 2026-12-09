@@ -1,7 +1,6 @@
 import { onUnmounted, ref, type Ref } from 'vue'
 import type RFB from '@novnc/novnc'
 import { post } from '@/utils/request'
-import { desktopCloudWebSocketBase } from '@/utils/desktop-cloud'
 
 export type SandboxDesktopStatus =
   | 'idle'
@@ -102,8 +101,6 @@ function attachDesktopClipboard(client: RFB, element: HTMLElement): () => void {
 }
 
 function resolveWsBase(): string {
-  const cloud = desktopCloudWebSocketBase()
-  if (cloud) return cloud
   const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '')
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
   return `${protocol}://${window.location.host}${base}`

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, onScopeDispose, watch } from 'vue'
+import { ref, computed } from 'vue'
 import type { UserInfo, TenantInfo, KnowledgeBaseInfo } from '@/api/auth'
 import { userInfoFromApi } from '@/api/auth'
 import type { TenantInfo as TenantInfoFromAPI } from '@/api/tenant'
@@ -13,8 +13,7 @@ import { useChatResourcesStore } from '@/stores/chatResources'
 import { useEditorResourcesStore } from '@/stores/editorResources'
 import { useOrganizationStore } from '@/stores/organization'
 import { createSequencedRefresh } from '@/stores/sequencedRefresh'
-import { clearAuthStorage, invalidateAuthRefresh, registerAuthLifecycle } from '@/utils/authRefresh'
-import { createDesktopDeviceLifecycle, desktopCloudConfig } from '@/utils/desktop-cloud'
+import { invalidateAuthRefresh } from '@/utils/authRefresh'
 import { clearProtectedFileCache } from '@/utils/security'
 
 /** 登出时丢弃 Pinia 内的空间级资源缓存，避免 SPA 重登复用上一账号数据。 */
@@ -66,8 +65,6 @@ export const useAuthStore = defineStore('auth', () => {
   const canCreateTenant = ref(false)
 
   const autoAcceptInvitation = ref(false)
-  // 本次会话是否已经用 /auth/me 校准过；本地缓存与登录快照不能直接启用设备。
-  const authMeSynced = ref(false)
 
   // 计算属性
   const isLoggedIn = computed(() => {
@@ -200,7 +197,6 @@ export const useAuthStore = defineStore('auth', () => {
     // 保存到localStorage
     localStorage.setItem('weknora_user', JSON.stringify(userData))
     if (previousId !== userData.id) {
-      authMeSynced.value = false
       reloadUserPreferences()
     }
   }
@@ -216,11 +212,6 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   const setToken = (tokenValue: string) => {
-    if (token.value !== tokenValue) {
-      invalidateAuthRefresh()
-      authMeRequest.invalidate()
-      authMeSynced.value = false
-    }
     token.value = tokenValue
     localStorage.setItem('weknora_token', tokenValue)
   }
@@ -362,6 +353,10 @@ export const useAuthStore = defineStore('auth', () => {
   // （接受邀请 / 建空间 / 改空间信息之后调用，不能吃到侧栏悬停早先发出的那次响应）；
   // ensureAuthMe 是「首屏共用」，有请求在飞行就直接复用。登出会作废飞行中的请求，
   // 迟到的响应不再把会话写回来。
+  // 本次会话是否已经用 /auth/me 校准过。登录响应 / 自动初始化只写入登录时的快照，
+  // 之后第一次进入平台布局仍需校准一次；此后由写操作显式 refresh。
+  let authMeSynced = false
+
   const authMeRequest = createSequencedRefresh<boolean>(async (isCurrent) => {
     try {
       const { getCurrentUser } = await import('@/api/auth')
@@ -377,7 +372,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** 会话内已校准过就直接返回，否则复用飞行中的 /auth/me，没有就拉一次。 */
   const ensureAuthMe = (): Promise<boolean> => {
-    if (authMeSynced.value) return Promise.resolve(true)
+    if (authMeSynced) return Promise.resolve(true)
     return authMeRequest.share()
   }
 
@@ -418,7 +413,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     setAutoAcceptInvitation(response.data?.capabilities?.auto_accept_invitation === true)
 
-    authMeSynced.value = true
+    authMeSynced = true
     return true
   }
 
@@ -457,25 +452,8 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  const desktopDevice = desktopCloudConfig()?.localFiles === true
-    ? createDesktopDeviceLifecycle(() => {
-        const userId = currentUserId.value
-        const tenantId = effectiveTenantId.value
-        if (!authMeSynced.value || !token.value || !userId || !tenantId || tenantId <= 0) return null
-
-        try {
-          // 其他窗口可能已替换凭据，不能把旧账号重新同步给原生端。
-          if (localStorage.getItem('weknora_token') !== token.value) return null
-        } catch {
-          return null
-        }
-
-        return { token: token.value, userId, tenantId: String(tenantId) }
-      })
-    : undefined
-
-  const clearSession = () => {
-    const teardown = desktopDevice?.end()
+  const logout = () => {
+    invalidateAuthRefresh()
     // 清空状态
     user.value = null
     tenant.value = null
@@ -490,18 +468,30 @@ export const useAuthStore = defineStore('auth', () => {
     pendingInvitationCount.value = 0
     canCreateTenant.value = false
     autoAcceptInvitation.value = false
-    authMeSynced.value = false
+    authMeSynced = false
     // 飞行中的 /auth/me 作废：登出之后才返回的响应不能再 setUser / setTenant。
     authMeRequest.invalidate()
     clearSessionResourceCaches()
 
+    // 清空localStorage
+    localStorage.removeItem('weknora_user')
+    localStorage.removeItem('weknora_tenant')
+    localStorage.removeItem('weknora_token')
+    localStorage.removeItem('weknora_refresh_token')
+    localStorage.removeItem('weknora_knowledge_bases')
+    localStorage.removeItem('weknora_current_kb')
+    localStorage.removeItem('weknora_selected_tenant_id')
+    localStorage.removeItem('weknora_selected_tenant_name')
+    localStorage.removeItem('weknora_memberships')
+    localStorage.removeItem('weknora_lite_mode')
     isLiteMode.value = false
+    try {
+      sessionStorage.removeItem('weknora_lite_last_path')
+    } catch {
+      /* ignore */
+    }
     reloadUserPreferences()
-    return teardown
   }
-
-  /** 同步清理本地会话；桌面端调用方可等待原生断开再离开页面。 */
-  const logout = () => clearAuthStorage()
 
   const initFromStorage = () => {
     // 从localStorage恢复状态
@@ -589,29 +579,6 @@ export const useAuthStore = defineStore('auth', () => {
 
   // 初始化时从localStorage恢复状态
   initFromStorage()
-
-  onScopeDispose(registerAuthLifecycle({
-    refreshed(previousToken, accessToken, rotatedRefreshToken) {
-      // 拦截器可能刷新另一窗口已替换的凭据；不要把它绑定到当前 store 的旧账号。
-      if (token.value !== (previousToken ?? '')) return
-      token.value = accessToken
-      if (rotatedRefreshToken) refreshToken.value = rotatedRefreshToken
-    },
-    ended: clearSession,
-  }))
-
-  if (desktopDevice) {
-    const syncDesktopDevice = () => {
-      void desktopDevice.sync()
-    }
-    watch([token, currentUserId, effectiveTenantId, authMeSynced], () => {
-      if (token.value) syncDesktopDevice()
-    })
-    // 原生注入有可能在 Vue 初始化之后；就绪时重新读取当前会话，而非重放旧调用。
-    window.addEventListener('weknora:desktop-ready', syncDesktopDevice)
-    onScopeDispose(() => window.removeEventListener('weknora:desktop-ready', syncDesktopDevice))
-    syncDesktopDevice()
-  }
 
   return {
     // 状态

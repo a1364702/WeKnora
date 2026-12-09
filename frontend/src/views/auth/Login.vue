@@ -229,14 +229,7 @@
                 <span>{{ $t('auth.orContinueWith') }}</span>
               </div>
 
-              <div v-if="oidcEnabled && isDesktopCloud" class="desktop-sso">
-                <p>{{ desktopSSOText('desktopSSO.hint') }}</p>
-                <t-button v-if="canOpenCloudInBrowser" type="button" theme="default" size="large" block
-                  :loading="oidcLoading" :disabled="loading" class="oidc-button" @click="openCloudInBrowser">
-                  {{ desktopSSOText('desktopSSO.open') }}
-                </t-button>
-              </div>
-              <t-button v-else-if="oidcEnabled" theme="default" size="large" block :loading="oidcLoading" :disabled="loading"
+              <t-button v-if="oidcEnabled" theme="default" size="large" block :loading="oidcLoading" :disabled="loading"
                 class="oidc-button" @click="handleOIDCLogin">
                 {{ oidcLoading ? $t('auth.redirectingToOIDC') : oidcLoginText }}
               </t-button>
@@ -372,7 +365,6 @@ import { useAuthStore } from '@/stores/auth'
 import { normalizeMainLocale, setI18nLanguage } from '@/i18n'
 import { useI18n } from 'vue-i18n'
 import { getApiBaseUrl } from '@/utils/api-base'
-import { desktopCloudBridge, desktopCloudConfig } from '@/utils/desktop-cloud'
 
 // Import screenshot images
 import screenshot1 from '@/assets/img/screenshot-1.svg'
@@ -385,17 +377,6 @@ const route = useRoute()
 const authStore = useAuthStore()
 const { t, tm, locale } = useI18n()
 const { formatRole, roleIcon } = useRoleLabel()
-const { t: desktopSSOText } = useI18n({
-  useScope: 'local',
-  messages: {
-    'zh-CN': { desktopSSO: { open: '在浏览器中打开 WeKnora', hint: '请在浏览器中打开此 WeKnora 服务并使用单点登录。浏览器会话不会登录桌面客户端。' } },
-    'zh-TW': { desktopSSO: { open: '在瀏覽器中開啟 WeKnora', hint: '請在瀏覽器中開啟此 WeKnora 服務並使用單一登入。瀏覽器工作階段不會登入桌面用戶端。' } },
-    'en-US': { desktopSSO: { open: 'Open WeKnora in browser', hint: 'To use single sign-on, open this WeKnora server in your browser. This does not sign you into the desktop app.' } },
-    'ja-JP': { desktopSSO: { open: 'ブラウザで WeKnora を開く', hint: 'シングルサインオンを使うには、この WeKnora サーバーをブラウザで開いてください。デスクトップアプリにはログインされません。' } },
-    'ko-KR': { desktopSSO: { open: '브라우저에서 WeKnora 열기', hint: '싱글 사인온을 사용하려면 브라우저에서 이 WeKnora 서버를 여세요. 데스크톱 앱에는 로그인되지 않습니다.' } },
-    'ru-RU': { desktopSSO: { open: 'Открыть WeKnora в браузере', hint: 'Для единого входа откройте этот сервер WeKnora в браузере. Вход в браузере не выполняет вход в настольное приложение.' } },
-  },
-})
 
 // Swiper modules
 const modules = [Autoplay, EffectFade, Pagination]
@@ -435,8 +416,6 @@ const isRegisterMode = ref(false)
 const showLanguageMenu = ref(false)
 const oidcEnabled = ref(false)
 const oidcProviderName = ref('')
-const isDesktopCloud = !!desktopCloudConfig()
-const canOpenCloudInBrowser = ref(false)
 // Wait for configuration before showing a registration entry.
 const registrationMode = ref('')
 const registrationEnabled = computed(() => canRegister(registrationMode.value, !!inviteLookup.value))
@@ -562,22 +541,13 @@ const handleClickOutside = (event: MouseEvent) => {
   }
 }
 
-const updateBrowserFallback = () => {
-  canOpenCloudInBrowser.value = typeof desktopCloudBridge()?.OpenCloudInBrowser === 'function'
-}
-
 // Add click outside listener
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
-  if (isDesktopCloud) {
-    window.addEventListener('weknora:desktop-ready', updateBrowserFallback)
-    updateBrowserFallback()
-  }
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleClickOutside)
-  if (isDesktopCloud) window.removeEventListener('weknora:desktop-ready', updateBrowserFallback)
 })
 
 const persistLoginResponse = async (response: any, skipRedirect = false) => {
@@ -660,22 +630,7 @@ const loadAuthConfig = async () => {
   }
 }
 
-/** OIDC 的 nonce 和 PKCE 绑定发起登录的浏览器；回退仅打开站点，不把浏览器会话交给桌面端。 */
-const openCloudInBrowser = async () => {
-  const bridge = desktopCloudBridge()
-  if (!bridge?.OpenCloudInBrowser || oidcLoading.value) return
-  try {
-    oidcLoading.value = true
-    await bridge.OpenCloudInBrowser()
-  } catch {
-    MessagePlugin.error(t('auth.oidcLoginFailed'))
-  } finally {
-    oidcLoading.value = false
-  }
-}
-
 const handleOIDCLogin = async () => {
-  if (isDesktopCloud) return
   try {
     oidcLoading.value = true
     const response = await getOIDCAuthorizationURL(getBackendOIDCRedirectURI())
@@ -1614,13 +1569,6 @@ onMounted(async () => {
   border-radius: var(--app-radius-md);
   font-size: var(--app-text-lg);
   font-weight: 500;
-}
-
-.desktop-sso p {
-  margin: 8px 0;
-  color: var(--td-text-color-secondary);
-  font-size: var(--app-text-sm);
-  line-height: 1.5;
 }
 
 .form-footer {

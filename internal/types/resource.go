@@ -28,7 +28,6 @@ const (
 	ResourceOwnerKnowledge         = "knowledge"
 	ResourceOwnerMessage           = "message"
 	ResourceOwnerTemporaryDocument = "temporary_document"
-	ResourceOwnerProjectFile       = "project_file"
 )
 
 // Resource binding relations describe why an owner claims a resource.

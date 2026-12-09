@@ -1,6 +1,5 @@
 import { post, get, put } from '@/utils/request'
 import i18n from '@/i18n'
-import { desktopCloudConfig, desktopLiteBridge } from '@/utils/desktop-cloud'
 
 const t = (key: string) => i18n.global.t(key)
 
@@ -303,17 +302,14 @@ export async function register(data: RegisterRequest): Promise<RegisterResponse>
  */
 let autoSetupPromise: Promise<LoginResponse> | null = null
 
-/** 仅本地 Lite 可使用原生初始化令牌；云端窗口走正常账号登录。 */
 export function autoSetup(): Promise<LoginResponse> {
-  if (desktopCloudConfig()) return Promise.resolve({ success: false, message: 'Cloud login required' })
   if (autoSetupPromise) return autoSetupPromise
 
   const request = (async () => {
     try {
-      const nativeApp = desktopLiteBridge()
+      const nativeApp = (window as any).go?.main?.App
       if (!nativeApp?.GetAutoSetupToken) return { success: false, message: 'Desktop authentication required' }
       const token = await nativeApp.GetAutoSetupToken()
-      if (!token) return { success: false, message: 'Desktop authentication required' }
       const response = await post('/api/v1/auth/auto-setup', {}, {
         headers: { 'X-WeKnora-Desktop-Token': token },
       })

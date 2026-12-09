@@ -31,7 +31,6 @@ export const useMenuStore = defineStore('menuStore', () => {
       children: createMenuChildren()
     },
     { title: '', titleKey: 'menu.knowledgeBase', icon: 'zhishiku', path: 'knowledge-bases' },
-    { title: '', titleKey: 'projects.title', icon: 'project', path: 'projects' },
     { title: '', titleKey: 'skillPackages.title', icon: 'skill-package', path: 'skill-packages' },
     // Artifacts only exist where skills run in a sandbox.
     { title: '', titleKey: 'menu.artifacts', icon: 'artifact', path: 'artifacts', requiredCapability: 'settings.sandbox' },
@@ -46,7 +45,6 @@ export const useMenuStore = defineStore('menuStore', () => {
 
   const isFirstSession = ref(false)
   const firstQuery = ref('')
-  const firstExecution = ref<import('@/api/chat').ChatExecution>()
   const firstMentionedItems = ref<any[]>([])
   const firstModelId = ref('')
   const firstImageFiles = ref<any[]>([])
@@ -140,14 +138,13 @@ export const useMenuStore = defineStore('menuStore', () => {
     isFirstSession.value = payload
   }
 
-  const changeFirstQuery = (payload: string, mentionedItems: any[] = [], modelId: string = '', imageFiles: any[] = [], attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null, execution?: import('@/api/chat').ChatExecution) => {
+  const changeFirstQuery = (payload: string, mentionedItems: any[] = [], modelId: string = '', imageFiles: any[] = [], attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null) => {
     firstQuery.value = payload
     firstMentionedItems.value = mentionedItems
     firstModelId.value = modelId
     firstImageFiles.value = imageFiles
     firstAttachmentFiles.value = attachmentFiles
     firstQuestionOrigin.value = questionOrigin
-    firstExecution.value = execution
   }
 
   const setPrefillQuery = (q: string) => {
@@ -165,7 +162,6 @@ export const useMenuStore = defineStore('menuStore', () => {
     visibleMenuArr,
     isFirstSession,
     firstQuery,
-    firstExecution,
     firstMentionedItems,
     firstModelId,
     firstImageFiles,

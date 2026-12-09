@@ -1,6 +1,6 @@
 <template>
-  <div class="artifact-library" :class="{ 'artifact-library--project': projectId }">
-    <div v-if="!projectId" class="header" style="--wails-draggable: drag">
+  <div class="artifact-library">
+    <div class="header" style="--wails-draggable: drag">
       <div class="header-title" style="--wails-draggable: drag">
         <h2 style="--wails-draggable: drag">
           <ResourceIcon type="artifact" :size="24" />
@@ -223,7 +223,6 @@ import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { downloadArtifact } from '@/api/chat'
 import { deleteArtifactLibraryItem, listArtifactLibrary, type ArtifactLibraryItem } from '@/api/artifacts'
-import type { ProjectRequestScope } from '@/api/projects'
 import {
   ARTIFACT_CATEGORIES,
   artifactCategoryExtensions,
@@ -242,7 +241,6 @@ import ArtifactFileIcon from '@/views/chat/components/ArtifactFileIcon.vue'
 const PAGE_SIZE = 30
 const SEARCH_DEBOUNCE_MS = 300
 
-const props = defineProps<{ projectId?: string; projectScope?: ProjectRequestScope }>()
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -283,12 +281,11 @@ async function fetchPage(nextPage: number) {
   loadError.value = false
   try {
     const res = await listArtifactLibrary({
-      projectId: props.projectId,
       keyword: keyword.value,
       fileTypes: artifactCategoryExtensions(category.value),
       page: nextPage,
       pageSize: PAGE_SIZE,
-    }, props.projectScope)
+    })
     if (mine !== ticket) return
     // A successful delete invalidates the response snapshot and may shift the
     // offset of the next page. Refetch without discarding the loaded scrollback.
@@ -333,7 +330,6 @@ function loadMore() {
 }
 
 function syncQuery() {
-  if (props.projectId) return
   const query = { ...route.query }
   if (category.value === 'all') delete query.type
   else query.type = category.value
@@ -483,7 +479,6 @@ onBeforeUnmount(() => {
 @import (reference) '@/components/css/resource-card.less';
 
 .artifact-library { .resource-list-content(); }
-.artifact-library.artifact-library--project { height: auto; padding: 0; }
 
 .header {
   display: flex;
