@@ -3,12 +3,41 @@
     <view class="title">{{chatTitle}}</view>
     <view class="muted">{{chatSubtitle}}</view>
 
+    <block wx:if="{{accountMode}}">
+      <view class="field">
+        <text class="label">{{texts.session}}</text>
+        <picker range="{{sessionOptions}}" value="{{sessionIndex}}" bindchange="onSessionChange" disabled="{{loading || syncing}}">
+          <view class="picker-value">{{sessionId && !sessionIndex ? texts.untitledSession : sessionOptions[sessionIndex]}}</view>
+        </picker>
+        <button wx:if="{{sessionId && !sessionIndex}}" size="mini" bindtap="newSession" disabled="{{loading || syncing}}">{{texts.newSession}}</button>
+        <button wx:if="{{hasMoreSessions}}" size="mini" bindtap="loadMoreSessions" disabled="{{loading || syncing}}">{{texts.moreSessions}}</button>
+      </view>
+      <view class="field">
+        <text class="label">{{texts.execution}}</text>
+        <picker range="{{deviceOptions}}" value="{{deviceIndex}}" bindchange="onDeviceChange" disabled="{{loading || syncing}}">
+          <view class="picker-value">{{execution && !deviceIndex ? execution.label : deviceOptions[deviceIndex]}}</view>
+        </picker>
+        <view wx:if="{{!deviceReady && !syncing}}" class="muted field">{{texts.unavailableDevice}}</view>
+        <button wx:if="{{execution && !deviceIndex}}" size="mini" bindtap="clearDevice" disabled="{{loading || syncing}}">{{texts.ordinary}}</button>
+      </view>
+      <button size="mini" bindtap="refreshChat" loading="{{syncing}}" disabled="{{loading || syncing}}">{{texts.refreshChat}}</button>
+      <view wx:if="{{syncError}}" class="muted field">{{syncError}}</view>
+    </block>
+
     <view class="field">
       <text class="label">{{questionLabel}}</text>
-      <textarea value="{{query}}" placeholder="{{questionPlaceholder}}" bindinput="onQueryInput" />
+      <textarea value="{{query}}" placeholder="{{questionPlaceholder}}" bindinput="onQueryInput" disabled="{{loading}}" />
     </view>
 
-    <button bindtap="ask" loading="{{loading}}" disabled="{{!query}}">{{askText}}</button>
+    <button bindtap="ask" loading="{{loading}}" disabled="{{!query || loading || syncing || !deviceReady}}">{{askText}}</button>
+  </view>
+
+  <view class="card answer-card" wx:if="{{accountMode && (history.length || olderBefore)}}">
+    <button wx:if="{{olderBefore}}" size="mini" bindtap="loadOlderMessages" disabled="{{loading || syncing}}">{{texts.olderMessages}}</button>
+    <view class="field" wx:for="{{history}}" wx:key="id">
+      <view class="label">{{item.role === 'user' ? questionLabel : answerLabel}}</view>
+      <view class="answer">{{item.content}}</view>
+    </view>
   </view>
 
   <view class="card answer-card" wx:if="{{displayAnswer}}">

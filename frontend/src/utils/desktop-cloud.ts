@@ -1,3 +1,5 @@
+import type { ProjectDirectory } from '@/api/projects'
+
 interface DesktopCloudConfig {
   /** 客户端配置的云服务地址。 */
   server: string
@@ -30,6 +32,8 @@ interface CloudBridge {
   }>
   EndCloudDevice(): Promise<void>
   CreateDesktopFolderProject(): Promise<DesktopFolderProject | null>
+  AddDesktopProjectDirectory(projectId: string): Promise<ProjectDirectory | null>
+  OpenDesktopProjectPrimaryDirectory(projectId: string): Promise<void>
   OpenCloudInBrowser(): Promise<void>
 }
 

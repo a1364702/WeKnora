@@ -10,8 +10,8 @@
       </optgroup>
     </select>
     <button v-if="failed" type="button" class="project-picker__retry" @click="loadProjects">{{ t('projects.retry') }}</button>
-    <RouterLink :to="{ name: 'projects', query: modelValue ? { project: modelValue } : {} }">
-      {{ t('projects.manage') }}
+    <RouterLink v-if="modelValue" :to="{ name: 'projects', query: { project: modelValue } }">
+      {{ t('projects.workspace.home') }}
     </RouterLink>
     <t-dialog v-model:visible="showCreate" :header="t('projects.create')"
       :confirm-btn="{ content: t('projects.create'), disabled: !name.trim(), loading: saving }"
@@ -28,7 +28,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
-import { createProject, listProjects, moveSessionToProject, type Project, type ProjectStorage } from '@/api/projects'
+import { createProject, listProjects, moveSessionToProject, PROJECTS_CHANGED, type Project, type ProjectStorage } from '@/api/projects'
 import { useAuthStore } from '@/stores/auth'
 import { desktopFolderProjectPicker, type DesktopFolderProject } from '@/utils/desktopFolderProject'
 
@@ -96,6 +96,7 @@ async function moveSelection(value: string) {
     const response = await moveSessionToProject(props.sessionId, value || null, requestScope.value)
     if (request !== generation) return false
     emit('update:modelValue', response.data.project_id ?? '')
+    window.dispatchEvent(new Event(PROJECTS_CHANGED))
     return true
   } catch {
     if (request === generation) MessagePlugin.error(t('projects.moveFailed'))
@@ -153,6 +154,7 @@ async function createAndSelect(fromDesktop: boolean) {
     if (request !== generation) return
 
     projects.value = [...projects.value.filter(item => item.id !== project.id), project]
+    window.dispatchEvent(new Event(PROJECTS_CHANGED))
     showCreate.value = false
     if (await moveSelection(project.id) && desktop && request === generation) emit('desktop-project', desktop)
   } catch {

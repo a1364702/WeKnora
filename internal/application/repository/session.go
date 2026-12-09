@@ -197,9 +197,20 @@ func (r *sessionRepository) QueryPaged(
 	// Base filter shared by count and list queries.
 	applyBase := func(db *gorm.DB) *gorm.DB {
 		db = db.Where("s.tenant_id = ? AND s.deleted_at IS NULL AND s.kind = ?", q.TenantID, q.Kind)
-		if q.ProjectID != "" {
-			// 项目历史不包含无主旧会话，也不受管理员的渠道读取权限影响。
-			db = db.Where(OrdinaryProjectSessionSQL("s")).Where("s.project_id = ? AND s.user_id = ?", q.ProjectID, q.UserID)
+		if q.Archived {
+			db = db.Where("s.archived_at IS NOT NULL")
+		} else {
+			db = db.Where("s.archived_at IS NULL")
+		}
+		ownedWebOnly := q.ProjectID != "" || q.Archived || q.Unassigned
+		if ownedWebOnly {
+			// 项目和归档视图不包含无主旧会话，也不使用管理员的渠道读取权限。
+			db = db.Where(OrdinaryProjectSessionSQL("s")).Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
+			if q.ProjectID != "" {
+				db = db.Where("s.project_id = ?", q.ProjectID)
+			} else if q.Unassigned {
+				db = db.Where("s.project_id IS NULL")
+			}
 		} else if q.Kind == types.SessionKindAssistant {
 			db = db.Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
 		} else if q.UserID != "" {
@@ -210,7 +221,7 @@ func (r *sessionRepository) QueryPaged(
 		// than in applySource is deliberate: a source branch only covers its
 		// own bucket, and this row must be absent from all of them, including
 		// the unfiltered listing.
-		if q.ProjectID == "" {
+		if !ownedWebOnly {
 			db = db.Where("(s.description IS NULL OR s.description NOT LIKE ?)", types.SkillMaintenanceSessionMarker+"%")
 		}
 		if kw := strings.TrimSpace(q.Keyword); kw != "" {

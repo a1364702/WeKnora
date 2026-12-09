@@ -201,7 +201,7 @@ func main() {
 	if localProjectReadsAvailable {
 		openServer = runCloudDesktop
 	}
-	if handled, err := runDesktopServer(args, openServer, runDesktopPairing); handled {
+	if handled, err := runDesktopServer(args, openServer); handled {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)

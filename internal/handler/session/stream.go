@@ -353,6 +353,9 @@ func (h *Handler) StopSession(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Failed to write stop event"})
 		return
 	}
+	if message.ExecutionContext.WorkspaceTarget != "" && h.workspaceTurns != nil {
+		h.workspaceTurns.CancelTurn(ctx, assistantMessageID)
+	}
 
 	logger.Infof(ctx, "Stop event written successfully for session: %s, message: %s", sessionID, assistantMessageID)
 	h.notifyBackgroundStop(ctx, session)

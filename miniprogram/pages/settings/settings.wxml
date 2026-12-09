@@ -5,12 +5,12 @@
 
     <view class="field">
       <text class="label">{{apiBaseUrlLabel}}</text>
-      <input value="{{baseUrl}}" placeholder="{{apiBaseUrlPlaceholder}}" bindinput="onBaseUrlInput" />
+      <input value="{{baseUrl}}" placeholder="{{apiBaseUrlPlaceholder}}" bindinput="onBaseUrlInput" disabled="{{signingIn}}" />
     </view>
 
     <view class="field">
       <text class="label">{{apiKeyLabel}}</text>
-      <input value="{{apiKey}}" password placeholder="{{apiKeyPlaceholder}}" bindinput="onApiKeyInput" />
+      <input value="{{apiKey}}" password placeholder="{{apiKeyPlaceholder}}" bindinput="onApiKeyInput" disabled="{{signingIn}}" />
     </view>
 
     <view class="field">
@@ -20,6 +20,23 @@
       </picker>
     </view>
 
-    <button bindtap="save">{{saveSettingsText}}</button>
+    <button bindtap="save" disabled="{{signingIn}}">{{saveSettingsText}}</button>
+
+    <view class="field">
+      <view class="label">{{texts.accountMode}}</view>
+      <view class="muted">{{signedIn ? texts.signedIn : texts.accountHint}}</view>
+    </view>
+    <block wx:if="{{!signedIn}}">
+      <view class="field">
+        <text class="label">{{texts.email}}</text>
+        <input value="{{email}}" bindinput="onEmailInput" disabled="{{signingIn}}" />
+      </view>
+      <view class="field">
+        <text class="label">{{texts.password}}</text>
+        <input value="{{password}}" password bindinput="onPasswordInput" disabled="{{signingIn}}" />
+      </view>
+      <button bindtap="signIn" loading="{{signingIn}}" disabled="{{signingIn || !baseUrl || !email || !password}}">{{texts.signIn}}</button>
+    </block>
+    <button wx:else bindtap="signOut">{{texts.signOut}}</button>
   </view>
 </view>

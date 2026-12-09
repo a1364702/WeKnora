@@ -75,6 +75,7 @@ type qaRequestContext struct {
 	summaryModelID        string
 	reasoningEffort       string
 	localBrowserEnabled   bool
+	workspace             *workspaceExecution
 	webSearchEnabled      bool
 	mentionedItems        types.MentionedItems
 	effectiveTenantID     uint64                   // when using shared agent, tenant ID for model/KB/MCP resolution; 0 = use context tenant
@@ -272,12 +273,6 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		request.Images[i].Caption = ""
 	}
 
-	// Log request details
-	if requestJSON, err := json.Marshal(request); err == nil {
-		logger.Infof(ctx, "[%s] Request: session_id=%s, request=%s",
-			logPrefix, sessionID, secutils.SanitizeForLog(secutils.CompactImageDataURLForLog(string(requestJSON))))
-	}
-
 	// Get session. QA writes new messages into the session, so use the strict
 	// owner scope: a tenant admin may read an API-key session but must not be
 	// able to post messages to it (which would otherwise fail later at message
@@ -289,6 +284,21 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	}
 	if session.Kind == types.SessionKindAutomation {
 		return nil, nil, errors.NewForbiddenError("automation conversations do not accept manual messages")
+	}
+	workspace, err := resolveWorkspaceExecution(ctx, session, &request)
+	if err != nil {
+		return nil, nil, err
+	}
+	if workspace != nil {
+		return &qaRequestContext{
+			ctx: ctx, c: c, sessionID: sessionID, requestID: requestID, receivedAt: receivedAt,
+			query: request.Query, userInput: request.Query, session: session, workspace: workspace,
+			channel: request.Channel, resourceRewriter: resourceRewriter,
+		}, &request, nil
+	}
+	if requestJSON, err := json.Marshal(request); err == nil {
+		logger.Infof(ctx, "[%s] Request: session_id=%s, request=%s",
+			logPrefix, sessionID, secutils.SanitizeForLog(secutils.CompactImageDataURLForLog(string(requestJSON))))
 	}
 
 	// Get custom agent if agent_id is provided. Backend resolves shared agent from share relation (no client-provided tenant).
@@ -862,7 +872,8 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 			h.messageService, h.streamManager,
 		)
 		reqCtx.steerSink = streamCtx.steerSink
-
+	}
+	if (mode == qaModeAgent && reqCtx.customAgent != nil) || mode == qaModeWorkspace {
 		if err := h.streamManager.SetLiveRun(
 			logger.CloneContext(baseCtx), reqCtx.sessionID,
 			reqCtx.assistantMessage.ID, reqCtx.requestID,
@@ -893,7 +904,14 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 	}
 
 	// Setup stop event handler
-	h.setupStopEventHandler(eventBus, reqCtx.sessionID, reqCtx.session.TenantID, reqCtx.assistantMessage, cancel)
+	if mode == qaModeWorkspace {
+		eventBus.On(event.EventStop, func(context.Context, event.Event) error {
+			cancel()
+			return nil
+		})
+	} else {
+		h.setupStopEventHandler(eventBus, reqCtx.sessionID, reqCtx.session.TenantID, reqCtx.assistantMessage, cancel)
+	}
 
 	// Watch for stop events independently of the client SSE connection so a
 	// user-requested stop reliably cancels generation even when the client
@@ -907,8 +925,15 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 	h.startStopWatcher(logger.CloneContext(baseCtx), reqCtx.sessionID, reqCtx.assistantMessage.ID, eventBus)
 
 	// Setup stream handler
-	streamCtx.streamHandler = h.setupStreamHandler(asyncCtx, reqCtx.sessionID, reqCtx.assistantMessage.ID,
-		reqCtx.requestID, reqCtx.session.TenantID, reqCtx.receivedAt, reqCtx.assistantMessage, eventBus)
+	if mode == qaModeWorkspace {
+		streamCtx.streamHandler = NewAgentStreamHandler(asyncCtx, reqCtx.sessionID, reqCtx.assistantMessage.ID,
+			reqCtx.requestID, reqCtx.session.TenantID, reqCtx.receivedAt, reqCtx.assistantMessage, h.streamManager,
+			eventBus, nil, nil, nil)
+		streamCtx.streamHandler.Subscribe()
+	} else {
+		streamCtx.streamHandler = h.setupStreamHandler(asyncCtx, reqCtx.sessionID, reqCtx.assistantMessage.ID,
+			reqCtx.requestID, reqCtx.session.TenantID, reqCtx.receivedAt, reqCtx.assistantMessage, eventBus)
+	}
 
 	// Generate title if needed
 	if generateTitle && reqCtx.session.Title == "" {
@@ -1167,6 +1192,10 @@ func (h *Handler) KnowledgeQA(c *gin.Context) {
 		c.Error(err)
 		return
 	}
+	if reqCtx.workspace != nil {
+		h.executeWorkspaceQA(reqCtx)
+		return
+	}
 
 	// Execute normal mode QA, generate title unless disabled
 	if request.LocalBrowserEnabled {
@@ -1195,6 +1224,10 @@ func (h *Handler) AgentQA(c *gin.Context) {
 	reqCtx, request, err := h.parseQARequest(c, "AgentQA")
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if reqCtx.workspace != nil {
+		h.executeWorkspaceQA(reqCtx)
 		return
 	}
 
@@ -1239,8 +1272,9 @@ func (h *Handler) AgentQA(c *gin.Context) {
 type qaMode int
 
 const (
-	qaModeNormal qaMode = iota // KnowledgeQA pipeline (RAG / pure chat)
-	qaModeAgent                // Agent engine with tool calling
+	qaModeNormal    qaMode = iota // KnowledgeQA pipeline (RAG / pure chat)
+	qaModeAgent                   // Agent engine with tool calling
+	qaModeWorkspace               // 只同步选定执行端的消息和事件，不启动服务端 Agent。
 )
 
 // persistTurnMessages writes the user and assistant rows for this turn.
@@ -1413,7 +1447,7 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		go h.persistLastRequestState(ctx, reqCtx, mode)
 	}
 
-	if mode == qaModeAgent {
+	if mode == qaModeAgent || (reqCtx.c != nil && reqCtx.session.Kind == "" && h.workspaceTurns != nil) {
 		if err := h.rejectIfOtherAgentRunLive(ctx, reqCtx); err != nil {
 			if reqCtx.c != nil && !reqCtx.skipSSE {
 				_ = reqCtx.c.Error(err)

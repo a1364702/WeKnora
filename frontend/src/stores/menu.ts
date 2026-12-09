@@ -46,6 +46,7 @@ export const useMenuStore = defineStore('menuStore', () => {
 
   const isFirstSession = ref(false)
   const firstQuery = ref('')
+  const firstExecution = ref<import('@/api/chat').ChatExecution>()
   const firstMentionedItems = ref<any[]>([])
   const firstModelId = ref('')
   const firstImageFiles = ref<any[]>([])
@@ -139,13 +140,14 @@ export const useMenuStore = defineStore('menuStore', () => {
     isFirstSession.value = payload
   }
 
-  const changeFirstQuery = (payload: string, mentionedItems: any[] = [], modelId: string = '', imageFiles: any[] = [], attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null) => {
+  const changeFirstQuery = (payload: string, mentionedItems: any[] = [], modelId: string = '', imageFiles: any[] = [], attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null, execution?: import('@/api/chat').ChatExecution) => {
     firstQuery.value = payload
     firstMentionedItems.value = mentionedItems
     firstModelId.value = modelId
     firstImageFiles.value = imageFiles
     firstAttachmentFiles.value = attachmentFiles
     firstQuestionOrigin.value = questionOrigin
+    firstExecution.value = execution
   }
 
   const setPrefillQuery = (q: string) => {
@@ -163,6 +165,7 @@ export const useMenuStore = defineStore('menuStore', () => {
     visibleMenuArr,
     isFirstSession,
     firstQuery,
+    firstExecution,
     firstMentionedItems,
     firstModelId,
     firstImageFiles,

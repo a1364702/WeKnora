@@ -542,6 +542,8 @@ type Message struct {
 	// ExecutionContext stores the non-secret per-turn scope required to safely
 	// generate contextual follow-up questions after the main stream completes.
 	ExecutionContext MessageExecutionContext `json:"-" gorm:"type:jsonb;column:execution_context"`
+	// WorkspaceTarget 为客户端标识设备回合，不公开设备凭据或内部执行配置。
+	WorkspaceTarget string `json:"workspace_target,omitempty" gorm:"-"`
 	// KnowledgeID links this message to a Knowledge entry in the chat history knowledge base
 	// Used for vector search indexing: when set, the message content has been indexed as a Knowledge passage
 	KnowledgeID string `json:"knowledge_id,omitempty" gorm:"type:varchar(36);index"`
@@ -572,6 +574,8 @@ type Message struct {
 // MessageExecutionContext is a message-level snapshot of the non-secret
 // request state used by derived experiences such as follow-up suggestions.
 type MessageExecutionContext struct {
+	// WorkspaceTarget 记录实际的设备模式，不读取可能在运行中改变的会话偏好。
+	WorkspaceTarget       string                    `json:"workspace_target,omitempty"`
 	AgentConfigHash       string                    `json:"agent_config_hash,omitempty"`
 	QuestionSuggestions   *QuestionSuggestionConfig `json:"question_suggestions,omitempty"`
 	KnowledgeBaseIDs      []string                  `json:"knowledge_base_ids,omitempty"`

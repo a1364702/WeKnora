@@ -702,8 +702,9 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewFAQHandler))
 	must(container.Provide(handler.NewTagHandler))
 	must(container.Provide(session.NewHandler))
-	must(container.Invoke(func(h *session.Handler, files *service.ProjectFileService) {
+	must(container.Invoke(func(h *session.Handler, files *service.ProjectFileService, relay *desktopdevice.Handler) {
 		h.WithProjectFiles(files)
+		h.WithWorkspaceTurns(relay)
 	}))
 	must(container.Provide(handler.NewMessageHandler))
 	must(container.Provide(handler.NewMessageSuggestionHandler))

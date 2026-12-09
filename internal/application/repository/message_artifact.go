@@ -267,13 +267,20 @@ func (r *messageRepository) ListArtifactLibrary(
 	)
 	where = append(where, "s.tenant_id = ?", "s.kind = ''", "s.deleted_at IS NULL", "ma.deleted_at IS NULL")
 	args = append(args, q.TenantID)
-	if q.UserID != "" {
-		where = append(where, "(s.user_id = ? OR s.user_id IS NULL OR s.user_id = '')")
-		args = append(args, q.UserID)
+	if q.ProjectID != "" {
+		// 先按项目与会话的实际归属过滤，再排名、统计和分页。
+		where = append(where, OrdinaryProjectSessionSQL("s"), "s.project_id = ?", "s.user_id = ? AND s.user_id <> ''",
+			"EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.tenant_id = s.tenant_id AND p.user_id = s.user_id)")
+		args = append(args, q.ProjectID, q.UserID)
+	} else {
+		if q.UserID != "" {
+			where = append(where, "(s.user_id = ? OR s.user_id IS NULL OR s.user_id = '')")
+			args = append(args, q.UserID)
+		}
+		where = append(where, "(s.description IS NULL OR s.description NOT LIKE ?)", webSessionPredicate)
+		args = append(args, types.SkillMaintenanceSessionMarker+"%")
+		args = append(args, webSessionPredicateArgs()...)
 	}
-	where = append(where, "(s.description IS NULL OR s.description NOT LIKE ?)", webSessionPredicate)
-	args = append(args, types.SkillMaintenanceSessionMarker+"%")
-	args = append(args, webSessionPredicateArgs()...)
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		where = append(where, "LOWER(ma.file_name) LIKE LOWER(?) ESCAPE ?")
 		args = append(args, "%"+escapeLikeKeyword(kw)+"%", likeEscapeChar)
@@ -296,7 +303,7 @@ func (r *messageRepository) ListArtifactLibrary(
 				ORDER BY ma.url
 			) AS url_rank
 		FROM message_artifacts ma
-		JOIN messages m ON m.id = ma.message_id AND m.deleted_at IS NULL
+		JOIN messages m ON m.id = ma.message_id AND m.session_id = ma.session_id AND m.deleted_at IS NULL
 		JOIN sessions s ON s.id = ma.session_id
 		LEFT JOIN im_channel_sessions ics ON ics.session_id = s.id
 		WHERE ` + strings.Join(where, " AND ")

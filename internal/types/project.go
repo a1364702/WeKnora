@@ -28,4 +28,18 @@ type Project struct {
 	Name string `json:"name" gorm:"type:varchar(255);not null"`
 	// StorageMode 记录用户选择将文件放在云端或本机。
 	StorageMode string `json:"storage_mode" gorm:"type:varchar(8);not null"`
+	// ToolPreferences 是项目会话在 Agent 配置之上使用的筛选条件。
+	ToolPreferences ProjectToolPreferences `json:"tool_preferences" gorm:"serializer:json;type:text;not null;default:'{}'"`
+}
+
+// ProjectToolPreferences 只收窄已授权的工具。nil 表示沿用 Agent 配置，空数组表示禁用该类工具。
+type ProjectToolPreferences struct {
+	SkillNames    []string `json:"skill_names"`
+	MCPServiceIDs []string `json:"mcp_service_ids"`
+}
+
+// ProjectUpdate 描述可独立修改的项目字段；非 nil 的 ToolPreferences 替换整组偏好。
+type ProjectUpdate struct {
+	Name            *string                 `json:"name"`
+	ToolPreferences *ProjectToolPreferences `json:"tool_preferences"`
 }

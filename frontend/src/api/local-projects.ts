@@ -37,6 +37,7 @@ export interface LocalProjectTask {
   path: string
   /** 预期的执行设备；必须与服务端当前项目绑定一致。 */
   device_id: string
+  directory_id?: string
 }
 
 const projectURL = (id: string) => `/api/v1/local-projects/${encodeURIComponent(id)}`

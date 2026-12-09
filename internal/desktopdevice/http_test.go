@@ -3,7 +3,9 @@
 package desktopdevice
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -74,6 +76,15 @@ func testDeviceLifecycle(t *testing.T, dialector gorm.Dialector, migrationsDir, 
 			(8, 'alice', 'owner', 'active', NULL), (7, 'bob', 'admin', 'active', NULL);`).Error)
 	testMigration(t, db, migrationsDir, migration+".up")
 	readMigration, scopedMigration := setupProjectReads(t, db, migrationsDir)
+	require.NoError(t, db.Exec(`CREATE TABLE messages (id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(36) NOT NULL,
+		role VARCHAR(50) NOT NULL, is_completed BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP)`).Error)
+	directoryMigration, workspaceMigration, turnMigration := "000156_project_directories", "000157_project_workspace", "000158_device_turns"
+	if migrationsDir == "sqlite" {
+		directoryMigration, workspaceMigration, turnMigration = "000071_project_directories", "000072_project_workspace", "000073_device_turns"
+	}
+	testMigration(t, db, migrationsDir, directoryMigration+".up")
+	testMigration(t, db, migrationsDir, workspaceMigration+".up")
+	testMigration(t, db, migrationsDir, turnMigration+".up")
 	require.NoError(t, db.Exec(`INSERT INTO auth_tokens (id, user_id, token, token_type, expires_at) VALUES
 		('alice-token', 'alice', 'alice-web', 'access_token', ?), ('bob-token', 'bob', 'bob-web', 'access_token', ?),
 		('other-token', 'alice', 'alice-workspace-8', 'access_token', ?)`,
@@ -81,7 +92,6 @@ func testDeviceLifecycle(t *testing.T, dialector gorm.Dialector, migrationsDir, 
 
 	handler := NewHandler(db)
 	engine := gin.New()
-	engine.POST("/devices/pair", handler.Pair)
 	engine.POST("/devices/heartbeat", handler.Heartbeat)
 	engine.POST("/devices/disconnect", handler.Disconnect)
 	// 这里直接设入网页登录中间件的身份，单独验证设备边界与数据库状态。
@@ -109,7 +119,6 @@ func testDeviceLifecycle(t *testing.T, dialector gorm.Dialector, migrationsDir, 
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	})
-	web.POST("/pairings", handler.Issue)
 	web.POST("/register", handler.Register)
 	web.GET("", handler.List)
 	web.DELETE("/:id", handler.Revoke)
@@ -130,16 +139,6 @@ func testDeviceLifecycle(t *testing.T, dialector gorm.Dialector, migrationsDir, 
 		t.Helper()
 		require.Equal(t, status, response.Code, response.Body.String())
 	}
-	issue := func() pairing {
-		response := call("POST", "/pairings", "alice-web", "")
-		expect(response, 201)
-		require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-		var result struct{ Data pairing }
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-		require.WithinDuration(t, time.Now().Add(pairingTTL), result.Data.ExpiresAt, 5*time.Second)
-		return result.Data
-	}
-	pairBody := func(code string) string { return `{"code":"` + code + `","name":"  Desktop  "}` }
 	list := func(auth string) []Device {
 		response := call("GET", "", auth, "")
 		expect(response, 200)
@@ -152,82 +151,6 @@ func testDeviceLifecycle(t *testing.T, dialector gorm.Dialector, migrationsDir, 
 		require.NotNil(t, result.Data)
 		return result.Data
 	}
-	expect(call("POST", "/pairings", "", ""), 401)
-	expect(call("POST", "/pairings", "api-key", ""), 403)
-	expect(call("POST", "/pairings", "internal", ""), 403)
-	old := issue()
-	code := issue()
-	expect(call("POST", "/pair", "", pairBody(old.Code)), 401)
-	require.NoError(t, db.Exec("UPDATE desktop_device_pairings SET expires_at = ?", time.Now().UTC().Add(-time.Second)).Error)
-	expect(call("POST", "/pair", "", pairBody(code.Code)), 401)
-	code = issue()
-	require.NoError(t, db.Exec("UPDATE tenant_members SET status = 'suspended' WHERE tenant_id = 7 AND user_id = 'alice'").Error)
-	expect(call("POST", "/pair", "", pairBody(code.Code)), 401)
-	expect(call("POST", "/pairings", "alice-web", ""), 403)
-	require.NoError(t, db.Exec("UPDATE tenant_members SET status = 'active' WHERE tenant_id = 7 AND user_id = 'alice'").Error)
-	code = issue()
-	expect(call("POST", "/pair", "", `{"code":"`+code.Code+`","name":"Desktop","tenant_id":8}`), 400)
-	responses := make(chan *httptest.ResponseRecorder, 2)
-	for range 2 {
-		go func() { responses <- call("POST", "/pair", "", pairBody(code.Code)) }()
-	}
-	first, second := <-responses, <-responses
-	if first.Code == 401 {
-		first, second = second, first
-	}
-	expect(first, 201)
-	expect(second, 401)
-	require.Equal(t, "no-store", first.Header().Get("Cache-Control"))
-	var pairResult struct{ Data pairedDevice }
-	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &pairResult))
-	device, credential := pairResult.Data.Device, pairResult.Data.Credential
-	require.True(t, isDeviceCredential(credential))
-	require.Equal(t, "Desktop", device.Name)
-	require.Nil(t, device.LastSeenAt)
-	require.False(t, device.Online)
-	var savedDigest string
-	require.NoError(t, db.Raw("SELECT credential_digest FROM desktop_devices").Scan(&savedDigest).Error)
-	require.Equal(t, secretDigest(credential), savedDigest)
-	require.Empty(t, list("bob-web"))
-	require.Empty(t, list("alice-workspace-8"))
-	require.Equal(t, device.ID, list("alice-web")[0].ID)
-
-	expect(call("GET", "", credential, ""), 401)
-	expect(call("POST", "/register", "alice-web", `{"name":"Desktop","device_id":"`+device.ID+`"}`), 404)
-	expect(call("POST", "/disconnect", credential, ""), 401)
-	expect(call("POST", "/heartbeat", "alice-web", `{"sequence":1}`), 401)
-	expect(call("POST", "/heartbeat", "api-key", `{"sequence":1}`), 401)
-	expect(call("POST", "/heartbeat", credential, `{"sequence":0}`), 400)
-	expect(call("POST", "/heartbeat", credential, `{"sequence":1}`), 204)
-	require.True(t, list("alice-web")[0].Online)
-	require.NoError(t, db.Exec("UPDATE desktop_devices SET last_seen_at = ?", time.Now().UTC().Add(-2*onlineTTL)).Error)
-	response := call("POST", "/heartbeat", credential, `{"sequence":1}`)
-	expect(response, 409)
-	require.JSONEq(t, `{"error":"heartbeat sequence already passed","data":{"last_sequence":1}}`, response.Body.String())
-	require.False(t, list("alice-web")[0].Online)
-	expect(call("POST", "/heartbeat", credential, `{"sequence":2}`), 204)
-
-	require.NoError(t, db.Exec("UPDATE users SET is_active = FALSE WHERE id = 'alice'").Error)
-	expect(call("POST", "/heartbeat", credential, `{"sequence":3}`), 401)
-	require.NoError(t, db.Exec("UPDATE users SET is_active = TRUE WHERE id = 'alice'").Error)
-	require.NoError(t, db.Exec("UPDATE tenants SET status = 'disabled' WHERE id = 7").Error)
-	expect(call("POST", "/heartbeat", credential, `{"sequence":3}`), 401)
-	require.NoError(t, db.Exec("UPDATE tenants SET status = 'active' WHERE id = 7").Error)
-	require.NoError(t, db.Exec("UPDATE tenant_members SET role = 'viewer' WHERE tenant_id = 7 AND user_id = 'alice'").Error)
-	expect(call("POST", "/pairings", "alice-web", ""), 403)
-	expect(call("POST", "/heartbeat", credential, `{"sequence":3}`), 401)
-	require.False(t, list("alice-web")[0].Online)
-
-	expect(call("DELETE", "/"+device.ID, "bob-web", ""), 404)
-	expect(call("DELETE", "/"+device.ID, "alice-workspace-8", ""), 404)
-	expect(call("DELETE", "/"+device.ID, "alice-web", ""), 204)
-	revoked := list("alice-web")[0]
-	require.NotNil(t, revoked.RevokedAt)
-	require.False(t, revoked.Online)
-	expect(call("DELETE", "/"+device.ID, "alice-web", ""), 204)
-	require.True(t, revoked.RevokedAt.Equal(*list("alice-web")[0].RevokedAt))
-	require.NoError(t, db.Exec("UPDATE tenant_members SET role = 'owner' WHERE tenant_id = 7 AND user_id = 'alice'").Error)
-	expect(call("POST", "/heartbeat", credential, `{"sequence":3}`), 401)
 	t.Run("AuthenticatedRegistration", func(t *testing.T) {
 		registerBody := `{"name":"  Windows client  "}`
 		expect(call("POST", "/register", "", registerBody), 401)
@@ -264,11 +187,23 @@ func testDeviceLifecycle(t *testing.T, dialector gorm.Dialector, migrationsDir, 
 		require.Empty(t, list("alice-workspace-8"))
 		expect(call("GET", "", initial.Credential, ""), 401)
 		expect(call("POST", "/register", initial.Credential, registerBody), 401)
+		expect(call("POST", "/heartbeat", "alice-web", `{"sequence":1}`), 401)
+		expect(call("POST", "/heartbeat", "api-key", `{"sequence":1}`), 401)
+		expect(call("POST", "/heartbeat", initial.Credential, `{"sequence":0}`), 400)
 		expect(call("POST", "/heartbeat", initial.Credential, `{"sequence":1}`), 204)
 		t.Run("AtomicFolderProject", func(t *testing.T) {
 			testAtomicFolderProject(t, db, initial.Credential, initial.Device.ID)
 		})
-		expect(call("POST", "/heartbeat", initial.Credential, `{"sequence":1}`), 409)
+		response := call("POST", "/heartbeat", initial.Credential, `{"sequence":1}`)
+		expect(response, 409)
+		require.JSONEq(t, `{"error":"heartbeat sequence already passed","data":{"last_sequence":1}}`, response.Body.String())
+		require.NoError(t, db.Exec("UPDATE tenants SET status = 'disabled' WHERE id = 7").Error)
+		expect(call("POST", "/heartbeat", initial.Credential, `{"sequence":2}`), 401)
+		require.NoError(t, db.Exec("UPDATE tenants SET status = 'active' WHERE id = 7").Error)
+		require.NoError(t, db.Exec("UPDATE tenant_members SET role = 'viewer' WHERE tenant_id = 7 AND user_id = 'alice'").Error)
+		expect(call("POST", "/heartbeat", initial.Credential, `{"sequence":2}`), 401)
+		require.False(t, list("alice-web")[0].Online)
+		require.NoError(t, db.Exec("UPDATE tenant_members SET role = 'owner' WHERE tenant_id = 7 AND user_id = 'alice'").Error)
 		require.NoError(t, db.Exec("UPDATE desktop_devices SET last_seen_at = ? WHERE id = ?", time.Now().UTC().Add(-2*onlineTTL), initial.Device.ID).Error)
 		require.False(t, list("alice-web")[0].Online)
 		expect(call("POST", "/heartbeat", initial.Credential, `{"sequence":2}`), 401)
@@ -291,13 +226,39 @@ func testDeviceLifecycle(t *testing.T, dialector gorm.Dialector, migrationsDir, 
 
 		reconnected := register(resumeBody)
 		require.Equal(t, initial.Device.ID, reconnected.Device.ID)
+		expect(call("DELETE", "/"+reconnected.Device.ID, "bob-web", ""), 404)
+		expect(call("DELETE", "/"+reconnected.Device.ID, "alice-workspace-8", ""), 404)
 		expect(call("DELETE", "/"+reconnected.Device.ID, "alice-web", ""), 204)
+		revoked := list("alice-web")[0]
+		require.NotNil(t, revoked.RevokedAt)
+		require.False(t, revoked.Online)
+		expect(call("DELETE", "/"+reconnected.Device.ID, "alice-web", ""), 204)
+		require.True(t, revoked.RevokedAt.Equal(*list("alice-web")[0].RevokedAt))
 		expect(call("POST", "/heartbeat", reconnected.Credential, `{"sequence":1}`), 401)
 		expect(call("POST", "/register", "alice-web", resumeBody), 404)
 	})
-	if !t.Run("LocalProjectReads", func(t *testing.T) { testLocalProjectReads(t, db, migrationsDir, readMigration, scopedMigration) }) {
+	t.Run("LegacyDeviceRetired", func(t *testing.T) {
+		id := uuid.NewString()
+		credential := "wd1_" + strings.Repeat("a", 43)
+		now := time.Now().UTC()
+		require.NoError(t, db.Exec(`INSERT INTO desktop_devices (id, tenant_id, user_id, name, credential_digest, created_at, last_seen_at)
+			VALUES (?, 7, 'alice', 'Legacy desktop', ?, ?, ?)`, id, fmt.Sprintf("%x", sha256.Sum256([]byte(credential))), now, now).Error)
+		expect(call("POST", "/heartbeat", credential, `{"sequence":1}`), 401)
+		expect(call("POST", "/disconnect", credential, ""), 401)
+		expect(call("POST", "/register", "alice-web", `{"name":"Desktop","device_id":"`+id+`"}`), 404)
+		devices := list("alice-web")
+		require.Len(t, devices, 2)
+		require.Equal(t, id, devices[0].ID)
+		require.False(t, devices[0].Online)
+		expect(call("DELETE", "/"+id, "alice-web", ""), 204)
+	})
+	t.Run("TurnRelay", func(t *testing.T) { testTurnRelay(t, db) })
+	if !t.Run("LocalProjectReads", func(t *testing.T) {
+		testLocalProjectReads(t, db, migrationsDir, readMigration, scopedMigration, directoryMigration)
+	}) {
 		return
 	}
+	testMigration(t, db, migrationsDir, turnMigration+".down")
 	testMigration(t, db, migrationsDir, migration+".down")
 	require.False(t, db.Migrator().HasTable("desktop_devices"))
 	require.False(t, db.Migrator().HasTable("desktop_device_pairings"))

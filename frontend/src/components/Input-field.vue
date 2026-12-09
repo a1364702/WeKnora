@@ -322,7 +322,7 @@ const isKnowledgeBaseDisabledByAgent = computed(() => {
 });
 const isMentionDisabled = computed(() => {
   // The host pins the scope; @-mentions would edit the main chat's selection.
-  if (props.embeddedMode) return true;
+  if (props.embeddedMode || props.deviceExecution) return true;
   if (settingsStore.isAgentStreamMode && isKnowledgeBaseDisabledByAgent.value) {
     return agentMCPSelectionMode.value === 'none' && agentSkillsSelectionMode.value === 'none';
   }
@@ -649,6 +649,10 @@ const props = defineProps({
     required: false
   },
   composerLocked: {
+    type: Boolean,
+    default: false
+  },
+  deviceExecution: {
     type: Boolean,
     default: false
   },
@@ -1849,7 +1853,7 @@ const focusInput = async () => {
 
 const onInput = (val: string | InputEvent) => {
   // 如果正在输入法组合中，不处理搜索逻辑，等待 compositionend
-  if (isComposing.value) return;
+  if (isComposing.value || props.deviceExecution) return;
 
   // TDesign t-textarea passes the value directly, not an event
   const inputVal = typeof val === 'string' ? val : query.value;
@@ -2334,6 +2338,16 @@ const createSession = async (
     void focusInput();
     return;
   }
+  if (props.deviceExecution) {
+    if (uploadedAttachments.value.length || uploadedImages.value.length) {
+      MessagePlugin.warning(t('projects.execution.textOnly'));
+      return;
+    }
+    emit('send-msg', val, '', [], [], [], options);
+    clearvalue();
+    void focusInput();
+    return;
+  }
   // Only block while the file is still uploading (no document ID yet). Once
   // uploaded, sending is allowed even if parsing is still in progress: the
   // backend shows a "parsing attachment" step on the timeline and waits.
@@ -2387,6 +2401,7 @@ const createSession = async (
     }
     actualAgent = builtin || agentToCheck;
   }
+  if (props.deviceExecution || props.composerLocked) return;
   const isAgentMode = actualAgent.config?.agent_mode === 'smart-reasoning';
   const { keys: notReadyKeys, labels: notReadyReasons } = collectAgentNotReadyReasons(
     actualAgent,
@@ -2727,7 +2742,10 @@ const onPaste = (e: ClipboardEvent) => {
       if (file) imageFiles.push(file);
     }
   }
-  if (imageFiles.length > 0 && isImageUploadEnabledByAgent.value) {
+  if (imageFiles.length > 0 && props.deviceExecution) {
+    if (!e.clipboardData?.getData('text/plain')) e.preventDefault();
+    MessagePlugin.warning(t('projects.execution.textOnly'));
+  } else if (imageFiles.length > 0 && isImageUploadEnabledByAgent.value) {
     e.preventDefault();
     addImageFiles(imageFiles);
   }
@@ -2737,6 +2755,10 @@ const onDrop = (e: DragEvent) => {
   e.preventDefault();
   const files = e.dataTransfer?.files;
   if (!files || files.length === 0) return;
+  if (props.deviceExecution) {
+    MessagePlugin.warning(t('projects.execution.textOnly'));
+    return;
+  }
   handleDroppedFiles(Array.from(files));
 };
 
@@ -2958,7 +2980,6 @@ onBeforeRouteUpdate((to, from, next) => {
 
 defineExpose({
   focusInput,
-  handleStop,
   getComposerModelId: () => composerModelId.value,
   triggerSend(text: string, options: SendMessageOptions = {}) {
     if (!text.trim()) return;
@@ -3022,9 +3043,9 @@ defineExpose({
         @update:files="uploadedAttachments = $event" />
 
       <!-- 选中的知识库和文件标签（显示在输入框内顶部） -->
-      <div v-if="$slots.chips || (!embeddedMode && allSelectedItems.length > 0)" class="selected-tags-inline">
+      <div v-if="$slots.chips || (!embeddedMode && !deviceExecution && allSelectedItems.length > 0)" class="selected-tags-inline">
         <slot name="chips" />
-        <span v-for="item in (embeddedMode ? [] : allSelectedItems)" :key="`${item.type}:${item.id}`" class="mention-chip" :class="[
+        <span v-for="item in (embeddedMode || deviceExecution ? [] : allSelectedItems)" :key="`${item.type}:${item.id}`" class="mention-chip" :class="[
           getMentionChipClass(item),
           { 'mention-chip--agent': item.isAgentConfigured }
         ]">
@@ -3054,7 +3075,7 @@ defineExpose({
         <!-- 左侧控制按钮 -->
         <div class="control-left">
           <!-- 嵌入时宿主已定好 agent/KB，只保留模型选择 -->
-          <template v-if="!embeddedMode">
+          <template v-if="!embeddedMode && !deviceExecution">
           <!-- Agent 模式切换按钮 -->
           <div ref="agentModeButtonRef" class="control-btn agent-mode-btn" :class="{
             'is-normal': !isCustomAgent && !isAgentEnabled,
@@ -3223,14 +3244,13 @@ defineExpose({
               </svg>
             </div>
           </t-tooltip>
-          <slot name="background-work" />
           </template>
-          <slot v-if="embeddedMode" name="background-work" />
+          <slot name="background-work" />
 
           <slot name="controls" />
 
           <!-- 模型显示 -->
-          <t-tooltip :content="modelTriggerTooltip" :disabled="!modelTriggerTooltip">
+          <t-tooltip v-if="!deviceExecution" :content="modelTriggerTooltip" :disabled="!modelTriggerTooltip">
             <div class="model-display" :class="{ 'agent-controlled': isModelLockedByAgent }">
               <div ref="modelButtonRef" class="model-selector-trigger" @click.stop="toggleModelSelector">
                 <span class="model-selector-name">
@@ -3252,7 +3272,7 @@ defineExpose({
               </div>
             </div>
           </t-tooltip>
-          <t-popup v-if="!embeddedMode && reasoningLevels.length > 0" v-model:visible="showReasoningSelector"
+          <t-popup v-if="!embeddedMode && !deviceExecution && reasoningLevels.length > 0" v-model:visible="showReasoningSelector"
             trigger="click" placement="top-right" :disabled="composerLocked"
             :overlay-inner-style="{ padding: '4px', borderRadius: 'var(--app-radius-lg)' }"
             @visible-change="handleReasoningVisibleChange">
@@ -3283,7 +3303,7 @@ defineExpose({
         </div>
 
         <Teleport to="body">
-          <div v-if="showModelSelector" class="model-selector-overlay" @click="closeModelSelector">
+          <div v-if="!deviceExecution && showModelSelector" class="model-selector-overlay" @click="closeModelSelector">
             <div class="model-selector-dropdown" :style="modelDropdownStyle" @click.stop>
               <div class="model-selector-header">
                 <span>{{ $t('conversationSettings.models.chatGroupLabel') }}</span>
@@ -3352,7 +3372,7 @@ defineExpose({
 
     <!-- Mention Selector -->
     <Teleport to="body">
-      <MentionSelector ref="mentionSelectorRef" :visible="showMention" :style="mentionStyle" :items="mentionItems" :hasMore="mentionHasMore"
+      <MentionSelector ref="mentionSelectorRef" :visible="showMention && !deviceExecution" :style="mentionStyle" :items="mentionItems" :hasMore="mentionHasMore"
         :loading="mentionLoading" :emptyHint="mentionEmptyHint" :query="mentionQuery" :searchable="isMentionTriggeredByButton"
         :group-counts="mentionGroupCounts" v-model:activeIndex="mentionActiveIndex"
         :browser-knowledge-bases="mentionBrowserKbs" :browser-context="mentionBrowserContext"

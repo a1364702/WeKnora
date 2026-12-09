@@ -56,15 +56,15 @@ func (handler *Handler) CreateFolderProject(ctx *gin.Context) {
 	})
 }
 
-// BindProject 绑定当前设备。登录设备在本机持久授权后提交绑定代次；旧客户端请求仍返回 204。
+// BindProject 绑定当前设备，只接受本机持久授权的绑定代次。
 func (h *Handler) BindProject(c *gin.Context) {
 	credential, ok := deviceCredential(c)
 	if !ok {
 		return
 	}
 	var input struct {
-		ProjectID string          `json:"project_id"` // 本机已授权目录对应的项目 ID。
-		BindingID json.RawMessage `json:"binding_id"` // 登录设备提交的本机持久授权代次；缺省不协商元数据。
+		ProjectID string `json:"project_id"` // 本机已授权目录对应的项目 ID。
+		BindingID string `json:"binding_id"` // 本机持久授权代次。
 	}
 	if !decodeReadRequest(c, &input, 4<<10) {
 		return
@@ -73,22 +73,15 @@ func (h *Handler) BindProject(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var bindingID string
-	if input.BindingID != nil {
-		if json.Unmarshal(input.BindingID, &bindingID) != nil || !isCanonicalBindingID(bindingID) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid binding id"})
-			return
-		}
+	if !isCanonicalBindingID(input.BindingID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid binding id"})
+		return
 	}
-	if err := h.devices.bindProject(c.Request.Context(), credential, projectID, bindingID); err != nil {
+	if err := h.devices.bindProject(c.Request.Context(), credential, projectID, input.BindingID); err != nil {
 		deviceError(c, err)
 		return
 	}
-	if bindingID == "" {
-		c.Status(http.StatusNoContent)
-		return
-	}
-	readResponse(c, http.StatusOK, gin.H{"binding_id": bindingID})
+	readResponse(c, http.StatusOK, gin.H{"binding_id": input.BindingID})
 }
 
 func isCanonicalFolderID(value string) bool {
@@ -135,10 +128,11 @@ func (h *Handler) SubmitRead(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Path      string          `json:"path"`       // 项目相对路径；列表根目录使用 .。
-		Operation *readOperation  `json:"operation"`  // 缺省为兼容旧接口的单文件读取。
-		SessionID json.RawMessage `json:"session_id"` // 缺省仅归项目；显式值必须是当前项目的普通会话。
-		DeviceID  json.RawMessage `json:"device_id"`  // 提交时预期的设备；不匹配时不改投其他设备。
+		Path        string          `json:"path"`         // 项目相对路径；列表根目录使用 .。
+		Operation   *readOperation  `json:"operation"`    // 缺省为兼容旧接口的单文件读取。
+		SessionID   json.RawMessage `json:"session_id"`   // 缺省仅归项目；显式值必须是当前项目的普通会话。
+		DeviceID    json.RawMessage `json:"device_id"`    // 提交时预期的设备；不匹配时不改投其他设备。
+		DirectoryID json.RawMessage `json:"directory_id"` // 缺省使用当前主目录。
 	}
 	if !decodeReadRequest(c, &input, 8<<10) {
 		return
@@ -161,11 +155,16 @@ func (h *Handler) SubmitRead(c *gin.Context) {
 	if !ok {
 		return
 	}
+	directoryID, ok := optionalReadID(c, input.DirectoryID, errDirectoryNotFound)
+	if !ok {
+		return
+	}
 
 	job, err := h.devices.enqueueRead(c.Request.Context(), projectID, deviceID, projectReadJob{
-		Path:      input.Path,
-		Operation: operation,
-		SessionID: sessionID,
+		Path:        input.Path,
+		Operation:   operation,
+		SessionID:   sessionID,
+		DirectoryID: directoryID,
 	})
 	if err != nil {
 		projectJobError(c, err)
@@ -203,7 +202,7 @@ func (h *Handler) ListReads(c *gin.Context) {
 	readResponse(c, http.StatusOK, jobs)
 }
 
-// ClaimRead 一次领取一个当前设备支持的未过期任务；旧设备未声明能力时只能领取读取任务。
+// ClaimRead 一次领取一个当前设备支持的未过期任务；未声明能力时只能领取读取任务。
 func (h *Handler) ClaimRead(c *gin.Context) {
 	credential, ok := deviceCredential(c)
 	var input struct {
@@ -225,7 +224,8 @@ func (h *Handler) ClaimRead(c *gin.Context) {
 			return
 		}
 	}
-	job, err := h.devices.claimRead(c.Request.Context(), credential, input.Operations)
+	// 用能力头隔离新任务；新设备连接旧服务时，原 JSON 请求仍可解析。
+	job, err := h.devices.claimRead(c.Request.Context(), credential, input.Operations, c.GetHeader("X-WeKnora-Directory-Jobs") == "1")
 	if err != nil {
 		deviceError(c, err)
 		return

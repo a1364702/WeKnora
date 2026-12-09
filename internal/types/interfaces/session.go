@@ -16,6 +16,14 @@ type SessionService interface {
 	CreateProject(ctx context.Context, name, storageMode string) (*types.Project, error)
 	// GetOwnedProject 读取本人在当前空间下的项目，不提供管理员访问回退。
 	GetOwnedProject(ctx context.Context, projectID string) (*types.Project, error)
+	// UpdateProject 修改本人项目的名称或工具偏好。
+	UpdateProject(ctx context.Context, projectID string, update types.ProjectUpdate) (*types.Project, error)
+	// DeleteProject 移除本人项目，保留关联会话。
+	DeleteProject(ctx context.Context, projectID string) error
+	// ArchiveProjectSessions 归档本人项目中的普通网页会话，返回本次归档的数量。
+	ArchiveProjectSessions(ctx context.Context, projectID string) (int64, error)
+	// SetSessionArchived 修改本人普通网页会话的归档状态。
+	SetSessionArchived(ctx context.Context, sessionID string, archived bool) error
 	// SetSessionProject 移动本人的普通网页会话，传 nil 移出项目。
 	SetSessionProject(ctx context.Context, sessionID string, projectID *string) error
 	// CreateSession creates a session
@@ -98,6 +106,14 @@ type SessionRepository interface {
 	CreateProject(ctx context.Context, project *types.Project) error
 	// GetProject 读取指定空间和用户所属的项目。
 	GetProject(ctx context.Context, tenantID uint64, userID, projectID string) (*types.Project, error)
+	// UpdateProject 按归属修改项目资料。
+	UpdateProject(ctx context.Context, tenantID uint64, userID, projectID string, update types.ProjectUpdate) (*types.Project, error)
+	// DeleteProject 按归属移除项目并事务性解除会话关联。
+	DeleteProject(ctx context.Context, tenantID uint64, userID, projectID string) error
+	// ArchiveProjectSessions 仅标记项目中同空间、同所有者的普通网页会话。
+	ArchiveProjectSessions(ctx context.Context, tenantID uint64, userID, projectID string) (int64, error)
+	// SetSessionArchived 只修改本人普通网页会话的归档状态。
+	SetSessionArchived(ctx context.Context, tenantID uint64, userID, sessionID string, archived bool) error
 	// SetSessionProject 只修改指定空间下本人普通网页会话的项目归属。
 	SetSessionProject(ctx context.Context, tenantID uint64, userID, sessionID string, projectID *string) error
 	// Create creates a session

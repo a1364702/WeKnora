@@ -1,4 +1,4 @@
-const { getSettings, saveSettings } = require("../../utils/config");
+const { getSettings, isConfigured, sameConnection, saveSettings } = require("../../utils/config");
 const { createKnowledgeFromURL, listKnowledgeBases } = require("../../utils/request");
 const { applyNavTitle, applyTabBar, getMessages, t } = require("../../utils/i18n");
 
@@ -40,7 +40,7 @@ Page({
     texts: {},
     knowledgeTitle: "WeKnora 知识库",
     knowledgeSubtitle: "在微信中选择知识库，导入网页或提问。",
-    needsSettingsText: "请先配置 WeKnora API 地址和 API Key，再加载知识库。",
+    needsSettingsText: "请先配置 WeKnora API 地址，并登录账号或填写 API Key。",
     openSettingsText: "打开设置",
     knowledgeBaseLabel: "知识库",
     tapToSelectText: "点击选择",
@@ -92,12 +92,15 @@ Page({
       this.applyI18n();
 
       const settings = getSettings();
-      const needsSettings = !settings.baseUrl || !settings.apiKey;
-      const patch = { needsSettings };
-      if (settings.selectedKnowledgeBaseId) {
-        patch.selectedKnowledgeBaseId = settings.selectedKnowledgeBaseId;
+      const needsSettings = !isConfigured(settings);
+      if (!sameConnection(this.connection, settings)) {
+        this.connection = settings;
+        this.setData({
+          knowledgeBases: [], knowledgeBaseNames: [], selectedIndex: 0, selectedKnowledgeBaseName: "",
+          displayKnowledgeBaseName: this.data.tapToSelectText, statusMessage: "", loading: false, importing: false
+        });
       }
-      this.setData(patch);
+      this.setData({ needsSettings, selectedKnowledgeBaseId: settings.selectedKnowledgeBaseId });
 
       if (needsSettings) {
         return;
@@ -143,17 +146,18 @@ Page({
 
   async loadKnowledgeBases() {
     const settings = getSettings();
-    if (!settings.baseUrl || !settings.apiKey) {
+    if (!isConfigured(settings)) {
       this.setData({ needsSettings: true });
       return;
     }
 
     this.setData({ loading: true, statusMessage: "" });
     try {
-      const response = await listKnowledgeBases();
+      const response = await listKnowledgeBases(settings);
       const knowledgeBases = normalizeKnowledgeBases(response);
       const knowledgeBaseNames = knowledgeBases.map((item) => item.name || item.id);
       const current = getSettings();
+      if (!sameConnection(settings, current)) return;
       let selectedIndex = knowledgeBases.findIndex(
         (item) => item.id === current.selectedKnowledgeBaseId
       );
@@ -177,30 +181,35 @@ Page({
         saveSettings({ selectedKnowledgeBaseId: selected.id });
       }
     } catch (error) {
+      if (!sameConnection(settings, getSettings())) return;
       wx.showModal({
         title: t("loadFailed"),
         content: (error && error.message) || "",
         showCancel: false
       });
     } finally {
-      this.setData({ loading: false });
+      if (sameConnection(settings, getSettings())) this.setData({ loading: false });
     }
   },
 
   async importURL() {
+    const settings = getSettings();
+    if (!sameConnection(this.connection, settings)) return;
     this.setData({ importing: true });
     try {
-      await createKnowledgeFromURL(this.data.selectedKnowledgeBaseId, this.data.url.trim(), false);
+      await createKnowledgeFromURL(this.data.selectedKnowledgeBaseId, this.data.url.trim(), false, settings);
+      if (!sameConnection(settings, getSettings())) return;
       this.setData({ url: "" });
       wx.showToast({ title: t("imported"), icon: "success" });
     } catch (error) {
+      if (!sameConnection(settings, getSettings())) return;
       wx.showModal({
         title: t("importFailed"),
         content: (error && error.message) || "",
         showCancel: false
       });
     } finally {
-      this.setData({ importing: false });
+      if (sameConnection(settings, getSettings())) this.setData({ importing: false });
     }
   }
 });

@@ -10,52 +10,19 @@ import (
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/workspaceturn"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
-// Handler 提供个人设备管理、登录登记、配对和心跳接口。
+// Handler 提供个人设备管理、登录登记和心跳接口。
 type Handler struct{ devices store }
 
 // NewHandler 创建使用应用数据库的设备接口。
 func NewHandler(db *gorm.DB) *Handler { return &Handler{devices: store{db: db}} }
 
-// Issue 给当前网页用户签发配对码；同账号、同空间的新码会替换旧码。
-func (h *Handler) Issue(c *gin.Context) {
-	result, err := h.devices.issue(c.Request.Context())
-	if err != nil {
-		deviceError(c, err)
-		return
-	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusCreated, gin.H{"success": true, "data": result})
-}
-
-// Pair 用有效配对码登记设备，凭据只在这次成功响应中返回。
-func (h *Handler) Pair(c *gin.Context) {
-	var input struct {
-		Code string `json:"code"` // 网页生成的配对码。
-		Name string `json:"name"` // 设备列表显示的名称。
-	}
-	if !decodeDeviceRequest(c, &input) {
-		return
-	}
-
-	name, ok := deviceName(c, input.Name)
-	if !ok {
-		return
-	}
-	result, err := h.devices.pair(c.Request.Context(), input.Code, name)
-	if err != nil {
-		deviceError(c, err)
-		return
-	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusCreated, gin.H{"success": true, "data": result})
-}
-
-// Register 由直接登录的用户给当前空间登记设备，不需要配对码。续租可保留既有设备 ID。
+// Register 由直接登录的用户给当前空间登记设备；续租可保留既有设备 ID。
 func (h *Handler) Register(c *gin.Context) {
 	var input struct {
 		Name     string `json:"name"`      // 设备列表中的显示名称。
@@ -114,7 +81,7 @@ func (h *Handler) Revoke(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// Heartbeat 仅接受设备凭据。归属在登记或配对时固定，不读取空间切换头。
+// Heartbeat 仅接受登录登记签发的设备凭据，使用登记时的归属，不读取空间切换头。
 func (h *Handler) Heartbeat(c *gin.Context) {
 	credential, ok := deviceCredential(c)
 	if !ok {
@@ -155,6 +122,77 @@ func (h *Handler) Disconnect(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// ClaimTurn 登记已配置的执行能力；忙碌设备只刷新状态，不领取第二个任务。
+func (h *Handler) ClaimTurn(c *gin.Context) {
+	credential, ok := deviceCredential(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Kind string `json:"kind"`
+		Busy bool   `json:"busy"`
+	}
+	if !decodeDeviceRequest(c, &input) {
+		return
+	}
+	if !validExecutionKind(input.Kind) {
+		deviceError(c, errTurnPayload)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	job, err := h.devices.claimTurn(c.Request.Context(), credential, input.Kind, input.Busy)
+	if err != nil {
+		deviceError(c, err)
+		return
+	}
+	if job == nil {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": job})
+}
+
+// CheckTurn 允许执行端确认同一登记代次的任务尚未结束或被撤销。
+func (h *Handler) CheckTurn(c *gin.Context) {
+	credential, ok := deviceCredential(c)
+	if !ok {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	id := c.Param("id")
+	if !validTurnID(id) {
+		deviceError(c, errTurnUnavailable)
+		return
+	}
+	if err := h.devices.checkTurn(c.Request.Context(), credential, id); err != nil {
+		deviceError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// ReportTurn 接收执行端的有序事件，不二次执行设备已经完成的操作。
+func (h *Handler) ReportTurn(c *gin.Context) {
+	credential, ok := deviceCredential(c)
+	if !ok {
+		return
+	}
+	id := c.Param("id")
+	if !validTurnID(id) {
+		deviceError(c, errTurnUnavailable)
+		return
+	}
+	var update workspaceturn.Update
+	if !decodeDeviceRequestLimit(c, &update, 6*turnAnswerLimit+4096) {
+		return
+	}
+	if err := h.devices.reportTurn(c.Request.Context(), credential, id, update); err != nil {
+		deviceError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func deviceCredential(c *gin.Context) (string, bool) {
 	values := c.Request.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -179,7 +217,11 @@ func deviceName(c *gin.Context, name string) (string, bool) {
 }
 
 func decodeDeviceRequest(c *gin.Context, input any) bool {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+	return decodeDeviceRequestLimit(c, input, 4<<10)
+}
+
+func decodeDeviceRequestLimit(c *gin.Context, input any, limit int64) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(input) != nil || decoder.Decode(new(any)) != io.EOF {
@@ -193,11 +235,13 @@ func deviceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, errForbidden):
 		c.JSON(http.StatusForbidden, gin.H{"error": errForbidden.Error()})
-	case errors.Is(err, errNotFound), errors.Is(err, errProjectNotFound), errors.Is(err, errJobNotFound):
+	case errors.Is(err, errNotFound), errors.Is(err, errProjectNotFound), errors.Is(err, errJobNotFound), errors.Is(err, errDirectoryNotFound), errors.Is(err, errTurnUnavailable):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case errors.Is(err, errAlreadyBound), errors.Is(err, errBindingConflict), errors.Is(err, errNotBound), errors.Is(err, errQueueFull):
+	case errors.Is(err, errAlreadyBound), errors.Is(err, errBindingConflict), errors.Is(err, errNotBound), errors.Is(err, errQueueFull), errors.Is(err, errDirectoryLimit), errors.Is(err, errTurnSequence):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-	case errors.Is(err, errInvalidCode), errors.Is(err, errInvalidCredential):
+	case errors.Is(err, errTurnPayload):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, errInvalidCredential):
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 	default:
 		logger.Errorf(c.Request.Context(), "[desktop device] request failed: %v", err)

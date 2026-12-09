@@ -2,10 +2,12 @@ package session
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -53,6 +55,58 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"success": true, "data": project})
+}
+
+// UpdateProject 修改本人项目的名称或工具偏好，留空的字段不变。
+func (h *Handler) UpdateProject(c *gin.Context) {
+	var update types.ProjectUpdate
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&update); err != nil || decoder.Decode(new(any)) != io.EOF {
+		_ = c.Error(errors.NewBadRequestError("invalid project update"))
+		return
+	}
+	project, err := h.sessionService.UpdateProject(c.Request.Context(), c.Param("id"), update)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": project})
+}
+
+// DeleteProject 移除本人项目，会话及消息仍可访问。
+func (h *Handler) DeleteProject(c *gin.Context) {
+	if err := h.sessionService.DeleteProject(c.Request.Context(), c.Param("id")); err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// ArchiveProjectSessions 归档项目会话，返回本次归档的数量。
+func (h *Handler) ArchiveProjectSessions(c *gin.Context) {
+	count, err := h.sessionService.ArchiveProjectSessions(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"archived_count": count}})
+}
+
+// SetSessionArchived 设置普通网页会话的归档状态；false 恢复到默认列表。
+func (h *Handler) SetSessionArchived(c *gin.Context) {
+	var request struct {
+		Archived *bool `json:"archived"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil || request.Archived == nil {
+		_ = c.Error(errors.NewBadRequestError("archived must be a boolean"))
+		return
+	}
+	if err := h.sessionService.SetSessionArchived(c.Request.Context(), c.Param("id"), *request.Archived); err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 type setSessionProjectRequest struct {

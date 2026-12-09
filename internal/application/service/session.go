@@ -444,8 +444,8 @@ func (s *sessionService) ListSessions(
 	if !types.IsValidSessionKind(query.Kind) {
 		return nil, apperrors.NewBadRequestError("invalid session kind")
 	}
-	if query.ProjectID == "" {
-		query.TenantID = types.MustTenantIDFromContext(ctx)
+	if query.ProjectID != "" && query.Unassigned {
+		return nil, apperrors.NewBadRequestError("project_id and unassigned are mutually exclusive")
 	}
 	// API / IM / embed source filters are tenant-wide admin views over channel
 	// traffic. Gate them behind Admin+ and drop the per-user owner scope so an
@@ -459,17 +459,26 @@ func (s *sessionService) ListSessions(
 		}
 		query.TenantID = project.TenantID
 		query.UserID = project.UserID
-	} else if query.Kind == types.SessionKindAssistant {
-		query.UserID = types.SessionOwnerIDFromContext(ctx)
-	} else if types.SessionListSourceRequiresAdmin(query.Source) {
-		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
-			return nil, apperrors.NewForbiddenError(
-				"listing channel sessions requires tenant admin or owner role",
-			)
+	} else if query.Archived || query.Unassigned {
+		tenantID, userID, err := projectOwner(ctx)
+		if err != nil {
+			return nil, err
 		}
-		query.UserID = ""
-	} else if uid := types.SessionOwnerIDFromContext(ctx); uid != "" {
-		query.UserID = uid
+		query.TenantID, query.UserID = tenantID, userID
+	} else {
+		query.TenantID = types.MustTenantIDFromContext(ctx)
+		if query.Kind == types.SessionKindAssistant {
+			query.UserID = types.SessionOwnerIDFromContext(ctx)
+		} else if types.SessionListSourceRequiresAdmin(query.Source) {
+			if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+				return nil, apperrors.NewForbiddenError(
+					"listing channel sessions requires tenant admin or owner role",
+				)
+			}
+			query.UserID = ""
+		} else if uid := types.SessionOwnerIDFromContext(ctx); uid != "" {
+			query.UserID = uid
+		}
 	}
 
 	items, total, err := s.sessionRepo.QueryPaged(ctx, query)
@@ -590,7 +599,7 @@ func validateSessionExecution(session *types.Session) error {
 	}
 	if session.ExecutionDeviceID != "" {
 		id, err := uuid.Parse(session.ExecutionDeviceID)
-		if session.ExecutionTarget != "local" || err != nil || id == uuid.Nil || id.String() != session.ExecutionDeviceID {
+		if session.ExecutionTarget == "ordinary" || err != nil || id == uuid.Nil || id.String() != session.ExecutionDeviceID {
 			return apperrors.NewBadRequestError("invalid execution device ID")
 		}
 	}

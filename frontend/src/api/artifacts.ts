@@ -1,4 +1,5 @@
 import { del, get } from '@/utils/request'
+import type { ProjectRequestScope } from '@/api/projects'
 
 /**
  * One file in the artifact library: the latest version of a file a skill
@@ -23,6 +24,7 @@ export interface ArtifactLibraryItem {
 }
 
 export interface ArtifactLibraryParams {
+  projectId?: string
   keyword?: string
   /** Extensions such as ".pdf"; empty means every type. */
   fileTypes?: string[]
@@ -38,14 +40,15 @@ export interface ArtifactLibraryPage {
   page_size: number
 }
 
-export function listArtifactLibrary(params: ArtifactLibraryParams = {}) {
+export function listArtifactLibrary(params: ArtifactLibraryParams = {}, scope?: ProjectRequestScope) {
   const query: Record<string, string | number> = {}
   const keyword = params.keyword?.trim()
+  if (params.projectId) query.project_id = params.projectId
   if (keyword) query.keyword = keyword
   if (params.fileTypes?.length) query.file_types = params.fileTypes.join(',')
   if (params.page) query.page = params.page
   if (params.pageSize) query.page_size = params.pageSize
-  return get<ArtifactLibraryPage>('/api/v1/artifacts', { params: query })
+  return get<ArtifactLibraryPage>('/api/v1/artifacts', { ...scope, params: query })
 }
 
 export interface ArtifactDeleteResult {

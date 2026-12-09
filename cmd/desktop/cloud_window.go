@@ -77,10 +77,16 @@ func runCloudDesktop(server string) error {
 	go func() { _ = streamServer.Serve(listener) }()
 	defer streamServer.Close()
 
+	deviceHTTP := newDeviceHTTPClient()
+	turns := newDesktopTurnWorker(target, deviceHTTP, profile)
+	if turns != nil {
+		defer turns.worker.Close()
+	}
 	app := &CloudApp{device: &cloudDevice{
 		target:  target,
-		client:  newDeviceHTTPClient(),
+		client:  deviceHTTP,
 		profile: profile,
+		turns:   turns,
 	}}
 	return wails.Run(&options.App{
 		Title:       "WeKnora",

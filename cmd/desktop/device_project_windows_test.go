@@ -97,8 +97,8 @@ func TestWindowsProjectReadIsolation(t *testing.T) {
 		}
 	}
 	for _, path := range []string{filepath.Join(project, "outside"), filepath.Join(project, "outside", "nested")} {
-		if _, release, err := openProjectReadRoot(path); err == nil {
-			release()
+		if rejected, err := openProjectFolder(path, ""); err == nil {
+			rejected.close()
 			t.Fatal("允许把联接或联接下的目录选为授权目录")
 		}
 	}

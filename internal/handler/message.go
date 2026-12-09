@@ -237,6 +237,7 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 			sessionID, len(messages),
 		)
 		h.attachPendingPrompts(ctx, sessionID, messages)
+		projectWorkspaceTargets(messages)
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"data":    rewriter.RewriteMessagesResponse(ctx, messages),
@@ -278,10 +279,19 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 		sessionID, len(messages),
 	)
 	h.attachPendingPrompts(ctx, sessionID, messages)
+	projectWorkspaceTargets(messages)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    rewriter.RewriteMessagesResponse(ctx, messages),
 	})
+}
+
+func projectWorkspaceTargets(messages []*types.Message) {
+	for _, message := range messages {
+		if message != nil && message.Role == "assistant" {
+			message.WorkspaceTarget = message.ExecutionContext.WorkspaceTarget
+		}
+	}
 }
 
 // DeleteMessage godoc

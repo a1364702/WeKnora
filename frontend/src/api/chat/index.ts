@@ -4,6 +4,11 @@ import type { ProjectRequestScope } from '@/api/projects';
 export type SessionKind = '' | 'assistant';
 export type SessionExecutionTarget = 'ordinary' | 'local' | 'cloud';
 
+/** 本轮消息的执行位置；设备模式必须指定目标设备。 */
+export type ChatExecution =
+  | { execution_target: 'ordinary'; execution_device_id?: never }
+  | { execution_target: 'local' | 'cloud'; execution_device_id: string };
+
 export interface SessionSummary {
   id: string;
   kind: SessionKind;
@@ -11,6 +16,7 @@ export interface SessionSummary {
   created_at: string;
   updated_at: string;
   project_id?: string | null;
+  execution_target?: SessionExecutionTarget;
 }
 
 export interface CreateSessionRequest {
@@ -21,7 +27,7 @@ export interface CreateSessionRequest {
   kind?: SessionKind;
   /** 保存输入区的执行目标偏好，不授予对应的执行权限。 */
   execution_target?: SessionExecutionTarget;
-  /** 网页端本地模式选中的设备；桌面端使用本机状态，不依赖此偏好。 */
+  /** 设备模式的目标设备 ID；桌面端的本地模式提交当前电脑的 ID。 */
   execution_device_id?: string;
 }
 
@@ -52,13 +58,15 @@ export async function transcribeVoice(
   return postUpload("/api/v1/sessions/transcriptions", form, undefined, { timeout: 120000 });
 }
 
-export async function getSessionsList(page: number, page_size: number, source?: string, kind?: SessionKind, projectId?: string, scope?: ProjectRequestScope) {
+export async function getSessionsList(page: number, page_size: number, source?: string, kind?: SessionKind, projectId?: string, scope?: ProjectRequestScope, unassignedOnly = false, archived = false) {
   const params = new URLSearchParams({ page: String(page), page_size: String(page_size) });
   if (source) {
     params.set("source", source);
   }
   if (kind) params.set("kind", kind);
   if (projectId) params.set("project_id", projectId);
+  if (unassignedOnly) params.set("unassigned", "true");
+  if (archived) params.set("archived", "true");
   return get(`/api/v1/sessions?${params.toString()}`, scope);
 }
 
@@ -76,6 +84,10 @@ export async function generateSessionsTitle(session_id: string, data: any) {
 
 export async function updateSession(session_id: string, data: { title: string; description?: string }) {
   return put(`/api/v1/sessions/${session_id}`, data);
+}
+
+export function restoreArchivedSession(sessionId: string, scope: ProjectRequestScope) {
+  return patch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/archive`, { archived: false }, scope);
 }
 
 /** 仅保存输入区偏好；不会修改标题、移动项目或授权设备。 */

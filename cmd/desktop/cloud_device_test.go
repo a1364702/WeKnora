@@ -14,6 +14,32 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCloudDeviceClientDoesNotFollowRedirects(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/redirected" {
+			t.Error("device client followed a redirect")
+			return
+		}
+		http.Redirect(writer, request, "/redirected", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	client := newDeviceHTTPClient()
+	defer client.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/register", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer test-access-token")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusTemporaryRedirect)
+	}
+}
+
 func TestCloudDeviceReconnectsAndDisconnects(t *testing.T) {
 	deviceID, userID := uuid.NewString(), uuid.NewString()
 	var registrations, disconnects atomic.Int32

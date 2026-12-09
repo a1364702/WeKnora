@@ -3,6 +3,7 @@
 package desktopdevice
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -34,23 +35,28 @@ func setupProjectReads(t *testing.T, db *gorm.DB, dir string) (string, string) {
 	return readMigration, scopedMigration
 }
 
-func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scopedMigration string) {
-	project, cloud, foreign := uuid.NewString(), uuid.NewString(), uuid.NewString()
+func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scopedMigration, directoryMigration string) {
+	project, cloud, foreignProject := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	require.NoError(t, db.Exec(`INSERT INTO projects (id, tenant_id, user_id, name, storage_mode)
-		VALUES (?, 7, 'alice', 'Project', 'local'), (?, 7, 'alice', 'Cloud', 'cloud'), (?, 8, 'alice', 'Other', 'local')`, project, cloud, foreign).Error)
-	newDevice := func(name, user string, tenant uint64) (string, string) {
-		id := uuid.NewString()
-		secret, err := newSecret(credentialBytes)
-		require.NoError(t, err)
-		credential := credentialPrefix + secret
-		require.NoError(t, db.Exec(`INSERT INTO desktop_devices (id, tenant_id, user_id, name, credential_digest, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, id, tenant, user, name, secretDigest(credential), time.Now().UTC()).Error)
-		return id, credential
-	}
-	deviceID, device := newDevice("Desktop", "alice", 7)
-	otherDeviceID, otherDevice := newDevice("Another", "alice", 7)
-	_, foreignDevice := newDevice("Outside", "alice", 8)
+		VALUES (?, 7, 'alice', 'Project', 'local'), (?, 7, 'alice', 'Cloud', 'cloud'), (?, 8, 'alice', 'Other', 'local')`, project, cloud, foreignProject).Error)
 	handler := NewHandler(db)
+	loginContext := func(ctx context.Context, caller types.Caller) context.Context {
+		ctx = types.WithCaller(ctx, caller)
+		ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: caller.UserID})
+		return types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
+	}
+	alice := types.Caller{TenantID: 7, UserID: "alice", Role: types.TenantRoleOwner}
+	ctx := loginContext(t.Context(), alice)
+	newDevice := func(ctx context.Context, token, name string) (string, string) {
+		t.Helper()
+		registered, err := handler.devices.register(ctx, token, "", name)
+		require.NoError(t, err)
+		return registered.Device.ID, registered.Credential
+	}
+	deviceID, device := newDevice(ctx, "alice-web", "Desktop")
+	otherDeviceID, otherDevice := newDevice(ctx, "alice-web", "Another")
+	foreign := types.Caller{TenantID: 8, UserID: "alice", Role: types.TenantRoleOwner}
+	_, foreignDevice := newDevice(loginContext(t.Context(), foreign), "alice-workspace-8", "Outside")
 	engine := gin.New()
 	engine.POST("/devices/project-bindings", handler.BindProject)
 	engine.POST("/devices/project-jobs/claim", handler.ClaimRead)
@@ -58,7 +64,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	engine.POST("/devices/heartbeat", handler.Heartbeat)
 	engine.POST("/devices/disconnect", handler.Disconnect)
 	web := engine.Group("/local-projects/:id", func(c *gin.Context) {
-		caller := types.Caller{TenantID: 7, UserID: "alice", Role: types.TenantRoleOwner}
+		caller := alice
 		switch c.GetHeader("Authorization") {
 		case "Bearer web":
 		case "Bearer bob":
@@ -69,10 +75,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 			c.AbortWithStatus(401)
 			return
 		}
-		ctx := types.WithCaller(c.Request.Context(), caller)
-		ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: caller.UserID})
-		ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
-		c.Request = c.Request.WithContext(ctx)
+		c.Request = c.Request.WithContext(loginContext(c.Request.Context(), caller))
 	})
 	web.GET("/binding", handler.GetProjectBinding)
 	web.DELETE("/binding", handler.UnbindProject)
@@ -91,8 +94,8 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 		require.Equal(t, code, response.Code, response.Body.String())
 		return response.Body.String()
 	}
-	bind := func(id, token string) *httptest.ResponseRecorder {
-		return call("POST", "/devices/project-bindings", token, `{"project_id":"`+id+`"}`)
+	bind := func(id, bindingID, token string) *httptest.ResponseRecorder {
+		return call("POST", "/devices/project-bindings", token, `{"project_id":"`+id+`","binding_id":"`+bindingID+`"}`)
 	}
 	const claimPath = "/devices/project-jobs/claim"
 	claim := func(token string) *httptest.ResponseRecorder { return call("POST", claimPath, token, `{}`) }
@@ -131,13 +134,14 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	}
 	require.JSONEq(t, `{"success":true,"data":null}`, expect(call("GET", webPath+"/binding", "web", ""), 200))
 	expect(call("POST", jobsPath, "web", request), 409)
-	expect(bind(project, "web"), 401)
-	expect(bind(project, foreignDevice), 404)
-	expect(bind(cloud, device), 404)
-	expect(bind(foreign, device), 404)
-	expect(bind(project, device), 204)
-	expect(bind(project, device), 204)
-	expect(bind(project, otherDevice), 409)
+	bindingID := uuid.NewString()
+	expect(bind(project, bindingID, "web"), 401)
+	expect(bind(project, bindingID, foreignDevice), 404)
+	expect(bind(cloud, bindingID, device), 404)
+	expect(bind(foreignProject, bindingID, device), 404)
+	expect(bind(project, bindingID, device), 200)
+	expect(bind(project, bindingID, device), 200)
+	expect(bind(project, uuid.NewString(), otherDevice), 409)
 	legacyJob := uuid.NewString()
 	now := time.Now().UTC()
 	require.NoError(t, db.Exec(`INSERT INTO local_project_read_jobs (id, project_id, binding_id, path, status, content, created_at, expires_at)
@@ -145,7 +149,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 		legacyJob, now, now, project).Error)
 	require.Equal(t, operationRead, readJobs()[legacyJob].Operation)
 	require.Equal(t, "legacy result", *readJobs()[legacyJob].Content)
-	require.JSONEq(t, `{"success":true,"data":{"device_id":"`+deviceID+`","device_name":"Desktop","online":false}}`,
+	require.JSONEq(t, `{"success":true,"data":{"device_id":"`+deviceID+`","device_name":"Desktop","online":true}}`,
 		expect(call("GET", webPath+"/binding", "web", ""), 200))
 	for _, token := range []string{"bob", "other-space"} {
 		expect(call("GET", jobsPath, token, ""), 404)
@@ -160,7 +164,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 		expect(call("POST", jobsPath, "web", string(body)), 400)
 	}
 
-	job := queue() // 离线设备依然可排队。
+	job := queue()
 	expect(claim(otherDevice), 204)
 	claims := make(chan *httptest.ResponseRecorder, 2)
 	for range 2 {
@@ -172,7 +176,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	}
 	expect(accepted, 200)
 	expect(empty, 204)
-	require.Equal(t, claimedReadJob{ID: job, ProjectID: project, Path: "notes/readme.txt", Operation: operationRead}, decodeJob(accepted))
+	require.Equal(t, claimedReadJob{ID: job, ProjectID: project, BindingID: bindingID, Path: "notes/readme.txt", Operation: operationRead}, decodeJob(accepted))
 	expect(finish(job, otherDevice, `{"status":"completed","content":"wrong"}`), 404)
 	expect(finish(job, device, `{"status":"completed","content":"`+strings.Repeat("x", maxReadContentBytes+1)+`"}`), 400)
 	expect(finish(job, device, "{\"status\":\"completed\",\"content\":\"\xff\"}"), 400)
@@ -246,7 +250,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	expect(claimList(otherDevice), 204)
 	claimedList := claimList(device)
 	expect(claimedList, 200)
-	require.Equal(t, claimedReadJob{ID: listed, ProjectID: project, Path: ".", Operation: operationList}, decodeJob(claimedList))
+	require.Equal(t, claimedReadJob{ID: listed, ProjectID: project, BindingID: bindingID, Path: ".", Operation: operationList}, decodeJob(claimedList))
 	for _, malformed := range []string{
 		`{"status":"completed","content":"not a list"}`,
 		`{"status":"completed","entries":[]}`,
@@ -344,22 +348,19 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	inFlight := decodeJob(lastClaim).ID
 	expect(call("DELETE", webPath+"/binding", "web", ""), 204)
 	expect(call("POST", jobsPath, "web", request), 409)
-	expect(bind(project, device), 204)
+	expect(bind(project, uuid.NewString(), device), 200)
 	expect(claim(device), 204)
 	expect(finish(inFlight, device, `{"status":"completed","content":"late"}`), 404)
 	require.Equal(t, "unknown", readJobs()[inFlight].Status)
 
 	late := queue()
 	expect(claim(device), 200)
-	ctx := types.WithCaller(t.Context(), types.Caller{UserID: "alice", TenantID: 7})
-	ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "alice"})
-	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
 	require.NoError(t, handler.devices.revoke(ctx, deviceID))
 	expect(claim(device), 401)
 	expect(finish(late, device, `{"status":"completed"}`), 401)
 	expect(call("POST", jobsPath, "web", request), 409)
 	expect(call("DELETE", webPath+"/binding", "web", ""), 204)
-	expect(bind(project, otherDevice), 204)
+	expect(bind(project, uuid.NewString(), otherDevice), 200)
 	expect(claim(otherDevice), 204)
 	require.Equal(t, "unknown", readJobs()[late].Status)
 
@@ -368,20 +369,19 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 		VALUES (?, 7, 'alice', 'Registered device project', 'local')`, leaseProject).Error)
 	registered, err := handler.devices.register(ctx, "alice-web", "", "Signed-in desktop")
 	require.NoError(t, err)
-	bindingID := uuid.NewString()
-	bindNative := func(id, bindingID, credential string) *httptest.ResponseRecorder {
-		return call("POST", "/devices/project-bindings", credential, `{"project_id":"`+id+`","binding_id":"`+bindingID+`"}`)
-	}
-	expect(bindNative(project, bindingID, otherDevice), 401)
-	expect(bind(leaseProject, registered.Credential), 204)
+	bindingID = uuid.NewString()
+	expect(bind(project, bindingID, otherDevice), 409)
+	expect(call("POST", "/devices/project-bindings", registered.Credential, `{"project_id":"`+leaseProject+`"}`), 400)
+	require.NoError(t, db.Exec(`INSERT INTO local_project_bindings (id, project_id, device_id, native_authorized)
+		VALUES (?, ?, ?, FALSE)`, uuid.NewString(), leaseProject, registered.Device.ID).Error)
 	leasePath := "/local-projects/" + leaseProject
 	expect(call("POST", leasePath+"/jobs", "web", request), 409)
 	for range 2 {
-		response := bindNative(leaseProject, bindingID, registered.Credential)
+		response := bind(leaseProject, bindingID, registered.Credential)
 		require.JSONEq(t, `{"success":true,"data":{"binding_id":"`+bindingID+`"}}`, expect(response, 200))
 		require.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
 	}
-	expect(bindNative(leaseProject, uuid.NewString(), registered.Credential), 409)
+	expect(bind(leaseProject, uuid.NewString(), registered.Credential), 409)
 	leaseJob := call("POST", leasePath+"/jobs", "web", request)
 	expect(leaseJob, 201)
 	claimResult := claim(registered.Credential)
@@ -390,7 +390,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	assertDenied := func(credential string) {
 		expect(call("POST", "/devices/heartbeat", credential, `{"sequence":2}`), 401)
 		expect(call("POST", "/devices/disconnect", credential, ""), 401)
-		expect(bindNative(leaseProject, bindingID, credential), 401)
+		expect(bind(leaseProject, bindingID, credential), 401)
 		expect(claim(credential), 401)
 		expect(finish(decodeJob(leaseJob).ID, credential, `{"status":"completed","content":"late"}`), 401)
 	}
@@ -421,7 +421,11 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	require.NoError(t, repository.NewAuthTokenRepository(db).RevokeTokensByUserID(ctx, "alice"))
 	assertDenied(absolute.Credential)
 	expect(call("POST", leasePath+"/jobs", "web", request), 409)
-	expect(call("POST", "/devices/heartbeat", otherDevice, `{"sequence":1}`), 204)
+	expect(call("POST", "/devices/heartbeat", otherDevice, `{"sequence":1}`), 401)
+	require.NoError(t, db.Exec(`INSERT INTO auth_tokens (id, user_id, token, token_type, expires_at)
+		VALUES ('downgrade-token', 'alice', 'alice-signed-back-in', 'access_token', ?)`, time.Now().UTC().Add(time.Hour)).Error)
+	_, err = handler.devices.register(ctx, "alice-signed-back-in", otherDeviceID, "Another")
+	require.NoError(t, err)
 
 	insertSession(session, project, "alice", "", "web", 7)
 	queueScopedBody := `{"path":"downgrade.txt","session_id":"` + session + `"}`
@@ -429,6 +433,7 @@ func testLocalProjectReads(t *testing.T, db *gorm.DB, dir, readMigration, scoped
 	listDowngrade := call("POST", jobsPath, "web", `{"path":".","operation":"list"}`)
 	expect(scopedDowngrade, 201)
 	expect(listDowngrade, 201)
+	testMigration(t, db, dir, directoryMigration+".down")
 	testMigration(t, db, dir, scopedMigration+".down")
 	var downgradeCount int64
 	require.NoError(t, db.Table("local_project_read_jobs").Where("id IN ?", []string{decodeJob(scopedDowngrade).ID, decodeJob(listDowngrade).ID}).Count(&downgradeCount).Error)

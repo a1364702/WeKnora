@@ -58,6 +58,8 @@ var versionedSQLiteTables = []string{
 	"im_account_links",
 	"im_push_outbox",
 	"im_reminder_messages",
+	"desktop_turns",
+	"desktop_turn_events",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -101,6 +103,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"mcp_tool_approvals":   {"enabled", "risk", "observed_risk"}, // 000091, 000126
 	"mcp_services":         {"usage_instructions"},               // 000092
 	"message_artifacts":    {"deleted_at"},                       // 000107
+	"desktop_devices":      {"execution_kind", "execution_poll_at"},
 	"tenant_skills": {
 		"envs", "served", "catalog_id", "install_session_id", "install_message_id",
 	}, // 000028
@@ -111,7 +114,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 70
+const expectedSQLiteMigrationVersion = 73
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

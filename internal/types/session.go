@@ -105,9 +105,11 @@ type Session struct {
 	UserID string `json:"user_id,omitempty" gorm:"type:varchar(512);index"`
 	// ProjectID 是普通网页会话所属的项目；未归属时返回 null。
 	ProjectID *string `json:"project_id" gorm:"type:varchar(36);index"`
+	// ArchivedAt 记录会话归档时间；归档只改变列表可见性，不删除会话内容。
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
 	// ExecutionTarget 恢复普通网页会话的输入区模式；旧会话的空值表示普通聊天。
 	ExecutionTarget string `json:"execution_target,omitempty" gorm:"type:varchar(16);not null;default:''" enums:"ordinary,local,cloud"`
-	// ExecutionDeviceID 记录网页端显式选择的电脑；不授予执行或文件权限。
+	// ExecutionDeviceID 记录选择的 Windows 或云端设备；不授予执行或文件权限。
 	ExecutionDeviceID string `json:"execution_device_id,omitempty" gorm:"type:varchar(36);not null;default:''"`
 	// OwnerAuthSource records, server-side, how UserID was authenticated when
 	// the session was created or its owner first bound (AuthSource*).
@@ -305,8 +307,12 @@ type SessionListQuery struct {
 	AgentID  string
 	// ProjectID 非空时，只查本人在指定项目中的普通网页会话。
 	ProjectID string
-	Page      int
-	PageSize  int
+	// Archived 只查询本人已归档的普通网页会话。
+	Archived bool
+	// Unassigned 只查询本人没有项目归属的普通网页会话。
+	Unassigned bool
+	Page       int
+	PageSize   int
 }
 
 // SessionListItem is a session row enriched with its IM origin (when any).

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unicode"
@@ -29,11 +30,15 @@ const (
 	projectListEntryLimit = 100 // 限制回传云端的名称数。
 )
 
-// openProjectReadRoot 为控制台已确认的临时授权保留只读入口，不持久化目录身份。
-func openProjectReadRoot(dir string) (func(string) (string, bool), func(), error) {
-	folder, err := openProjectFolder(dir, "")
-	return folder.read, folder.close, err
-}
+var (
+	projectShell                  = windows.NewLazySystemDLL("shell32.dll")
+	projectFolderPIDL             = projectShell.NewProc("ILCreateFromPathW")
+	projectFreePIDL               = projectShell.NewProc("ILFree")
+	projectOpenExplorerFolder     = projectShell.NewProc("SHOpenFolderAndSelectItems")
+	projectCOM                    = windows.NewLazySystemDLL("ole32.dll")
+	projectCOMInitializeApartment = projectCOM.NewProc("CoInitializeEx")
+	projectCOMUninitialize        = projectCOM.NewProc("CoUninitialize")
+)
 
 // openProjectFolder 仅接受固定 NTFS 卷的普通项目子目录。空身份仅用于首次授权；
 // 恢复持久授权时须传入已记录的身份，防止同路径的新目录继承权限。
@@ -194,7 +199,38 @@ func openProjectFolder(dir, expectedIdentity string) (desktopProjectFolder, erro
 		return entries, len(items) >= projectListScanLimit, true
 	}
 
-	return desktopProjectFolder{identity: identity, read: read, list: list, close: closeRoot}, nil
+	// 仍持有核验过的目录句柄；只把文件系统目录交给资源管理器，不经通用 Shell 动词分派。
+	browse := func() error {
+		if !sameProjectHandlePath(anchorHandle, dir) || strings.Contains(dir, ".{") {
+			return denied
+		}
+		path, err := windows.UTF16PtrFromString(dir)
+		if err != nil {
+			return denied
+		}
+		failed := errors.New("无法在资源管理器中打开项目目录")
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		const apartmentThreaded = 2
+		if result, _, _ := projectCOMInitializeApartment.Call(0, apartmentThreaded); int32(result) < 0 {
+			return failed
+		}
+		defer projectCOMUninitialize.Call()
+		item, _, _ := projectFolderPIDL.Call(uintptr(unsafe.Pointer(path)))
+		if item == 0 {
+			return failed
+		}
+		defer projectFreePIDL.Call(item)
+		if !sameProjectHandlePath(anchorHandle, dir) {
+			return denied
+		}
+		if result, _, _ := projectOpenExplorerFolder.Call(item, 0, 0, 0); int32(result) < 0 {
+			return failed
+		}
+		return nil
+	}
+
+	return desktopProjectFolder{identity: identity, read: read, list: list, browse: browse, close: closeRoot}, nil
 }
 
 func openWindowsProjectChild(parent windows.Handle, name string, options, sharing uint32) (windows.Handle, error) {

@@ -51,6 +51,9 @@ func RegisterSessionRoutes(
 	projects := r.Group("/projects", g.Viewer())
 	projects.GET("", handler.ListProjects)
 	projects.POST("", handler.CreateProject)
+	projects.PATCH("/:id", handler.UpdateProject)
+	projects.DELETE("/:id", handler.DeleteProject)
+	projects.POST("/:id/archive-sessions", handler.ArchiveProjectSessions)
 	// 云项目文件只由项目路由暴露，使用与会话沙箱独立的存储。
 	projects.GET("/:id/files", handler.ListProjectFiles)
 	projects.POST("/:id/files", handler.UploadProjectFile)
@@ -70,6 +73,7 @@ func RegisterSessionRoutes(
 		sessions.GET("", handler.GetSessionsByTenant)
 		sessions.PUT("/:id", handler.UpdateSession)
 		sessions.PATCH("/:id/project", handler.SetSessionProject)
+		sessions.PATCH("/:id/archive", handler.SetSessionArchived)
 		sessions.PATCH("/:id/execution-target", handler.SetSessionExecution)
 		sessions.GET("/:id/host-approval-mode", handler.GetHostApprovalMode)
 		sessions.PUT("/:id/host-approval-mode", handler.SetHostApprovalMode)
