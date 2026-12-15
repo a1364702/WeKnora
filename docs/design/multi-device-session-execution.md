@@ -2,6 +2,8 @@
 
 状态：待实现的产品设计稿。本文描述目标使用体验。统一业务协议、交付范围和执行约束见[工作台业务协议与多设备执行技术方案](multi-device-session-execution-technical-plan.md)。
 
+个人超级助理的完整目标与开发顺序见[产品总纲](personal-super-assistant.md)。先从第 12 节的双端会话同步开始，再推进指定设备执行。
+
 ## 1. 最终目标
 
 WeKnora 要形成一个以 Session 为中心的「多设备 Agent 工作台」。用户在工作台中完成一条连续流程：
