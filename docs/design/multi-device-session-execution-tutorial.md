@@ -4,7 +4,7 @@
 >
 > 文档中的文件链接均使用相对路径。用 VS Code 或 GitHub 打开本文件后可以直接点击；如果在纯文本编辑器中查看，链接可能不可点击。
 >
-> 开发个人超级助理时，按[产品总纲](personal-super-assistant.md)第 11、12 节安排顺序。先做阶段 5 中的工作空间订阅和会话创建同步，项目和设备执行可后续接入。
+> 开发个人超级助理时，按[产品总纲](personal-super-assistant.md)第 11、12 节安排顺序。准备完成后先看阶段 5，设计公共在线框架，用会话列表和创建同步完成首次接入，再做项目和设备执行。
 >
 > 当前功能状态：本功能仍是待实现设计稿。仓库历史里存在已回滚的项目/设备改动，那些属于废弃方案，本文不采用，也不作为实现基础。
 
@@ -350,7 +350,7 @@ AgentQA handler
 3. [handler.go](../../internal/handler/session/handler.go) 或新的 run handler：创建/查询运行。
 4. [`application/service/`](../../internal/application/service/) 下的 session 服务：统一准备上下文、创建 run、选择执行端。
 5. 新增 `internal/router/routes_device.go`：设备领取、事件回报、心跳。
-6. [`internal/stream/`](../../internal/stream/)：仍可作为实时事件通道，但数据库 run/event 才是事实来源。
+6. [`internal/stream/`](../../internal/stream/)：保留现有单轮流和按消息续流，运行结果以数据库中的消息、工具和运行记录为准。
 
 ---
 
@@ -379,11 +379,10 @@ AgentQA handler
 | `project_workspaces` | 同上，或单独 `project_workspace.go` |
 | `devices` | `internal/device/` |
 | `session_runs` | `internal/types/session_run.go`、`internal/application/repository/session_run.go`、`internal/application/service/session_run.go` |
-| `workspace_events` | `internal/eventstore/` |
-| `session_events` | `internal/eventstore/` |
+| 公共在线框架 | 在 `internal/router/` 和 `internal/handler/` 接入账号 SSE 与关注集更新，复用进程内事件分发 |
 | `run_reports` | `internal/application/repository/run_report.go` |
 | 设备 WebSocket | `internal/device/`、`internal/router/routes_device.go` |
-| 运行 SSE | `internal/handler/run/` 或 `internal/handler/session/run_events.go` |
+| 会话 SSE 与快照（1C） | `internal/handler/session/` |
 | 前端项目 | `frontend/src/api/projects.ts`、[`frontend/src/views/`](../../frontend/src/views/) |
 | 前端设备 | `frontend/src/api/devices.ts`、`frontend/src/composables/useDevices.ts` |
 | 前端运行 | `frontend/src/api/runs.ts`、`frontend/src/composables/useSessionEvents.ts` |
@@ -479,7 +478,6 @@ c.Error(errors.NewBadRequestError("invalid target"))
 - `run_already_active`
 - `target_offline`
 - `capability_unavailable`
-- `cursor_expired`
 
 ### 5.7 goroutine 和 channel
 
@@ -516,7 +514,7 @@ r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 多设备功能里，至少这些操作要放在事务里：
 
 - 创建用户消息 + 助手占位消息 + `session_run`；
-- 更新运行终态 + 写最终消息 + 写终态事件；
+- 更新运行终态 + 写最终消息和步骤；
 - 设备回报去重 + 更新 run 状态。
 
 ### 5.9 迁移
@@ -633,7 +631,7 @@ export function listProjects(scope: ProjectRequestScope) {
 }
 ```
 
-`scope` 里的 `expectedUserId`、`expectedTenantId` 用来防止“切换账号/空间后旧请求写错地方”。
+`scope` 里的 `expectedUserId`、`expectedTenantId` 用来防止切换账号或租户后旧请求写错地方。切换共享空间时另行丢弃旧视图的响应。
 
 ### 6.7 SSE
 
@@ -650,7 +648,7 @@ await Promise.race([idle, fetchEventSource(url, {
 ```
 
 - `fetchEventSource` 来自 `@microsoft/fetch-event-source`，支持 POST、Header。
-- 每个事件通常是 JSON，包含 `response_type`、`content`、`data`。
+- 现有单轮流的事件通常是 JSON，包含 `response_type`、`content`、`data`。公共在线通知的格式见阶段 5。
 - 聊天页把事件交给 [useChatStreamHandler.ts](../../frontend/src/composables/useChatStreamHandler.ts) 渲染成消息、工具卡、确认卡。
 
 ### 6.8 路由和 i18n
@@ -668,7 +666,7 @@ await Promise.race([idle, fetchEventSource(url, {
 
 ## 7. 从需求到实现的分阶段指引
 
-不要一次实现整份设计稿。建议按“垂直切片”推进：每阶段都能跑通、能验证。
+各阶段按主题编号。阶段 0 之后先做阶段 5 的公共连接和会话同步，按需补齐阶段 1 的会话字段。项目、设备和指定执行随后按阶段 1 至 4 推进，最后接入阶段 6。
 
 ### 阶段 0：准备与基线
 
@@ -701,7 +699,7 @@ await Promise.race([idle, fetchEventSource(url, {
 
 ### 阶段 1：数据模型与迁移
 
-**目标**：先把表建对，后面所有代码才有地方落。
+**目标**：按接入顺序补齐业务字段和表。会话同步先用现有会话和消息记录，增加业务版本及必要的幂等记录。
 
 **改哪里**
 
@@ -709,8 +707,6 @@ await Promise.race([idle, fetchEventSource(url, {
    - `internal/types/project.go`
    - `internal/types/device.go`
    - `internal/types/session_run.go`
-   - `internal/types/workspace_event.go`
-   - `internal/types/session_event.go`
    - `internal/types/run_report.go`
 
    对应目录：[`internal/types/`](../../internal/types/)
@@ -727,12 +723,13 @@ await Promise.race([idle, fetchEventSource(url, {
 
 - `projects` 是业务对象，不是现有 Lite 的 `HostWorkspaceDir`。
 - `session_runs` 才能表达“这一轮到底在哪个设备执行、第几次尝试、是否终态”。
-- `workspace_events` / `session_events` 才能支持多端订阅和断线重放。
+- 业务历史、后台任务和幂等结果独立保存。在线通知不入库，断线后查询当前业务记录。
 
 **关键约束**
 
 - 不要改已应用的迁移文件，只新增。
 - PostgreSQL 和 SQLite 都要有。
+- 资料只归账号，包含公司账号。分别记录所有者账号、创建人和每次实际操作者。共享空间只组织成员、原件引用和权限，不作为登录身份。所有读写保留租户隔离。
 - `(session_id, client_request_id)` 加唯一索引。
 - `run_reports` 用 `(run_id, attempt, source_seq)` 做唯一键，保证重复回报幂等。
 - `session_runs.runtime_spec` 只存服务端生成的可持久化配置，不存模型密钥、Cookie、令牌。
@@ -741,7 +738,7 @@ await Promise.race([idle, fetchEventSource(url, {
 
 ```sql
 -- projects
-id, tenant_id, owner_user_id, name, instructions, revision,
+id, tenant_id, owner_account_id, created_by, name, instructions, revision,
 archived_at, created_at, updated_at
 
 -- project_workspaces
@@ -757,10 +754,6 @@ id, session_id, assistant_message_id, client_request_id,
 target_kind, device_id, project_id, project_revision,
 runtime_spec JSON, status, attempt, lease_until, created_at, updated_at
 UNIQUE(session_id, client_request_id)
-
--- workspace_events / session_events
-seq, event_id, type, schema_version, subject_type, subject_id,
-object_version, occurred_at, payload JSON
 
 -- run_reports
 run_id, attempt, source_seq, payload JSON, created_at
@@ -822,7 +815,7 @@ DELETE /api/v1/projects/:id
 
 **权限与版本**
 
-- 只允许当前用户在当前空间访问自己的项目。
+- 先核对租户和登录账号，再按项目归属或共享授权检查本次操作。移除共享引用不删除原件。
 - `PATCH` 带 `revision` 条件；旧版本返回 `revision_conflict`。
 - 删除或归档项目只影响后续发送，不删除历史消息和运行记录。
 
@@ -842,7 +835,7 @@ Invoke-RestMethod -Uri http://localhost:8080/api/v1/projects `
 
 - 项目列表出现新项目。
 - 刷新后仍存在。
-- 另一个账号看不到。
+- 未获授权的其他账号看不到；获授权的成员只能执行允许的操作。
 
 ---
 
@@ -889,7 +882,7 @@ Invoke-RestMethod -Uri http://localhost:8080/api/v1/projects `
 
 1. 已登录用户 `POST /api/v1/devices/connect-ticket` 获取一次性 ticket。
 2. 桌面端用 ticket 建立 `GET /api/v1/devices/connect?ticket=...`。
-3. 服务端校验 ticket、用户、空间、设备归属。
+3. 服务端校验 ticket、租户、账号、设备归属。
 4. 连接建立后发送 `hello`、`heartbeat`，服务端维护连接租约。
 5. 断开或租约过期后标记离线。
 6. 多副本通过 Redis 通知持有连接的实例。
@@ -958,7 +951,7 @@ Invoke-RestMethod -Uri http://localhost:8080/api/v1/projects `
    - 通过 `run.events` 回报。
 8. 服务端回写：
    - 用 `run_id` 定位助手消息。
-   - 结束事务内：最终消息 + 运行终态 + 终态事件一起提交。
+   - 最终消息、步骤和运行终态一起提交，成功后发布轻量通知。
    - 同一终态只处理一次。
 
 **为什么**
@@ -999,38 +992,40 @@ docker compose exec postgres psql -U postgres -d WeKnora `
 
 ### 阶段 5：事件、订阅、断线恢复
 
-**目标**：两端打开同一会话，一端发送，另一端无需刷新就能看到。
+**目标**：先让两个客户端自动同步会话列表，再让打开同一会话的两端实时看到消息和运行进度。
 
 **改哪里**
 
-1. 新增事件表写入：
-   - `workspace_events`
-   - `session_events`
-2. 业务状态和事件在同一个事务提交。
-3. 新增 SSE：
-   - `GET /api/v1/workspace/events`
-   - `GET /api/v1/sessions/:id/events`
-   - 支持 `Last-Event-ID` 或 `cursor`。
-4. 新增快照：
-   - `GET /api/v1/sessions/:id/snapshot`
-5. 前端：
-   - 侧边栏订阅 workspace 事件；
-   - 聊天页订阅 session 事件；
-   - 按 `event_id` 去重；
-   - 按对象版本拒绝旧值；
-   - 重连从最后成功游标继续。
+1. **公共连接。** 每个客户端为每个登录账号自动建立一条 `GET /api/v1/sync/events` SSE。服务端核对租户和账号，建立个人订阅后发 `ready`。客户端取出 `data.connection_id`。业务模块只用本地 `on` 监听。
+2. **自动关注。** 打开或关闭共享空间、增减高频资源时，客户端自动 `PUT /api/v1/sync/connections/:id/subscriptions`。`:id` 使用本次连接 ID。每次提交完整关注集，例如 `{"revision":3,"workspaces":["w-1"],"resources":[]}`。服务端核对连接归属和权限，按递增的 `revision` 替换集合，旧请求不能覆盖新集合。个人变化无需声明。
+3. **会话列表。** 账号流 `ready` 后查 `GET /api/v1/sessions?source=web`，新增关注范围等声明生效后再查。查询期间缓存变化。列表返回后按会话 ID 和版本合并查询结果、创建回执及通知。缺详情时按 ID 查询，保留删除版本，避免旧响应恢复已删除的会话。
+4. **提交后发布。** 会话服务提交业务数据和版本成功后才发布轻量通知。发送前复核租户、权限和订阅，同一连接命中多个范围按 `event_id` 去重。`subject.version` 用十进制字符串传输，按数值比较。示例：
+
+   ```json
+   {
+     "event_id": "e-17",
+     "type": "session.updated",
+     "schema_version": 1,
+     "occurred_at": "2026-12-17T09:00:00Z",
+     "subject": { "type": "session", "id": "s-3", "version": "12" },
+     "data": {}
+   }
+   ```
+
+5. **会话详情（1C）。** 打开会话时独立连接 `GET /api/v1/sessions/:id/events`。收到该流的 `ready` 后再查 `GET /api/v1/sessions/:id/snapshot`。暂存查询期间的片段，按消息 ID、段 ID 和快照中的段序号跳过重复内容，只追加连续的新片段，发现缺口就重取快照。
+6. **恢复。** 重连先核权，等新连接 `ready` 后重报完整关注集，重新初始化当前模块，后台模块按需加载。回到前台和周期校准时重查现状，修正漏收。
 
 **为什么**
 
-现在的 SSE 是“跟着一次 POST 请求”的。多端同步需要“登录后持续订阅业务事实”，不能靠页面轮询。
+原有单轮 SSE 跟随一次 POST 请求，按消息续流继续可用。公共连接跨轮接收变化，先连再查可以缓存查询期间的更新。恢复直接读业务现状，无需持久同步日志、历史回放、事件游标或 `changes` 接口。
 
 **验证**
 
-1. 浏览器 A、B 打开同一会话。
-2. A 发送消息，B 不刷新能看到用户消息和回复。
-3. B 断网 10 秒再恢复，能补收期间事件。
-4. 重复事件不会显示两遍。
-5. 删除会话后，另一端清理本地数据。
+1. A、B 登录同一账号。B 的列表查询尚未返回时，A 创建并改名，B 最终只显示一条最新记录。
+2. 两端打开同一会话。A 发送消息，B 无需刷新就能看到消息和回复。重复片段不重显，跳号时重取快照。
+3. B 断网 10 秒再恢复，重新核权、声明关注集并查到当前结果。
+4. 打开和关闭共享空间，确认账号连接仍只有一条，旧修订不覆盖新集合，撤权后收不到相关内容。
+5. 删除会话并模拟通知丢失，另一端回到前台或周期校准后清理本地数据。
 
 ---
 
@@ -1065,8 +1060,8 @@ docker compose exec postgres psql -U postgres -d WeKnora `
 | Swagger 404 | `GIN_MODE=release` | 改成 `debug` |
 | 前端请求 404 | 代理目标不对 | 看 [vite.config.ts:51](../../frontend/vite.config.ts#L51)、`VITE_DEV_PROXY_TARGET` |
 | 401/403 | token 过期、租户头不对、API Key 权限不足 | 看 `Authorization`、`X-Tenant-ID`、RBAC |
-| SSE 一直不结束 | 服务端没发终态、客户端没处理 `done` | 看 [handleAgentEventsForSSE](../../internal/handler/session/stream.go#L369)、Network EventStream |
-| SSE 重连 404 | message_id 不属于该 session | 看 [ContinueStream](../../internal/handler/session/stream.go#L37)、`continue-stream` |
+| 单轮 SSE 一直不结束 | 服务端没发终态、客户端没处理 `done` | 看 [handleAgentEventsForSSE](../../internal/handler/session/stream.go#L369)、Network EventStream |
+| 单轮续流 404 | message_id 不属于该 session | 看 [ContinueStream](../../internal/handler/session/stream.go#L37)、`continue-stream` |
 | `another turn is already running` | 当前 live run 未清理 | 看 `SetLiveRun`/`ClearLiveRun`、run 终态 |
 | Gin 启动 panic：wildcard conflict | 同一 HTTP 方法下路径参数名不一致 | 参考 [routes_chat.go](../../internal/router/routes_chat.go) 注释，统一 `:id`/`:session_id` |
 | 迁移 dirty | 迁移中途失败 | `make migrate-version`、`make migrate-force version=...`，先备份 |
@@ -1116,14 +1111,14 @@ docker compose exec postgres psql -U postgres -d WeKnora `
 - 读 [types/session.go](../../internal/types/session.go)、[interfaces/session.go](../../internal/types/interfaces/session.go)。
 - 读 [handler.go:185](../../internal/handler/session/handler.go#L185) 到 `sessionService.CreateSession`。
 - 读 [repository/session.go:35](../../internal/application/repository/session.go#L35)。
-- 自己写一个只读接口（例如 `GET /api/v1/projects` 返回空列表），走通 handler → service → repository。
+- 追踪会话列表的 handler → service → repository，接入公共账号 SSE，确认 `ready` 后再查列表。
 - 验证：`go test`、Swagger、前端调用。
 
 ### 第 3 天：Vue 基础 + 项目页
 
 - 读 [chat/index.vue](../../frontend/src/views/chat/index.vue) 的 `<script setup>`。
 - 读 [request.ts](../../frontend/src/utils/request.ts)。
-- 新建 `frontend/src/views/projects/Projects.vue`，调用项目列表接口。
+- 先验证会话侧栏按 ID 和版本合并，再新建 `frontend/src/views/projects/Projects.vue`，调用项目列表接口。
 - 验证：页面显示、刷新、类型检查。
 
 ### 第 4 天：设备注册与在线状态
@@ -1136,7 +1131,7 @@ docker compose exec postgres psql -U postgres -d WeKnora `
 
 - 先支持文本 + 目录/读/写文件。
 - 验证：网页选设备发送，设备落盘，网页看到回复。
-- 最后再补 WebSocket、事件表、断线恢复。
+- 接入设备 WebSocket，验证设备断线后按租约恢复。
 
 ---
 
@@ -1181,4 +1176,4 @@ docker compose exec postgres psql -U postgres -d WeKnora
 
 ---
 
-**范围建议**：先只做“阶段 1 + 阶段 2 + 阶段 3 + 阶段 4 的 HTTP 轮询版”，把“网页选设备 → 设备执行 → 网页看到结果”跑通。WebSocket、`workspace_events`、多端实时订阅、确认和产物放到第二阶段。这样每个阶段都有可验证成果，不会被整份设计稿的规模压住。
+**范围建议**：先用公共在线框架跑通双端会话列表和会话详情同步，再用阶段 1 至 4 的 HTTP 轮询版跑通“网页选设备 → 设备执行 → 网页看到结果”，随后补齐设备 WebSocket、确认和产物。

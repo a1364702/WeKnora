@@ -67,7 +67,7 @@ sequenceDiagram
 
 ### 接口与事件提案
 
-发送时用 `target.kind` 选择 `server` 或 `device`，后者指定 `device_id`。同会话重发 `client_request_id` 返回原运行。按 `run_id`、`attempt`、`source_seq` 去重回报，同号异文停止合并。终态和 `run.finished` 同事务提交；`run.cancel` 请求停止，收到确认再结束。
+发送时用 `target.kind` 选择 `server` 或 `device`，后者指定 `device_id`。同会话重发 `client_request_id` 返回原运行。按 `run_id`、`attempt`、`source_seq` 去重设备回报，同号异文停止合并。终态提交成功后再发 `run.finished`，只通知有权且关注的在线端；`run.cancel` 请求停止，收到确认再结束。
 
 ### 权限与失败恢复
 

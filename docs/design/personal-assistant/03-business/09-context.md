@@ -30,7 +30,7 @@ flowchart LR
 
 ## 处理一次，按用途读取
 
-事件提案：采集提交 `capture.created` 后，处理任务按采集编号、来源版本和处理规则版本去重。沿 `internal/router/task.go` 与 `internal/router/sync_task.go` 的任务注册方式接入。提交结果前再次核对权限和当前版本，结果与 `context.processed` 同事务写入。事件只含结果引用、版本和可用范围，消费者重新核权读取。
+事件提案：采集提交 `capture.created` 后，处理任务按采集编号、来源版本和处理规则版本去重。沿 `internal/router/task.go` 与 `internal/router/sync_task.go` 的任务注册方式接入。提交结果前再次核对权限和当前版本，结果与内部事件 `context.processed` 同事务写入。事件只含结果引用、版本和可用范围，消费者重新核权读取。提交成功后再发在线变化。
 
 ```mermaid
 sequenceDiagram
@@ -46,7 +46,7 @@ sequenceDiagram
         C-->>U: 可重试或补充正文
     else 提取成功
         P->>E: 核对位置、旧纠正和当前权限
-        E->>E: 提交可用结论与事件
+        E->>E: 提交可用结论与内部事件
         E-->>D: context.processed
         D->>E: 按用途读取获准证据
         D-->>U: 展示原话和候选理由

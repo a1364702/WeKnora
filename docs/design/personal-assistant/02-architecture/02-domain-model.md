@@ -4,7 +4,7 @@ v1.0 · L2 目标设计 · [总目录](../README.md) · [个人资产](../01-pro
 
 ## 先分清「谁在什么地方用谁的东西」
 
-小林从个人空间授权一份调研技能给团队。团队成员在团队会话运行技能。所属空间、操作者、资源所有者、执行者和接收结果的人可能各不相同。用一个 `user_id` 同时表示这五件事，会在共享、代办或跨端回放时把结果交给错误的人。
+所有资料只归账号。小林获授权为公司代建调研技能，所有者是公司账号，创建人是小林。小周在团队会话里运行技能，本次操作者是小周。分别记录所有者、创建人和每次操作者，另记执行者和结果接收人。代建不自动授予后续编辑或转授权。
 
 ```mermaid
 erDiagram
@@ -12,11 +12,13 @@ erDiagram
     USER ||--o{ DEVICE : registers
     USER ||--o{ MEMBERSHIP : holds
     WORKSPACE ||--o{ MEMBERSHIP : contains
-    WORKSPACE ||--o{ RESOURCE : owns
+    USER ||--o{ RESOURCE : owns
+    USER ||--o{ RESOURCE : creates
+    USER ||--o{ USE : performs
     RESOURCE ||--o{ GRANT : permits
     WORKSPACE ||--o{ GRANT : receives
-    WORKSPACE ||--o{ PROJECT : contains
-    WORKSPACE ||--o{ SESSION : scopes
+    USER ||--o{ PROJECT : owns
+    USER ||--o{ SESSION : owns
     PROJECT o|--o{ SESSION : groups
     SESSION ||--o{ MESSAGE : contains
     SESSION ||--o{ RUN : records
@@ -27,9 +29,11 @@ erDiagram
     GRANT o|--o{ USE : authorizes
 ```
 
-图为目标关系，名称表达职责，数据库可沿用现有类型。`Workspace` 对应工作空间 `Tenant`；`Project` 组织上下文，不增加权限。`Session.UserID` 在现有实现中也能指向外部主体，不能假设都是 Web 账号。账号绑定需核验渠道身份；绑定记录不自动改变已存历史的所有者。
+图为目标关系。`USER` 表示账号，含公司账号。个人空间是本人账号的资料视图，图中的 `WORKSPACE` 是协作空间，只组织成员、原件引用和权限。`Project` 组织上下文，不增加权限。现有 `Tenant` 继续隔离租户；`Session.UserID` 也能指向外部主体，不能假设都是 Web 账号。账号绑定需核验渠道身份；绑定记录不自动改变已存历史的所有者。
 
-`Resource` 为知识、工具、技能或智能体提供稳定引用。`Grant` 从源资源指向一个目标空间，限定版本和动作。`Use` 保留本次使用依据和结果归属。团队审批只能在授权范围内放行动作。跨空间时会话和执行结果仍归调用空间，来源方默认只看到必要的使用审计。
+`Resource` 为项目、会话、知识、工具、技能或智能体提供稳定引用。`Grant` 让协作空间引用原件，限定版本和动作。每份资源先设全员默认权限，有成员覆盖时优先用覆盖值，两者都受所有者授权上限约束。仅使用可按许可调用，获编辑权的成员可共同修改同一份原件。团队审批不能扩大权限。
+
+`Use` 保留本次使用依据和结果归属。共享不改变会话所有者，新结果默认归调用账号，获授权代建时归委托账号。来源方默认只看到必要的使用审计。
 
 ## 再分清「发生过的事」和「认为它意味着什么」
 
@@ -60,6 +64,6 @@ flowchart LR
 
 ## 开发时使用的标识
 
-`resource_id` 定位对象，`version` 判断对象新旧；`event_id` 标识一次变化；`cursor` 续接一个获授权的订阅；`client_request_id` 复用同一次用户操作；`run_id` 跟踪一次实际运行。同一个创建请求重发不多建会话，同一个会话以后可以有多个运行。`schema_version` 只描述协议格式。
+`resource_id` 定位对象，`version` 用于合并快照与在线变化；`client_request_id` 复用同一次用户操作；`run_id` 跟踪一次实际运行。同一个创建请求重发不多建会话，同一个会话以后可以有多个运行。`schema_version` 只描述协议格式。
 
 检查例子：团队同一技能连续调用两次，应该有两条执行记录、同一授权引用、各自的结果。撤销授权后旧调用记录可按审计策略保留，但从记录发起重跑要重新检查授权。

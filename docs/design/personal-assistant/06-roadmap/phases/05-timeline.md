@@ -13,7 +13,7 @@ v1.0 · 目标设计 · [总目录](../../README.md) · [上一阶段](04-daily-
 1. 参照 `internal/application/service/datasource_service.go` 的 `ProcessSync`，复用 `internal/datasource/connector.go` 的增量读取能力。个人来源逐项送收件箱，保存成功再推进游标。中途停机后续读，核对新增、修改和删除各生效一次。
 2. 桌面端先开放指定目录，再单独开启应用活动记录。显示采集状态，排除敏感应用。在相邻目录各改一份文件，只有获准目录产生记录；点击暂停后再改应无新增。
 3. 参照 `internal/router/routes_chat.go` 的 `TranscribeVoiceInput` 接语音，照片复用图片处理流程。会议先核对同意范围，原件与转写分开留存。只准留摘要时检查原录音已按约定清除。
-4. 按项目和互相引用的线索串起研究轨迹，分别记录发生与接收时间。单独保存经历和活动的顺序，清理短期同步日志后仍能用 `internal/handler/message.go` 的 `LoadMessages` 回到原话。拆分经历后重新分组，保留人工选择。
+4. 按项目和互相引用的线索串起研究轨迹，分别记录发生与接收时间。单独保存经历和活动的顺序，重新登录后仍能用 `internal/handler/message.go` 的 `LoadMessages` 回到获准保留的原话。拆分经历后重新分组，保留人工选择。
 
 ## 回看演练与边界
 

@@ -1,69 +1,40 @@
 # 06.S04 服务端事件与订阅
 
-v1.0 · 状态：目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [存储](03-storage.md) · [协议](02-protocol.md) · [客户端](05-client.md)
+v1.1 · 目标设计，待实现 · [总目录](../../../README.md) · [同步框架](../../../04-framework/03-sync.md) · [协议](02-protocol.md) · [存储](03-storage.md) · [客户端](05-client.md)
 
-## 接到现有入口
+## 公共服务接入
 
-在 `internal/router/routes_chat.go` 的 `RegisterSessionRoutes` 里，从传入的 `/api/v1` 路由组挂 `GET /workspace/events` 和 `GET /sync/changes`。两者沿用 Viewer 检查，1A 还要求有效网页用户和当前空间成员资格，拒绝匿名、API Key 和渠道身份。保留 `internal/handler/session/stream.go` 的 `ContinueStream` 供单轮回复使用。
+用现有依赖容器装配同步服务，独立于会话业务。在 `/api/v1` 认证路由组注册 `GET /sync/events`。1A 只接有效网页账号，匿名、API Key 和渠道身份不接入。保留 `internal/handler/session/stream.go` 的单轮 `ContinueStream`。空间和详情接入时按[协议](02-protocol.md)增加关注管理。
 
-`internal/handler/session/session_events.go` 负责参数、状态码和刷流。`internal/application/service/` 负责鉴权、过滤和查询。`internal/eventstore/` 只读写流与游标。建议接入以下方法：
-
-```go
-// WorkspaceEvents 先校验起点，再建立当前主体的工作空间流。
-func (h *Handler) WorkspaceEvents(c *gin.Context)
-
-// SyncChanges 返回会话主题的一页最新可见状态。
-func (h *Handler) SyncChanges(c *gin.Context)
-
-// Subscribe 按提交顺序调用 emit，连接取消或写失败即退出。
-func (s *sessionService) Subscribe(ctx context.Context, from eventstore.Cursor, emit func(eventstore.Event, string) error) error
-```
-
-`cursor.go` 的 `CursorManager` 应签发可跨实例校验的不透明令牌。内容绑定用途、主体、空间、流标识、主题集、已扫描位置和期限。分页令牌另带固定上界。校验后与登录上下文逐项核对，拒绝换人、换空间、换主题或把页令牌当作流游标。校验当前权限优先于读取历史。
+| 职责 | 输入与结果 |
+| --- | --- |
+| 连接管理 | 登录身份、实例和连接编号。登记账号连接后发送 `ready`，退出或断开时释放索引、队列和关注。 |
+| 关注管理 | 按连接维护已核权的空间与资源集合，拒绝跨账号修改和过时的登记。 |
+| 事件路由 | 业务提供已提交的对象引用、版本和权限判断。按所有账号、直接授权、关联空间和详情观察查找候选连接。 |
+| 发送 | 发出前核对当前身份、成员、动作和允许字段。按连接与事件去重，使用有界队列发给在线端。 |
 
 ```mermaid
 flowchart TD
-    A[认证并核对游标] --> B{仍在保留范围内}
-    B -->|否| C[开流前返回 410]
-    B -->|是| D[登记唤醒并按序查库]
-    D --> E{有待扫描记录}
-    E -->|有| F[核对当前权限和事件归属]
-    F --> G[逐帧发送或过滤后发 checkpoint]
-    G --> D
-    E -->|无| H[等待唤醒或定时追读]
-    H --> D
-    H -->|取消或撤权| I[注销并释放连接]
+    A[原件提交成功] --> B[发布一次资源变化]
+    B --> C[所有账号与直接授权]
+    B --> D[关联空间中的关注者]
+    B --> E[资源观察者]
+    C & D & E --> F[合并候选连接]
+    F --> G{当前路径允许接收吗}
+    G -->|允许| H[裁剪后发送，回查仍核权]
+    G -->|拒绝或无法核实| I[跳过受保护数据]
 ```
 
-## 建连和持续读取
+## 三个路由例子
 
-```http
-GET /api/v1/workspace/events?cursor=cA HTTP/1.1
-Authorization: Bearer <token>
-Accept: text/event-stream
+1. 本人会话：`session.created` 和 `session.updated` 来自实际提交的普通网页会话。核对会话本人归属和现有租户隔离，按账号投递。侧栏收起时客户端仍可收到。其他账号或无关访问范围不能拿到私有编号。
+2. 共享原件：小陈经研发空间修改小林的文档。以文档 ID 查原件的所有账号和有效共享关系，覆盖其他获权空间。多个入口命中同一连接只发一次轻量提示，正文由对应视图按自己的授权另取。固定版本的授权不会跟随原件升级。
+3. 权限变化：对比变更前后的受影响账号，立即使失效路径停止服务。通过账号连接通知重查权限，包含未打开空间及刚失权的账号。失效提示不附敏感内容。仍有独立授权的路径继续有效。删除前保留必要的可见范围，无法安全发送编号时只提示刷新。
 
-HTTP/1.1 200 OK
-Content-Type: text/event-stream
-Cache-Control: no-cache
-X-Accel-Buffering: no
+## 连接和故障
 
-id: cB
-event: session.created
-data: {"event_id":"e1","type":"session.created","schema_version":1,"occurred_at":"2026-12-15T08:00:00Z","subject":{"type":"session","id":"s7","version":"1"},"data":{}}
+登记与 `ready` 有序，同一连接串行写帧并 `Flush`。关注更新需要确认本次登录和连接归属，校验成功后再替换。撤权期间排队的帧在写出前重新核权。关闭时只释放本连接；慢端队列溢出或写超时主动断开。空闲时建议每 15 秒发心跳，定期复核登录和授权。等待期间不占用数据库连接。
 
-id: cC
-event: checkpoint
-data: {}
+多实例用 Redis 等现有分发能力传递最小变化引用，各实例只匹配本机连接。关注控制请求需路由至持有连接的实例。跨实例分发异常时，让受影响的连接重新初始化；客户端前台恢复和周期核对兜底。服务端重启后客户端重新连接，业务查询仍能读到已提交结果。
 
-```
-
-1. 在发送 200 前核对流头，坏参数返回 400，登录失效 401，越界访问 403，过期返回 `410 {"code":"cursor_expired","request_id":"r9"}`。先登记唤醒，再从游标之后读首批，覆盖列表返回至建连之间的写入。每批结束释放读事务，等待期间不占数据库连接。
-2. 按 `seq` 升序扫描。先匹配事件可见范围和所属人，再按当前网页列表规则批量核对。删除按删除前范围和现有授权判断。发帧前再查登录和撤权状态，失权立即关闭，禁止发出待写 ID。查询失败与无权分开处理，失败不能推进。映射 `event.go` 到[协议帧](02-protocol.md)，只暴露引用，版本转字符串。
-3. 每个业务帧的 `id` 只覆盖已检查的前缀。尾部还有过滤项时发送 `checkpoint`，全批不可见也能推进。帧以空行结束并 `Flush`。写入超时、请求取消或流中发现过期时断开，重连再返回 HTTP 错误。客户端用最后成功应用的位置续接。
-4. 提交后本机唤醒，跨实例用 Redis 通知流标识。每条连接只保留一个待唤醒信号。空闲时建议每 15 秒发 `: ping` 并查流头，信号丢失仍能追读。限制每人连接数及写超时，慢连接断开后按库中记录补收。
-
-## 批量恢复与验证
-
-`GET /api/v1/sync/changes?resource=session&since=cA&limit=100` 首次固定上界，后续用 `page_token`。限制单页扫描量，按连续原始区间过滤后再按 ID 合并。一次读取最新授权行及删除依据。行可比上界新，但游标只到本页扫描末位。无法确认移除时中止该页并重试，禁止跳过。会话页不能替其他主题确认进度。
-
-验证断开 Redis、服务重启、连续隐藏两批和发送中途退出。对照事件 ID、发送延迟、追读落后量和关闭原因，确认无授权泄露、无连接残留。日志不记录令牌或会话内容。
+验证提交失败、跨实例发送失败、同一连接多路径命中、授权刚撤销、慢端和实例重启。记录在线数、发送延迟、关闭原因和重新初始化结果，日志避开令牌、私人标题及正文。

@@ -12,7 +12,7 @@ v1.0 · 目标设计 · 阶段 6：理解决策；阶段 7：持续跟进 · [�
 
 `internal/router/routes_memory.go` 按当前身份管理个人条目，已有确认、拒绝、删除和导出。`internal/types/memory.go` 的 `MemoryItem` 保存来源消息、有效时间和替代关系，`MemoryTombstone` 记录主动遗忘。`internal/application/service/memory/extract.go` 负责会话提取，`internal/application/service/chat_pipeline/memory_recall.go` 调用 `Recall`。还需让多份证据、项目例外和撤回同时约束写入与召回。
 
-在同一空间和记忆主体内，按主题及适用范围比较候选。不同项目的规则可以并存。每版关联支持材料、反例和本人确认记录；发生时间决定何时适用，记录时间说明何时得知。新规则生效时结束旧版有效期，保留替代关系。旧资料迟到只补历史，人工纠正优先。失效时间和停止主动提醒的时间分别管理。
+在当前租户内，按所属账号、记忆主体、主题及适用范围比较候选。不同项目的规则可以并存。每版关联支持材料、反例和本人确认记录；发生时间决定何时适用，记录时间说明何时得知。新规则生效时结束旧版有效期，保留替代关系。旧资料迟到只补历史，人工纠正优先。失效时间和停止主动提醒的时间分别管理。
 
 ```mermaid
 flowchart TD

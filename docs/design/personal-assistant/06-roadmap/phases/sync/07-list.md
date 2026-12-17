@@ -2,7 +2,7 @@
 
 v1.0 · 状态：1B 目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [创建与自动标题](06-create.md) · [客户端](05-client.md) · [断线恢复](10-recovery.md)
 
-## 把每个写入口接到变化记录
+## 让各写入口在提交后发布变化
 
 1A 跑通后，沿用 `internal/router/routes_chat.go` 和 `internal/handler/session/handler.go`。服务层从上下文取空间、主体，沿用 `loadSessionForManage` 或对应操作的校验。写入时按实际归属、未删除条件复查，返回事件还须满足普通网页列表权限。下表路径均以 `/api/v1/sessions` 开头。
 
@@ -17,7 +17,7 @@ v1.0 · 状态：1B 目标设计，待实现 · [总目录](../../../README.md) 
 
 ## 找到真正提交的事务
 
-`internal/application/repository/session.go` 的 `UpdateLastRequestState` 也会改 `updated_at`，影响排序时要递增版本并写更新事件，载荷不含配置。分支走 `CreateForkedWithAssignment`，跳过了创建钩子。要显式设置版本，在复制消息、产物及可选分配成功后统一追加，覆盖无分配时提前返回的路径。源会话忙返回 409，无新行和事件。
+`internal/application/repository/session.go` 的 `UpdateLastRequestState` 也会改 `updated_at`，影响排序时要递增版本并在提交后通知，载荷不含配置。分支走 `CreateForkedWithAssignment`，跳过了创建钩子。显式设置版本，在复制消息、产物及可选分配提交成功后统一发布，覆盖无分配时提前返回的路径。源会话忙返回 409，无新行和事件。
 
 单删、批删和全部删除沿 `internal/application/service/session.go` 查到两条路径。普通仓储使用 `Delete`、`BatchDelete` 等；启用 `sandboxalloc/cleanup.go` 时走 `internal/application/repository/sandbox_allocation.go` 的 `DeleteSessionsRetiring`。建议两边共用事务内方法：
 
@@ -26,11 +26,11 @@ v1.0 · 状态：1B 目标设计，待实现 · [总目录](../../../README.md) 
 func DeleteSessionsTx(ctx context.Context, tx *gorm.DB, tenantID uint64, ownerID string, ids []string) (map[string]int64, error)
 ```
 
-先去重并按 ID 锁行，记下删除前可见范围。软删、版本加一、写删除事件和已有清理登记一起提交。只对实际命中行发事件，提交后再唤醒。清理目录失败由原任务重试。补收返回如 `"removed":[{"id":"s7","version":"4"}]`。
+先去重并按 ID 锁行，记下删除前可见范围。软删、版本加一和已有清理登记一起提交。仅对提交成功的命中行发布删除通知。清理目录失败由原任务重试。离线端恢复后直接重查当前列表。
 
 ```mermaid
 flowchart TD
-    A[操作回包或补收结果] --> B{版本高于本地行和删除记录}
+    A[操作回包或在线变化] --> B{版本高于本地行和删除记录}
     B -->|否| C[忽略重复或迟到结果]
     B -->|是| D{已确认删除}
     D -->|是| E[移除并保存删除版本]
@@ -48,4 +48,4 @@ flowchart TD
 
 例如删除第 30 行后，原第 31 行应补到首页末尾。若只从当前页减掉一行，继续向下翻就会漏掉它。重取期间再有变动，合并成一次待刷新请求。用户正在搜索时，改名可能让会话进入或离开结果集，按原关键词重查，搜索页的总数不能覆盖普通列表总数。
 
-验证加载 61 行后把第 61 行置顶，批删跨页两行，再回放删除前的旧响应。两端应各有 59 行，顺序、分组和总数一致。分别开关工作区清理并模拟分支写入失败，确认失败事务没有可见事件。
+验证加载 61 行后把第 61 行置顶，批删跨页两行，再放行删除前的旧响应。两端应各有 59 行，顺序、分组和总数一致。分别开关工作区清理并模拟分支写入失败，确认失败事务没有可见事件。

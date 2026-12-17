@@ -1,48 +1,47 @@
 # 06.S03 数据库与变化记录
 
-v1.0 · 状态：目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [协议](02-protocol.md) · [订阅](04-server.md)
+v1.1 · 目标设计，待实现 · [总目录](../../../README.md) · [协议](02-protocol.md) · [会话写入](06-create.md) · [服务端](04-server.md)
 
-## 两套迁移，一套顺序
+## 先划清保存范围
 
-在 `migrations/versioned/` 和 `migrations/sqlite/` 分别取下一个可用编号，成对编写 `session_sync.up.sql`、`session_sync.down.sql`。对照 PostgreSQL 的 `000039_session_user_id_and_pin.up.sql` 和 SQLite 的 `000039_session_kind.up.sql`，保留已有归属、置顶和类型索引。先扩表，再让所有写入实例接入，最后开放快照与订阅。混用旧写入端时无法保证每次修改都有事件。
+用户断网期间，文档 A 经历创建、改名、删除，文档 B 连改三次。恢复后列表直接返回 B 最新版。同步服务只给在线连接发变化，离线端从业务查询重建视图。
 
-| 表 | 字段、约束和读取方式 |
+| 数据 | 保存位置与期限 |
 | --- | --- |
-| `sessions` | 增加 `version BIGINT NOT NULL DEFAULT 1`。旧行从 1 开始，初始列表直接读取，无须补造创建事件。每次影响列表的有效写入递增一次，软删也递增。 |
-| `event_stream_heads` | 主键 `(tenant_id,scope_type,scope_id)`，空间流取 `workspace` 和空间 ID，会话流取 `session` 和会话 ID。`last_seq` 为已提交上界，`floor_seq` 为已清掉的末位，初值都为 0。 |
-| `workspace_events` | 主键 `(tenant_id,seq)`；`event_id` 唯一。存 `operation_id,type,schema_version,occurred_at,subject_type,subject_id,subject_version,visibility,user_id,data`。索引 `(tenant_id,subject_type,seq)` 支持单主题补收，`(tenant_id,occurred_at,seq)` 辅助清理。 |
-| `session_events` | 主键 `(tenant_id,session_id,seq)`；`event_id` 唯一。复用事件元数据和对象引用，另存可空 `run_id`，建 `(tenant_id,session_id,run_id,seq)` 索引。1C 跨轮连续追加，1A 不写消息片段。 |
+| 原件、所有账号、业务版本、权限关系 | 各业务的持久数据。共享空间引用原件。创建人、实际操作者和访问依据按业务记录。 |
+| 账号连接、空间关注、资源观察、发送队列 | 持有连接的服务实例内存。连接关闭即释放。 |
+| 窗口代次、临时去重、初始化期间的变化 | 当前客户端实例内存，换账号清空，重新初始化时丢弃前一代次。 |
+| 业务历史、任务、幂等回执、审计、用户通知 | 各自独立保存。需可靠执行的工作和业务记录一起登记。 |
 
-空间、会话和用户列沿用现表类型。PostgreSQL 用 `BIGINT`、`TIMESTAMPTZ`、`JSONB`；SQLite 用 64 位 `INTEGER`、统一 UTC 时间文本和 JSON 文本。Go 内部序号及版本用 `int64`，对外用十进制字符串。事件保留删除前的归属和可见范围，禁止级联删除抹掉补收依据。网页私有事件只存变动字段名，空归属不扩大可见范围。创建去重表见[会话创建](06-create.md)。
+## 会话首批迁移
 
-## 跟随业务事务分配序号
+在 `migrations/versioned/` 和 `migrations/sqlite/` 分别取下一可用编号，成对编写 `session_sync.up.sql`、`session_sync.down.sql`。沿用已有会话类型、归属与置顶索引。上线前确认两种数据库的所有写入口都能维护版本。
 
-在 `internal/eventstore/store.go` 补齐现有 `EventStore`，复用 `event.go` 的 `Event`、`StreamScope`。建议签名如下，调用者传入业务事务，追加函数不自行提交。
+| 位置 | 目标约束 |
+| --- | --- |
+| `sessions.version` | `BIGINT NOT NULL DEFAULT 1`，SQLite 使用 64 位 `INTEGER`。旧行从 1 开始。修改可见字段、影响排序以及软删除时递增，值不变不增。Go 用 `int64`，对外用十进制字符串。 |
+| `sessions.title_manual` | 默认假，显式修改或清空标题时置真。省略标题字段时保留原值。 |
+| `session_create_requests` | 以当前租户隔离范围、本人 ID 和 `client_request_id` 唯一定位创建意图，保存规范化参数、正式会话 ID 和创建时间。删除后清理敏感参数并按策略防止旧请求复建。详见[创建](06-create.md)。 |
 
-```go
-// Append 在调用方事务内推进流头并写入一条变化，返回流内序号。
-func (s *EventStore) Append(ctx context.Context, tx *gorm.DB, e Event) (int64, error)
+现有 `tenant_id` 继续限制物理访问范围，不能据此推断所有账号。本人网页同步条目需要明确归属，继续排除维护、IM、嵌入、API 和委派记录。权限与迁移原则见[数据模型](../../../02-architecture/02-domain-model.md)。
 
-// ReadPage 只读取指定流在开闭区间内的连续记录，边界与记录共用视图。
-func (s *EventStore) ReadPage(ctx context.Context, tx *gorm.DB, q EventQuery) (EventPage, error)
-```
+## 事务边界
 
 ```mermaid
 flowchart TD
-    A[开启业务事务] --> B[校验归属并写会话版本]
-    B --> C[初始化并更新本流流头]
-    C --> D[用新序号插入事件]
-    D --> E{提交成功}
-    E -->|是| F[唤醒读者]
-    E -->|否| G[行和流头一起撤销]
+    A[开始业务事务] --> B[核对归属、授权与预期版本]
+    B --> C[写原件、版本和必要回执]
+    C --> D{最外层事务提交成功吗}
+    D -->|否| E[返回错误，不发通知]
+    D -->|是| F[发布资源变化引用]
+    F --> G[按权限通知在线连接]
+    F --> H[通知故障由当前状态查询校准]
 ```
 
-1. `internal/application/repository/session.go` 在写入前锁定目标，批量按 ID 排序。条件未命中或值不变时不占序号。需要同时写两条流时，先空间、再按会话 ID 排序，用同一 `operation_id` 关联，每条事件独立编号。
-2. 在同一个 `tx` 内执行 `INSERT ... ON CONFLICT DO NOTHING` 确保流头存在，再按完整主键 `UPDATE ... SET last_seq=last_seq+1`，随后读回该值并插入事件。PostgreSQL 对同一个流头的更新互相等待直到提交。SQLite 在写事务开头取得写权，遇 `SQLITE_BUSY` 有限退避后重试整个事务。事务内不调用模型或网络。
-3. 任一步失败都把错误交回外层。只有最外层 `Transaction` 成功返回才通知。验证两个并发写者：甲拿到 41 暂停，乙不能提前发布 42；甲放弃后乙应取得 41。关掉通知后仍能从 40 查到乙。
+复用 `internal/application/repository/session.go` 的 `Create` 和 `lockLiveWebUser`。在同一事务确认请求号、写入会话、回填回执。修改时按当前版本条件写入；手动命名优先于迟到的自动标题。模型调用和网络投递放在事务外。按实际提交的对象生成通知，重复提交原请求只返回原结果。
 
-## 读取和清理
+列表总数和行使用一致读视图。PostgreSQL 可使用只读 `REPEATABLE READ`，SQLite 在同一连接开启读事务。SQLite 写冲突按有界策略重试整个幂等操作。首次读取和重连都查询业务表。1C 由消息与运行记录提供当前片段、工具和终态，按消息历史单独分页。
 
-PostgreSQL 用只读 `REPEATABLE READ`，SQLite 在同一连接开启读事务。把 `QueryPaged` 内两次 `r.db` 查询改为使用传入的 `tx`，同时取流头，缺行视为 0。按 `seq > after AND seq <= upper ORDER BY seq` 读取，限制每批条数。
+## 检查
 
-`retention.go` 只裁掉已过保留期的连续前缀，保护活跃与挂起会话。删除记录和推进 `floor_seq` 同事务完成。位置等于下界仍可读，小于下界返回 `410 cursor_expired`。在两种数据库分别验证旧库升级、空库首写、事件插入失败、清理与翻页并发。降级前停用新读写，逆序撤销新增索引、表和列，保留会话正文与归属。
+分别验证空库、旧库升级、并发创建、手改和自动生成竞争、提交失败、提交后推送中断。提交失败时无可见会话或通知；推送中断时已提交的会话仍可查，重新初始化后出现一次。降级前停用新写入逻辑，保留会话内容和归属。

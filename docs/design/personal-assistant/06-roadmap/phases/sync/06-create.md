@@ -27,7 +27,7 @@ sequenceDiagram
     participant D as 数据库
     participant B as 另一端
     A->>G: POST 带稳定请求键
-    G->>D: 同事务写请求记录、会话、创建事件
+    G->>D: 同事务写请求回执、会话和版本
     D-->>G: 提交成功
     G-->>A: 201 和版本 1
     G-->>B: session.created
@@ -43,7 +43,9 @@ sequenceDiagram
 在两套迁移增加 `session_create_requests`，唯一键 `(tenant_id,user_id,client_request_id)`，存 `request_params,session_id,created_at`，按 `session_id` 建索引。`request_params` 仅存规范化后的 `kind,title,description,project_dir`，缺省值补齐后逐项比较。结合初始时间和 ID 重建创建回执，保留请求键直到会话清理策略允许释放。删除后保留防重标记并清除敏感内容，旧键不得复建会话。
 
 1. 在 `internal/application/repository/session.go` 复用 `Create` 的事务和 `lockLiveWebUser`。按唯一键占位，使用 `ON CONFLICT DO NOTHING`。冲突时读取已提交记录，先核对当前权限。已删除返回 404，同参返回原 201，不再触发首问；异参返回 `409 {"code":"idempotency_conflict","request_id":"r2"}`。处理器须在通用 500 分支前识别冲突。
-2. 首次占位成功后插入版本 1 的会话，将生成的 ID 和创建时间回填到请求记录，同事务追加 `session.created`。任何一步失败都撤销占位。提交后才唤醒，允许通知早于 HTTP 回包。创建端只在该操作首次成功时执行 `navigateToSession`，另一端只更新侧栏。
+2. 首次占位成功后插入版本 1 的会话，将生成的 ID 和创建时间回填到请求记录。事务失败撤销占位，成功后发布 `session.created`，通知可能早于 HTTP 回包。创建端只在首次取得该操作的成功回执时执行 `navigateToSession`，另一端只更新侧栏。
+
+创建和首问分别确认。`creatChat.vue` 在收到创建回执后把待发送内容关联正式会话 ID。聊天页确认首问被受理后才清理输入。明确未发送时在原会话中重试；结果未知先核对消息，保留输入供用户确认。1C 接入[运行请求号](09-streaming.md)后，按同一轮请求查询结果。
 
 ## 自动标题不能盖掉手动标题
 
@@ -54,7 +56,7 @@ sequenceDiagram
 func (r *sessionRepository) SetInitialTitle(ctx context.Context, tenantID uint64, ownerID, id, title string) (bool, error)
 ```
 
-增加 `sessions.title_manual`，默认假，手动编辑即置真，包括主动清空。条件更新要求归属精确匹配、未删除、标题为空且未手改。仅写标题、服务端时间与 `version=version+1`。命中一行才在同事务写 `session.updated`，`changed_fields` 含 `title`。零行时重读，禁止向原 `EventBus` 发送未落库的候选标题。模型失败保留占位，不妨碍继续聊天。
+增加 `sessions.title_manual`，默认假，手动编辑即置真，包括主动清空；未提交标题字段时保持原值。条件更新要求归属精确匹配、未删除、标题为空且未手改。仅写标题、服务端时间与 `version=version+1`。命中一行且提交成功才发布 `session.updated`，`changed_fields` 含 `title`。零行时重读，禁止向原 `EventBus` 发送未落库的候选标题。原单轮 `session_title` 无版本时只触发回查。模型失败保留占位，不妨碍继续聊天。
 
 例如模型开始时版本为 1，用户先置顶，版本变为 2。此时标题仍空且没有手动编辑，自动命名应保留置顶状态并生成版本 3。若用户先把标题改为「周六出行」，迟到的模型结果只读取现值，不能再占一个版本。两次生成同时完成时，由数据库条件决定哪次生效。异步任务启动前复制会话标识与归属，避免和首问处理共用可写对象。
 

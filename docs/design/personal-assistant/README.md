@@ -1,15 +1,18 @@
 # 00.00 个人超级助理设计总目录
 
-v1.0 · 2026-12-15 · 设计与实施指引 · [回到产品总纲](../personal-super-assistant.md)
+v1.1 · 2026-12-17 · 设计与实施指引 · [回到产品总纲](../personal-super-assistant.md)
 
-以 WeKnora 为基础，让人换设备后能继续做同一件事，让日常工作留下有出处、可纠正、能带走的个人积累。个人空间和团队空间共用空间模型，分享只授予指定用途。本文是设计目录，文档齐备不代表功能已上线。
+以 WeKnora 为基础，让人换设备后能继续做同一件事，让日常工作留下有出处、可纠正、能带走的个人积累。所有资料归账号，个人空间展示本人资产，共享空间按权限组织同一份原件。本文是设计目录，实施进度见[里程碑](06-roadmap/03-milestones.md)。
+
+**第一项工程：先设计公共在线同步框架，再接入会话。** 每个客户端登录后自动接收账号变化，打开共享空间时登记关注，高频详情按需观察。普通模块在本地监听事件。重新联网后，当前模块按最新权限重新初始化，其他模块打开时再加载。
 
 ## 选一条阅读路径
 
 | 现在想解决什么 | 建议顺序 |
 | --- | --- |
 | 看懂整个系统 | [用户旅程](01-product/02-user-scenarios.md) → [系统架构图](02-architecture/01-overview.md) → [对象关系](02-architecture/02-domain-model.md) → [现有能力与缺口](02-architecture/07-weknora-gap-analysis.md) |
-| 开始第一笔开发 | [多平台同步施工单](06-roadmap/phases/01-multi-platform-sync.md) → [现有链路](06-roadmap/phases/sync/01-current.md) → [协议](06-roadmap/phases/sync/02-protocol.md) → [事务与序号](06-roadmap/phases/sync/03-storage.md) |
+| 了解谁能修改同一份资料 | [账号与空间](08-decisions/002-workspace-ownership.md) → [资源授权](03-business/03-resource-sharing.md) → [权限判断](04-framework/09-permission.md) |
+| 开始第一笔开发 | [同步决策](08-decisions/004-sync-strategy.md) → [公共框架](04-framework/03-sync.md) → [施工单](06-roadmap/phases/01-multi-platform-sync.md) → [现有链路](06-roadmap/phases/sync/01-current.md) → [协议](06-roadmap/phases/sync/02-protocol.md) → [存储边界](06-roadmap/phases/sync/03-storage.md) |
 | 理解一篇收藏如何产生价值 | [端到端时序](02-architecture/04-data-flow.md) → [自动关联](03-business/09-context.md) → [当时为什么这样选](03-business/13-decision.md) → [新证据如何提醒](03-business/16-watch.md) |
 | 把个人技能给两个团队用 | [资源归属](03-business/03-resource-sharing.md) → [技能发布](03-business/18-skill.md) → [运行与审批](03-business/19-execution.md) → [撤销演练](06-roadmap/phases/10-sharing.md) |
 
@@ -71,7 +74,7 @@ flowchart LR
 
 | 第一阶段 | S 系列：同步技术细节 |
 | --- | --- |
-| 1A 发现新会话 | [S01 现状](06-roadmap/phases/sync/01-current.md) · [S02 协议](06-roadmap/phases/sync/02-protocol.md) · [S03 变化记录](06-roadmap/phases/sync/03-storage.md) · [S04 订阅服务](06-roadmap/phases/sync/04-server.md) · [S05 客户端](06-roadmap/phases/sync/05-client.md) · [S06 创建和自动标题](06-roadmap/phases/sync/06-create.md) |
+| 框架与 1A 发现新会话 | [S01 现状](06-roadmap/phases/sync/01-current.md) · [S02 协议](06-roadmap/phases/sync/02-protocol.md) · [S03 存储边界](06-roadmap/phases/sync/03-storage.md) · [S04 订阅服务](06-roadmap/phases/sync/04-server.md) · [S05 客户端](06-roadmap/phases/sync/05-client.md) · [S06 创建和自动标题](06-roadmap/phases/sync/06-create.md) |
 | 1B～1D 扩展与恢复 | [S07 列表](06-roadmap/phases/sync/07-list.md) · [S08 消息](06-roadmap/phases/sync/08-messages.md) · [S09 流式运行](06-roadmap/phases/sync/09-streaming.md) · [S10 故障恢复](06-roadmap/phases/sync/10-recovery.md) · [S11 真实平台](06-roadmap/phases/sync/11-platforms.md) |
 
 ## 07 开源研究
