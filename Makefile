@@ -66,6 +66,7 @@ help:
 	@echo "  dev-app           启动后端应用（本地运行，需先运行 dev-start）"
 	@echo "                    已 make anydoc-lib 时自动链接 anydoc 引擎"
 	@echo "  dev-frontend      启动前端（本地运行，需先运行 dev-start）"
+	@echo "  proto             检查公共协议，生成 Go 和 TypeScript 代码"
 	@echo ""
 	@echo "Lite 模式（零外部依赖）:"
 	@echo "  build-lite        构建 Lite 版本（先构建前端到 web/，再构建 Go；SKIP_FRONTEND=1 跳过前端）"
@@ -81,16 +82,8 @@ MAIN_PATH=./cmd/server
 DOCKER_IMAGE=wechatopenai/weknora-app
 DOCKER_TAG=latest
 
-# Platform detection
-ifeq ($(shell uname -m),x86_64)
-    PLATFORM=linux/amd64
-else ifeq ($(shell uname -m),aarch64)
-    PLATFORM=linux/arm64
-else ifeq ($(shell uname -m),arm64)
-    PLATFORM=linux/arm64
-else
-    PLATFORM=linux/amd64
-endif
+# 仅在目标需要 Docker 平台时查询架构，协议生成不依赖 uname。
+PLATFORM = $(if $(filter aarch64 arm64,$(shell uname -m)),linux/arm64,linux/amd64)
 
 # Build the application
 build:
@@ -113,6 +106,10 @@ run: build
 test:
 	bash scripts/docker-entrypoint_test.sh
 	go test -v ./...
+
+.PHONY: proto
+proto:
+	npm --prefix frontend run proto
 
 # Generate reviewed metadata + protocol overrides, then verify every model.
 .PHONY: model-catalog-generate model-catalog-check

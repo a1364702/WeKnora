@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/centrifugal/centrifuge"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -92,6 +93,7 @@ type RouterParams struct {
 	MCPEndpointService           interfaces.MCPEndpointService
 	MCPServer                    *mcpserver.Server
 	RedisClient                  *redis.Client
+	RealtimeNode                 *centrifuge.Node // 当前进程的实时连接节点
 	DataSourceHandler            *handler.DataSourceHandler
 	DataSourceCredentialsHandler *handler.DataSourceCredentialsHandler
 	WeKnoraCloudHandler          *handler.WeKnoraCloudHandler
@@ -208,6 +210,11 @@ func NewRouter(params RouterParams) *gin.Engine {
 	// middleware). The ticket is minted by an authenticated POST.
 	RegisterSandboxTerminalRoutes(r, params.SessionHandler)
 	RegisterSandboxDesktopRoutes(r, params.SessionHandler)
+	// 浏览器在 Centrifuge 的首个 Connect 帧中提交登录凭据。
+	if params.RealtimeNode != nil {
+		ws := centrifuge.NewWebsocketHandler(params.RealtimeNode, centrifuge.WebsocketConfig{})
+		r.GET("/api/v1/realtime/connect", gin.WrapH(ws))
+	}
 	r.GET("/api/v1/local-browser/extension", params.SessionHandler.BrowserSkillExtension)
 	r.POST("/api/v1/local-browser/extension/authorize", params.SessionHandler.BrowserSkillAuthorize)
 	r.POST("/api/v1/local-browser/internal", params.SessionHandler.BrowserSkillInternal)

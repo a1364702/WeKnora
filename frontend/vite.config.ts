@@ -53,6 +53,14 @@ const DEV_PROXY_TARGET =
   process.env.FRONTEND_BACKEND_URL ||
   'http://localhost:8080'
 
+// 保留浏览器的 Host 和 Origin，供实时连接做同源校验。
+const realtimeProxy = {
+  target: DEV_PROXY_TARGET,
+  changeOrigin: false,
+  secure: false,
+  ws: true,
+}
+
 function resolveVueOfficePptxEntry(): string {
   try {
     const pkgDir = dirname(require.resolve('@vue-office/pptx/package.json'))
@@ -164,6 +172,7 @@ export default defineConfig({
         timeout: 3_600_000,
         proxyTimeout: 3_600_000,
       },
+      '^/api/v1/realtime/connect$': realtimeProxy,
       '/api': {
         target: DEV_PROXY_TARGET,
         changeOrigin: true,
@@ -197,6 +206,7 @@ export default defineConfig({
         timeout: 3_600_000,
         proxyTimeout: 3_600_000,
       },
+      '^/api/v1/realtime/connect$': realtimeProxy,
       '/api': {
         target: DEV_PROXY_TARGET,
         changeOrigin: true,

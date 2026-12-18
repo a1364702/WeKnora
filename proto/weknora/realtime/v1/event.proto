@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package weknora.realtime.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Tencent/WeKnora/internal/gen/weknora/realtime/v1;realtimev1";
+
+// Centrifuge 传输的公共事件，各业务模块独立定义消息。
+message Event {
+  // 同一次变化经多个授权入口投递时共用此编号，供客户端去重。
+  string event_id = 1;
+  // 变化发生时间，资源新旧以业务版本为准。
+  google.protobuf.Timestamp occurred_at = 2;
+
+  // 业务消息。接收端按 type_url 中的完整消息名匹配本地已注册的类型。
+  google.protobuf.Any payload = 3;
+}
+
+// 提醒账号重新核对当前权限，避免向已失权的客户端披露资源编号。
+message AccessChanged {}

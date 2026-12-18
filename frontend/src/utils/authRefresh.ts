@@ -6,7 +6,11 @@
  * axios interceptor; both planes call {@link refreshAccessTokenShared}.
  */
 
+import { ref } from 'vue'
 import { getApiBaseUrl } from './api-base'
+
+// 同页刷新和清理凭据不会触发 storage 事件，通知使用方重新读取当前凭据。
+export const authStorageRevision = ref(0)
 
 const AUTH_STORAGE_KEYS = [
   'weknora_token',
@@ -114,6 +118,7 @@ export function clearAuthStorage() {
       // allow callers to reject waiting requests and redirect to login.
     }
   }
+  authStorageRevision.value++
 }
 
 export function forceReloginRedirect() {
@@ -171,6 +176,7 @@ export async function refreshAccessTokenShared(
       committing = true
       localStorage.setItem('weknora_token', token)
       if (newRefreshToken) localStorage.setItem('weknora_refresh_token', newRefreshToken)
+      authStorageRevision.value++
       return token
     } catch (error) {
       if (error instanceof AuthSessionChangedError) throw error

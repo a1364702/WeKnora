@@ -2,9 +2,13 @@ package interfaces
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
+
+// ErrIdentityLookup 表示验签后暂时无法查询身份，调用方可稍后重新认证。
+var ErrIdentityLookup = errors.New("identity lookup failed")
 
 // UserService defines the user service interface
 type UserService interface {

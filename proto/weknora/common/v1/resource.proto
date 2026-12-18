@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package weknora.common.v1;
+
+option go_package = "github.com/Tencent/WeKnora/internal/gen/weknora/common/v1;commonv1";
+
+// 资源类型由引用它的业务字段确定。多个共享入口指向同一份原件。
+message ResourceRef {
+  // 原件的稳定标识。
+  string id = 1;
+  // 原件提交后的业务版本，仅在同一资源内比较。
+  int64 version = 2;
+}

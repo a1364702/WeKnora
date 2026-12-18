@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // errTokenWrite stands in for a failed auth_tokens insert: statement timeout,
@@ -121,6 +122,7 @@ func TestValidateTokenReportsLookupFailureTruthfully(t *testing.T) {
 	})
 	_, _, err := svc.ValidateToken(ctx, access)
 	require.Error(t, err)
+	require.ErrorIs(t, err, interfaces.ErrIdentityLookup)
 	require.ErrorIs(t, err, lookupErr)
 	require.NotContains(t, err.Error(), "token is revoked")
 
@@ -146,5 +148,6 @@ func TestValidateTokenStillReportsRevokedTokens(t *testing.T) {
 
 	_, _, err := svc.ValidateToken(ctx, access)
 	require.Error(t, err)
+	require.NotErrorIs(t, err, interfaces.ErrIdentityLookup)
 	require.Contains(t, err.Error(), "token is revoked")
 }

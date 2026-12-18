@@ -29,6 +29,10 @@ logs/
 *.pid
 
 WeKnora
+# Windows 上二进制文件名也会匹配小写的协议包目录。
+!/proto/weknora/
+!/internal/gen/weknora/
+!/frontend/src/gen/weknora/
 WeKnora-lite
 cmd/desktop/build/bin/
 /models/

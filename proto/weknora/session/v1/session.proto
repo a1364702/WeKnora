@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package weknora.session.v1;
+
+import "weknora/common/v1/resource.proto";
+
+option go_package = "github.com/Tencent/WeKnora/internal/gen/weknora/session/v1;sessionv1";
+
+message SessionCreated {
+  // 新建会话的引用，客户端按权限读取摘要。
+  weknora.common.v1.ResourceRef session = 1;
+}
+
+message SessionUpdated {
+  // 修改后的会话引用。
+  weknora.common.v1.ResourceRef session = 1;
+  // 发生变化的字段名，例如 title。为空时重新读取整个摘要。
+  repeated string changed_fields = 2;
+}
+
+message SessionDeleted {
+  // 删除版本用于阻止迟到的旧列表恢复已删除的会话。
+  weknora.common.v1.ResourceRef session = 1;
+}

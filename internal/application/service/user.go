@@ -1415,7 +1415,10 @@ func (s *userService) ValidateToken(ctx context.Context, tokenString string) (*t
 	// revocation that never happened and sends operators down the wrong path.
 	tokenRecord, err := s.tokenRepo.GetTokenByValue(ctx, tokenString)
 	if err != nil {
-		return nil, 0, fmt.Errorf("look up token: %w", err)
+		if errors.Is(err, apprepo.ErrTokenNotFound) {
+			return nil, 0, fmt.Errorf("look up token: %w", err)
+		}
+		return nil, 0, fmt.Errorf("%w: look up token: %w", interfaces.ErrIdentityLookup, err)
 	}
 	if tokenRecord == nil || tokenRecord.IsRevoked {
 		return nil, 0, errors.New("token is revoked")
@@ -1426,7 +1429,10 @@ func (s *userService) ValidateToken(ctx context.Context, tokenString string) (*t
 
 	user, err := s.userRepo.GetUserByID(ctx, userID)
 	if err != nil {
-		return nil, 0, err
+		if errors.Is(err, apprepo.ErrUserNotFound) {
+			return nil, 0, err
+		}
+		return nil, 0, fmt.Errorf("%w: %w", interfaces.ErrIdentityLookup, err)
 	}
 
 	// Defence in depth: a token minted before the account was disabled must

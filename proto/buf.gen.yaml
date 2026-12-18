@@ -1,0 +1,10 @@
+version: v2
+plugins:
+  # 使用 go.mod 锁定的 Protobuf 版本。
+  - local: [go, run, google.golang.org/protobuf/cmd/protoc-gen-go]
+    out: ../internal/gen
+    opt: paths=source_relative
+  # 通过 Node 直接调用前端依赖，避免依赖平台特有的启动脚本。
+  - local: [node, ../frontend/node_modules/@bufbuild/protoc-gen-es/bin/protoc-gen-es]
+    out: ../frontend/src/gen
+    opt: target=ts
