@@ -2,18 +2,18 @@
 // @generated from file weknora/common/v1/resource.proto (package weknora.common.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file weknora/common/v1/resource.proto.
  */
 export const file_weknora_common_v1_resource: GenFile = /*@__PURE__*/
-  fileDesc("CiB3ZWtub3JhL2NvbW1vbi92MS9yZXNvdXJjZS5wcm90bxIRd2Vrbm9yYS5jb21tb24udjEiKgoLUmVzb3VyY2VSZWYSCgoCaWQYASABKAkSDwoHdmVyc2lvbhgCIAEoA0JEWkJnaXRodWIuY29tL1RlbmNlbnQvV2VLbm9yYS9pbnRlcm5hbC9nZW4vd2Vrbm9yYS9jb21tb24vdjE7Y29tbW9udjFiBnByb3RvMw");
+  fileDesc("CiB3ZWtub3JhL2NvbW1vbi92MS9yZXNvdXJjZS5wcm90bxIRd2Vrbm9yYS5jb21tb24udjEiKgoLUmVzb3VyY2VSZWYSCgoCaWQYASABKAkSDwoHdmVyc2lvbhgCIAEoAyKlAQoPUmVzb3VyY2VDaGFuZ2VkEhUKDXJlc291cmNlX3R5cGUYASABKAkSMAoIcmVzb3VyY2UYAiABKAsyHi53ZWtub3JhLmNvbW1vbi52MS5SZXNvdXJjZVJlZhIxCgZhY3Rpb24YAyABKA4yIS53ZWtub3JhLmNvbW1vbi52MS5SZXNvdXJjZUFjdGlvbhIWCg5jaGFuZ2VkX2ZpZWxkcxgEIAMoCSqIAQoOUmVzb3VyY2VBY3Rpb24SHwobUkVTT1VSQ0VfQUNUSU9OX1VOU1BFQ0lGSUVEEAASGwoXUkVTT1VSQ0VfQUNUSU9OX0NSRUFURUQQARIbChdSRVNPVVJDRV9BQ1RJT05fVVBEQVRFRBACEhsKF1JFU09VUkNFX0FDVElPTl9ERUxFVEVEEANCRFpCZ2l0aHViLmNvbS9UZW5jZW50L1dlS25vcmEvaW50ZXJuYWwvZ2VuL3dla25vcmEvY29tbW9uL3YxO2NvbW1vbnYxYgZwcm90bzM");
 
 /**
- * 资源类型由引用它的业务字段确定。多个共享入口指向同一份原件。
+ * 多个共享入口指向同一份原件，按资源类型和 ID 区分对象。
  *
  * @generated from message weknora.common.v1.ResourceRef
  */
@@ -39,4 +39,77 @@ export type ResourceRef = Message<"weknora.common.v1.ResourceRef"> & {
  */
 export const ResourceRefSchema: GenMessage<ResourceRef> = /*@__PURE__*/
   messageDesc(file_weknora_common_v1_resource, 0);
+
+/**
+ * 对已提交的资源变更发出轻量通知，详情仍通过业务接口按权限读取。
+ *
+ * @generated from message weknora.common.v1.ResourceChanged
+ */
+export type ResourceChanged = Message<"weknora.common.v1.ResourceChanged"> & {
+  /**
+   * 业务模块约定的资源类型，例如 session。
+   *
+   * @generated from field: string resource_type = 1;
+   */
+  resourceType: string;
+
+  /**
+   * 原件标识和本次提交的版本，删除时携带删除版本。
+   *
+   * @generated from field: weknora.common.v1.ResourceRef resource = 2;
+   */
+  resource?: ResourceRef | undefined;
+
+  /**
+   * 本次操作类型。
+   *
+   * @generated from field: weknora.common.v1.ResourceAction action = 3;
+   */
+  action: ResourceAction;
+
+  /**
+   * 更新涉及的可见字段名。为空时按完整资源刷新。
+   *
+   * @generated from field: repeated string changed_fields = 4;
+   */
+  changedFields: string[];
+};
+
+/**
+ * Describes the message weknora.common.v1.ResourceChanged.
+ * Use `create(ResourceChangedSchema)` to create a new message.
+ */
+export const ResourceChangedSchema: GenMessage<ResourceChanged> = /*@__PURE__*/
+  messageDesc(file_weknora_common_v1_resource, 1);
+
+/**
+ * @generated from enum weknora.common.v1.ResourceAction
+ */
+export enum ResourceAction {
+  /**
+   * @generated from enum value: RESOURCE_ACTION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: RESOURCE_ACTION_CREATED = 1;
+   */
+  CREATED = 1,
+
+  /**
+   * @generated from enum value: RESOURCE_ACTION_UPDATED = 2;
+   */
+  UPDATED = 2,
+
+  /**
+   * @generated from enum value: RESOURCE_ACTION_DELETED = 3;
+   */
+  DELETED = 3,
+}
+
+/**
+ * Describes the enum weknora.common.v1.ResourceAction.
+ */
+export const ResourceActionSchema: GenEnum<ResourceAction> = /*@__PURE__*/
+  enumDesc(file_weknora_common_v1_resource, 0);
 

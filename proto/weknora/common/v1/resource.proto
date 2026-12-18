@@ -4,10 +4,29 @@ package weknora.common.v1;
 
 option go_package = "github.com/Tencent/WeKnora/internal/gen/weknora/common/v1;commonv1";
 
-// 资源类型由引用它的业务字段确定。多个共享入口指向同一份原件。
+// 多个共享入口指向同一份原件，按资源类型和 ID 区分对象。
 message ResourceRef {
   // 原件的稳定标识。
   string id = 1;
   // 原件提交后的业务版本，仅在同一资源内比较。
   int64 version = 2;
+}
+
+// 对已提交的资源变更发出轻量通知，详情仍通过业务接口按权限读取。
+message ResourceChanged {
+  // 业务模块约定的资源类型，例如 session。
+  string resource_type = 1;
+  // 原件标识和本次提交的版本，删除时携带删除版本。
+  ResourceRef resource = 2;
+  // 本次操作类型。
+  ResourceAction action = 3;
+  // 更新涉及的可见字段名。为空时按完整资源刷新。
+  repeated string changed_fields = 4;
+}
+
+enum ResourceAction {
+  RESOURCE_ACTION_UNSPECIFIED = 0;
+  RESOURCE_ACTION_CREATED = 1;
+  RESOURCE_ACTION_UPDATED = 2;
+  RESOURCE_ACTION_DELETED = 3;
 }

@@ -21,7 +21,59 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// 资源类型由引用它的业务字段确定。多个共享入口指向同一份原件。
+type ResourceAction int32
+
+const (
+	ResourceAction_RESOURCE_ACTION_UNSPECIFIED ResourceAction = 0
+	ResourceAction_RESOURCE_ACTION_CREATED     ResourceAction = 1
+	ResourceAction_RESOURCE_ACTION_UPDATED     ResourceAction = 2
+	ResourceAction_RESOURCE_ACTION_DELETED     ResourceAction = 3
+)
+
+// Enum value maps for ResourceAction.
+var (
+	ResourceAction_name = map[int32]string{
+		0: "RESOURCE_ACTION_UNSPECIFIED",
+		1: "RESOURCE_ACTION_CREATED",
+		2: "RESOURCE_ACTION_UPDATED",
+		3: "RESOURCE_ACTION_DELETED",
+	}
+	ResourceAction_value = map[string]int32{
+		"RESOURCE_ACTION_UNSPECIFIED": 0,
+		"RESOURCE_ACTION_CREATED":     1,
+		"RESOURCE_ACTION_UPDATED":     2,
+		"RESOURCE_ACTION_DELETED":     3,
+	}
+)
+
+func (x ResourceAction) Enum() *ResourceAction {
+	p := new(ResourceAction)
+	*p = x
+	return p
+}
+
+func (x ResourceAction) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ResourceAction) Descriptor() protoreflect.EnumDescriptor {
+	return file_weknora_common_v1_resource_proto_enumTypes[0].Descriptor()
+}
+
+func (ResourceAction) Type() protoreflect.EnumType {
+	return &file_weknora_common_v1_resource_proto_enumTypes[0]
+}
+
+func (x ResourceAction) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ResourceAction.Descriptor instead.
+func (ResourceAction) EnumDescriptor() ([]byte, []int) {
+	return file_weknora_common_v1_resource_proto_rawDescGZIP(), []int{0}
+}
+
+// 多个共享入口指向同一份原件，按资源类型和 ID 区分对象。
 type ResourceRef struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 原件的稳定标识。
@@ -76,6 +128,79 @@ func (x *ResourceRef) GetVersion() int64 {
 	return 0
 }
 
+// 对已提交的资源变更发出轻量通知，详情仍通过业务接口按权限读取。
+type ResourceChanged struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 业务模块约定的资源类型，例如 session。
+	ResourceType string `protobuf:"bytes,1,opt,name=resource_type,json=resourceType,proto3" json:"resource_type,omitempty"`
+	// 原件标识和本次提交的版本，删除时携带删除版本。
+	Resource *ResourceRef `protobuf:"bytes,2,opt,name=resource,proto3" json:"resource,omitempty"`
+	// 本次操作类型。
+	Action ResourceAction `protobuf:"varint,3,opt,name=action,proto3,enum=weknora.common.v1.ResourceAction" json:"action,omitempty"`
+	// 更新涉及的可见字段名。为空时按完整资源刷新。
+	ChangedFields []string `protobuf:"bytes,4,rep,name=changed_fields,json=changedFields,proto3" json:"changed_fields,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResourceChanged) Reset() {
+	*x = ResourceChanged{}
+	mi := &file_weknora_common_v1_resource_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResourceChanged) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResourceChanged) ProtoMessage() {}
+
+func (x *ResourceChanged) ProtoReflect() protoreflect.Message {
+	mi := &file_weknora_common_v1_resource_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResourceChanged.ProtoReflect.Descriptor instead.
+func (*ResourceChanged) Descriptor() ([]byte, []int) {
+	return file_weknora_common_v1_resource_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ResourceChanged) GetResourceType() string {
+	if x != nil {
+		return x.ResourceType
+	}
+	return ""
+}
+
+func (x *ResourceChanged) GetResource() *ResourceRef {
+	if x != nil {
+		return x.Resource
+	}
+	return nil
+}
+
+func (x *ResourceChanged) GetAction() ResourceAction {
+	if x != nil {
+		return x.Action
+	}
+	return ResourceAction_RESOURCE_ACTION_UNSPECIFIED
+}
+
+func (x *ResourceChanged) GetChangedFields() []string {
+	if x != nil {
+		return x.ChangedFields
+	}
+	return nil
+}
+
 var File_weknora_common_v1_resource_proto protoreflect.FileDescriptor
 
 const file_weknora_common_v1_resource_proto_rawDesc = "" +
@@ -83,7 +208,17 @@ const file_weknora_common_v1_resource_proto_rawDesc = "" +
 	" weknora/common/v1/resource.proto\x12\x11weknora.common.v1\"7\n" +
 	"\vResourceRef\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x03R\aversionBDZBgithub.com/Tencent/WeKnora/internal/gen/weknora/common/v1;commonv1b\x06proto3"
+	"\aversion\x18\x02 \x01(\x03R\aversion\"\xd4\x01\n" +
+	"\x0fResourceChanged\x12#\n" +
+	"\rresource_type\x18\x01 \x01(\tR\fresourceType\x12:\n" +
+	"\bresource\x18\x02 \x01(\v2\x1e.weknora.common.v1.ResourceRefR\bresource\x129\n" +
+	"\x06action\x18\x03 \x01(\x0e2!.weknora.common.v1.ResourceActionR\x06action\x12%\n" +
+	"\x0echanged_fields\x18\x04 \x03(\tR\rchangedFields*\x88\x01\n" +
+	"\x0eResourceAction\x12\x1f\n" +
+	"\x1bRESOURCE_ACTION_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17RESOURCE_ACTION_CREATED\x10\x01\x12\x1b\n" +
+	"\x17RESOURCE_ACTION_UPDATED\x10\x02\x12\x1b\n" +
+	"\x17RESOURCE_ACTION_DELETED\x10\x03BDZBgithub.com/Tencent/WeKnora/internal/gen/weknora/common/v1;commonv1b\x06proto3"
 
 var (
 	file_weknora_common_v1_resource_proto_rawDescOnce sync.Once
@@ -97,16 +232,21 @@ func file_weknora_common_v1_resource_proto_rawDescGZIP() []byte {
 	return file_weknora_common_v1_resource_proto_rawDescData
 }
 
-var file_weknora_common_v1_resource_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_weknora_common_v1_resource_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_weknora_common_v1_resource_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_weknora_common_v1_resource_proto_goTypes = []any{
-	(*ResourceRef)(nil), // 0: weknora.common.v1.ResourceRef
+	(ResourceAction)(0),     // 0: weknora.common.v1.ResourceAction
+	(*ResourceRef)(nil),     // 1: weknora.common.v1.ResourceRef
+	(*ResourceChanged)(nil), // 2: weknora.common.v1.ResourceChanged
 }
 var file_weknora_common_v1_resource_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	1, // 0: weknora.common.v1.ResourceChanged.resource:type_name -> weknora.common.v1.ResourceRef
+	0, // 1: weknora.common.v1.ResourceChanged.action:type_name -> weknora.common.v1.ResourceAction
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_weknora_common_v1_resource_proto_init() }
@@ -119,13 +259,14 @@ func file_weknora_common_v1_resource_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_weknora_common_v1_resource_proto_rawDesc), len(file_weknora_common_v1_resource_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   1,
+			NumEnums:      1,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_weknora_common_v1_resource_proto_goTypes,
 		DependencyIndexes: file_weknora_common_v1_resource_proto_depIdxs,
+		EnumInfos:         file_weknora_common_v1_resource_proto_enumTypes,
 		MessageInfos:      file_weknora_common_v1_resource_proto_msgTypes,
 	}.Build()
 	File_weknora_common_v1_resource_proto = out.File

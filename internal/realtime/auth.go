@@ -41,7 +41,7 @@ func (s *server) onConnecting(ctx context.Context, e centrifuge.ConnectEvent) (c
 			UserID:   user.ID,
 			ExpireAt: nextCheck(token),
 		},
-		Subscriptions: map[string]centrifuge.SubscribeOptions{"account:" + user.ID: {}},
+		Subscriptions: map[string]centrifuge.SubscribeOptions{accountChannel(user.ID): {}},
 	}, nil
 }
 

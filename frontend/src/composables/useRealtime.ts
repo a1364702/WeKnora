@@ -1,9 +1,19 @@
+import type { DescMessage, MessageShape } from '@bufbuild/protobuf'
+import type { ServerPublicationContext } from 'centrifuge/build/protobuf'
 import { onScopeDispose, ref, watch, watchEffect, type WatchEffect } from 'vue'
 import { useRoute } from 'vue-router'
+import { realtime } from '@/realtime/dispatcher'
 import { useAuthStore } from '@/stores/auth'
 import { getApiBaseUrl } from '@/utils/api-base'
 import { authStorageRevision, isEmbedPage } from '@/utils/authRefresh'
 import { readUserId, safeGetItem } from './preferenceStorage'
+
+/** 随当前 Vue 作用域解除监听，也可提前手动解除。 */
+export function useRealtimeEvent<S extends DescMessage>(schema: S, handler: (message: MessageShape<S>) => void) {
+  const off = realtime.on(schema, handler)
+  onScopeDispose(off)
+  return off
+}
 
 /** 由网页版 App 持有连接，凭据更换或组件卸载时停止旧客户端的重连。 */
 export function useRealtime() {
@@ -29,22 +39,51 @@ export function useRealtime() {
 
   const connect: WatchEffect = async (onCleanup) => {
     const jwt = token.value
-    if (!jwt) return
     const userId = auth.currentUserId
+    if (!jwt || !userId) return
+
     let cancelled = false
-    onCleanup(() => { cancelled = true })
+    onCleanup(() => {
+      cancelled = true
+      realtime.setReady(false)
+      if (!token.value || auth.currentUserId !== userId) realtime.clearSeen()
+    })
+
+    // 其他标签页可能已更换凭据，但 storage 事件还未送达。
+    const isCurrent = () => {
+      if (cancelled) return false
+      syncToken()
+      return token.value === jwt && auth.currentUserId === userId
+    }
 
     const { Centrifuge } = await import('centrifuge/build/protobuf')
-    if (cancelled) return
+    if (!isCurrent()) return
 
-    // 加载期间其他标签页可能已更换凭据，storage 事件还未送达。
-    syncToken()
-    if (token.value !== jwt || auth.currentUserId !== userId) return
+    const onPublication = ({ channel, data }: ServerPublicationContext) => {
+      if (channel !== `account:${userId}` || !(data instanceof Uint8Array) || !isCurrent()) return
+      realtime.dispatch(data)
+    }
+    const onConnected = () => {
+      if (isCurrent()) realtime.setReady(true)
+    }
+    const onOffline = () => {
+      if (!cancelled) realtime.setReady(false)
+    }
 
     const client = new Centrifuge(endpoint)
     // 在首帧前设置 JWT，避免 SDK 调试日志输出带凭据的构造参数。
     client.setToken(jwt)
-    onCleanup(() => client.disconnect())
+    client.on('publication', onPublication)
+    client.on('connected', onConnected)
+    client.on('connecting', onOffline)
+    client.on('disconnected', onOffline)
+    onCleanup(() => {
+      client.off('publication', onPublication)
+      client.off('connected', onConnected)
+      client.off('connecting', onOffline)
+      client.off('disconnected', onOffline)
+      client.disconnect()
+    })
     client.connect()
   }
 
@@ -53,9 +92,13 @@ export function useRealtime() {
     syncToken,
     { immediate: true },
   )
-  watchEffect(connect)
+  // 换号时先撤销旧连接的就绪状态，避免新账号在本轮更新中触发旧同步。
+  watchEffect(connect, { flush: 'sync' })
   window.addEventListener('storage', onStorage)
-  onScopeDispose(() => window.removeEventListener('storage', onStorage))
+  onScopeDispose(() => {
+    window.removeEventListener('storage', onStorage)
+    realtime.clearSeen()
+  })
 }
 
 // Lite 网页也可连接。仅允许顶层网页把凭据发往同源服务。
