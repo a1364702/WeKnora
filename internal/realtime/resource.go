@@ -10,7 +10,7 @@ import (
 
 // Resource 描述一次私有资源写入的提交结果，不要求业务实体依赖通信协议。
 type Resource struct {
-	OwnerID string // 原件所有账号，不能用代为操作的账号替代。
+	OwnerID string // 资源所属的账号
 	Type    string // 与客户端约定的资源类型，例如 session。
 	ID      string // 原件的稳定标识。
 	Version int64  // 本次提交后的版本，从 1 开始。
