@@ -10,13 +10,27 @@
     @click="batchMode ? emit('toggle-select') : emit('navigate')">
     <t-checkbox v-if="batchMode" class="batch-checkbox" :checked="selectedIds.includes(item.id)" @click.stop
       @change="emit('toggle-select')" />
-    <form v-if="titleEditing" class="session-title-edit" @submit.prevent="submitTitleEdit" @click.stop>
-      <input ref="titleInputRef" v-model="titleDraft" class="session-title-edit__input"
-        :maxlength="SESSION_TITLE_MAX_LENGTH" @keydown.esc.prevent="cancelTitleEdit" @blur="submitTitleEdit" />
+    <form v-if="draft" class="session-title-edit" @submit.prevent="submitTitleEdit()" @click.stop>
+      <input
+        ref="titleInputRef"
+        v-model="draft.title"
+        class="session-title-edit__input"
+        :disabled="draft.saving || draft.conflict !== undefined"
+        :placeholder="t('chatHeader.renamePlaceholder')"
+        :maxlength="SESSION_TITLE_MAX_LENGTH"
+        @keydown.esc.prevent="cancelTitleEdit"
+        @blur="submitTitleEdit()"
+      />
+      <SessionTitleConflict
+        v-if="draft.conflict !== undefined"
+        :draft="draft"
+        @confirm="submitTitleEdit(true)"
+        @close="cancelTitleEdit"
+      />
     </form>
-    <span v-else class="submenu_title" :class="batchMode ? 'submenu_title--batch' : ''" :title="item.title">
+    <span v-else class="submenu_title" :class="batchMode ? 'submenu_title--batch' : ''" :title="displayTitle">
       <t-icon v-if="item.is_pinned" name="pin" class="submenu_pin_icon" />
-      <span ref="titleTextRef" class="submenu_title-text">{{ item.title }}</span>
+      <span ref="titleTextRef" class="submenu_title-text">{{ displayTitle }}</span>
       <span v-if="apiOwnerTag" class="session-owner-tag" :class="`session-owner-tag--${apiOwnerTag.kind}`"
         :title="apiOwnerTag.full">{{ apiOwnerTag.label }}</span>
     </span>
@@ -78,7 +92,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { normalizeSessionTitleDraft, SESSION_TITLE_MAX_LENGTH } from './sessionTitleEdit'
+import { useAuthStore } from '@/stores/auth'
+import type { Change } from '@/types/change'
+import {
+  SESSION_TITLE_MAX_LENGTH,
+  type SessionTitleDraft,
+  useSessionTitleEdit,
+} from './sessionTitleEdit'
+import SessionTitleConflict from './SessionTitleConflict.vue'
 import { useSessionTitleMotion } from '@/composables/useSessionTitleMotion'
 
 interface SessionMenuOption {
@@ -91,7 +112,15 @@ interface SessionMenuOption {
 type MenuMode = 'menu' | 'clear' | 'delete'
 
 const props = defineProps<{
-  item: { id: string; path: string; title: string; is_pinned?: boolean; user_id?: string; parent_session_id?: string }
+  item: {
+    id: string
+    path: string
+    title: string
+    isNoTitle?: boolean
+    is_pinned?: boolean
+    user_id?: string
+    parent_session_id?: string
+  }
   batchMode: boolean
   activePath: string
   selectedIds: string[]
@@ -106,21 +135,30 @@ const emit = defineEmits<{
   (e: 'navigate'): void
   (e: 'toggle-select'): void
   (e: 'menu-click', data: { value: string }): void
-  (e: 'rename-submit', data: { title: string }): void
+  (e: 'rename-submit', data: Change<string>): void
   (e: 'hover-in'): void
   (e: 'hover-out'): void
 }>()
 
 const { t } = useI18n()
+const context = useAuthStore().workspaceContext
 
 const menuOpen = ref(false)
 const menuTrigger = ref<HTMLButtonElement | null>(null)
 const menuMode = ref<MenuMode>('menu')
-const titleEditing = ref(false)
-const titleDraft = ref('')
-const titleInputRef = ref<HTMLInputElement | null>(null)
+
+// 置顶或日期变化会让行跨组重建，草稿跟随会话 ID。
+const draft = defineModel<SessionTitleDraft>('draft')
+const { title, titleInputRef, startTitleEdit, cancelTitleEdit, submitTitleEdit } = useSessionTitleEdit(
+  draft,
+  () => props.item.isNoTitle ? '' : props.item.title,
+  change => {
+    if (context && !context.signal.aborted) emit('rename-submit', change)
+  },
+)
+const displayTitle = computed(() => title.value || t('menu.newSession'))
 const titleTextRef = ref<HTMLElement | null>(null)
-useSessionTitleMotion(titleTextRef, () => props.item.id, () => props.item.title)
+useSessionTitleMotion(titleTextRef, () => props.item.id, () => displayTitle.value)
 
 const showUnread = computed(() => Boolean(props.unread) && !props.running && props.activePath !== props.item.path)
 const hasBadge = computed(() => Boolean(props.running || showUnread.value || props.item.parent_session_id))
@@ -177,35 +215,11 @@ const shouldShowDividerBefore = (value: string, index: number): boolean => {
   return value === 'clearMessages'
 }
 
-const startTitleEdit = (): void => {
-  menuOpen.value = false
-  menuMode.value = 'menu'
-  titleDraft.value = props.item.title || ''
-  titleEditing.value = true
-  nextTick(() => {
-    titleInputRef.value?.focus()
-    titleInputRef.value?.select()
-  })
-}
-
-const cancelTitleEdit = (): void => {
-  titleEditing.value = false
-  titleDraft.value = ''
-}
-
-const submitTitleEdit = (): void => {
-  // Enter 会先触发 form submit，随后 input blur 再进一次；必须同步退出编辑态防重入。
-  if (!titleEditing.value) return
-  const nextTitle = normalizeSessionTitleDraft(titleDraft.value)
-  const currentTitle = normalizeSessionTitleDraft(props.item.title || '')
-  titleEditing.value = false
-  titleDraft.value = ''
-  if (!nextTitle || nextTitle === currentTitle) return
-  emit('rename-submit', { title: nextTitle })
-}
-
 const handleMenuClick = (option: SessionMenuOption): void => {
   if (option.value === 'rename') {
+    if (!context || context.signal.aborted) return
+    menuOpen.value = false
+    menuMode.value = 'menu'
     startTitleEdit()
     return
   }
@@ -223,6 +237,7 @@ const handleMenuClick = (option: SessionMenuOption): void => {
 }
 
 const confirmDangerAction = (): void => {
+  if (!context || context.signal.aborted) return
   const value = menuMode.value === 'clear' ? 'clearMessages' : 'delete'
   menuOpen.value = false
   menuMode.value = 'menu'

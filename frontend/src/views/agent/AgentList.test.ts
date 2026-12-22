@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import * as vue from 'vue'
 import * as sorting from '../../utils/resourceSorting.ts'
+import { isRequestCanceled } from '../../utils/requestContext'
 import { change, fixture, flush } from '../../test-utils/vueFixture.ts'
 
 function setup(t: TestContext, initialScope = 'all') {
@@ -24,6 +25,8 @@ function setup(t: TestContext, initialScope = 'all') {
     '@/stores/chatResources': { useChatResourcesStore: () => ({ fetchAgentsForList }) },
     '@/stores/settings': { useSettingsStore: () => ({}) },
     '@/stores/menu': { useMenuStore: () => ({}) },
+    '@/components/sessionMutations': { notifySessionMutation() {} },
+    '@/utils/requestContext': { isRequestCanceled },
     '@/components/settings/useConfirmDelete': { useConfirmDelete: () => ({}) },
     '@/composables/useTenantModelReadiness': { useTenantModelReadiness: () => ({ loaded: vue.ref(true), isReadyForAgent: vue.ref(true) }) },
     '@/composables/useListUrlState': { useListUrlState: () => ({ scope: vue.ref(initialScope), creator: vue.ref('all'), query: vue.ref('') }) },

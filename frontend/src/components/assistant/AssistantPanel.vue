@@ -194,6 +194,7 @@ import {
   type AssistantOpenRequest,
 } from '@/stores/assistant'
 import { removeSession, SESSION_MUTATION_EVENT, type SessionMutationDetail } from '@/components/sessionMutations'
+import { isRequestCanceled } from '@/utils/requestContext'
 import type { PageContextPayload } from '@/api/chat/streame'
 
 const { t, te } = useI18n()
@@ -426,6 +427,7 @@ async function startConversation(query: string, focus?: AssistantOpenRequest['fo
     showHistory.value = false
     assistant.setSession(sessionId)
   } catch (e) {
+    if (isRequestCanceled(e) || conversationOwner.value !== owner) return
     console.error('[Assistant] Failed to start a conversation', e)
     MessagePlugin.error(t('assistant.startFailed'))
   } finally {
@@ -471,8 +473,14 @@ async function loadHistory(reset = false) {
     history.value.push(...(res.data as SessionSummary[]).filter(session => !seen.has(session.id)))
     historyTotal.value = res.total
     historyPage.value++
-  } catch {
-    if (generation === historyGeneration && owner === conversationOwner.value) historyError.value = true
+  } catch (error) {
+    if (
+      !isRequestCanceled(error) &&
+      generation === historyGeneration &&
+      owner === conversationOwner.value
+    ) {
+      historyError.value = true
+    }
   } finally {
     if (generation === historyGeneration && owner === conversationOwner.value) historyLoading.value = false
   }
@@ -495,6 +503,7 @@ function selectSession(id: string) {
 
 function confirmDelete(id: string) {
   const owner = conversationOwner.value
+  const workspace = auth.workspaceContext
   const dialog = DialogPlugin.confirm({
     header: t('chatHeader.deleteConfirmTitle'),
     body: t('chatHeader.deleteConfirmBody'),
@@ -502,7 +511,7 @@ function confirmDelete(id: string) {
     cancelBtn: t('common.cancel'),
     theme: 'warning',
     onConfirm: async () => {
-      if (deleting.value || owner !== conversationOwner.value) return
+      if (deleting.value || workspace?.signal.aborted || owner !== conversationOwner.value) return
       deleting.value = id
       try {
         await removeSession(id)
@@ -510,8 +519,10 @@ function confirmDelete(id: string) {
         if (id === assistant.sessionId) startNewConversation()
         if (showHistory.value) await loadHistory(true)
         dialog.destroy()
-      } catch {
-        if (owner === conversationOwner.value) MessagePlugin.error(t('chat.deleteSessionFailed'))
+      } catch (error) {
+        if (!isRequestCanceled(error) && owner === conversationOwner.value) {
+          MessagePlugin.error(t('chat.deleteSessionFailed'))
+        }
       } finally {
         deleting.value = ''
       }
@@ -538,7 +549,13 @@ async function validateSession(id: string) {
     }
     readySessionId.value = id
   } catch (error: any) {
-    if (owner !== conversationOwner.value || id !== assistant.sessionId) return
+    if (
+      isRequestCanceled(error) ||
+      owner !== conversationOwner.value ||
+      id !== assistant.sessionId
+    ) {
+      return
+    }
     const status = error?.$httpStatus ?? error?.response?.status ?? error?.status
     if (status === 403 || status === 404) startNewConversation()
     else sessionLoadError.value = true

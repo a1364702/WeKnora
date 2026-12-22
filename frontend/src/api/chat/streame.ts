@@ -3,6 +3,7 @@ import { ref, onUnmounted } from 'vue';
 import { generateRandomString } from '@/utils/index';
 import i18n from '@/i18n';
 import { getApiBaseUrl } from '@/utils/api-base';
+import { readRequestCredentials } from '@/utils/requestContext';
 import type { AssistantAccessLevel } from '@/api/assistant';
 export type { CollaborationStatus, CollaborationTaskStatus, CollaborationProgress,
   CollaborationStatusStreamEvent, ProgressStreamEvent, AgentStepRecord, ChatHistoryMessage } from './streamTypes';
@@ -73,7 +74,6 @@ export function useStream() {
   // 启动流式请求
   const startStream = async (params: { session_id: any; query: any; knowledge_base_ids?: string[]; knowledge_ids?: string[]; tag_ids?: string[]; agent_enabled?: boolean; agent_id?: string; agent_source_tenant_id?: string | number; web_search_enabled?: boolean; local_browser_enabled?: boolean; summary_model_id?: string; reasoning_effort?: string; mcp_service_ids?: string[]; skill_names?: string[]; mentioned_items?: Array<{id: string; name: string; type: string; kb_type?: string; kb_id?: string; kb_name?: string; service_id?: string; skill_name?: string}>; images?: Array<{data: string}>; attachment_uploads?: Array<{data: string; file_name: string; file_size: number}>; attachment_ids?: string[]; suggestion_attribution?: { suggestion_set_id: string; question_id: string }; question_origin?: { knowledge_base_id: string; knowledge_id?: string }; page_context?: PageContextPayload; assistant_access?: AssistantAccessLevel; method: string; url: string; resume_pending_id?: string; embed_token?: string; embed_session_sig?: string; embed_visitor_id?: string }) => {
     const myGeneration = ++streamGeneration
-    const streamAbort = controller
     // 重置状态
     output.value = '';
     error.value = null;
@@ -84,22 +84,37 @@ export function useStream() {
     const apiUrl = getApiBaseUrl();
     
     const embedToken = params.embed_token;
-    const token = embedToken || localStorage.getItem('weknora_token');
-    if (!token) {
+    const credentials = embedToken !== undefined || params.url.startsWith('/api/v1/embed/')
+      ? undefined
+      : readRequestCredentials();
+    const token = embedToken ?? credentials?.token;
+    if (!token || credentials?.signal?.aborted) {
       error.value = i18n.global.t('error.tokenNotFound');
       stopStream();
       return;
     }
 
-    // 跨空间访问请求头：只要 setSelectedTenant 写过激活空间，就附
-    // X-Tenant-ID。早期版本会 short-circuit "selectedTenantId ===
-    // defaultTenantId 时不附" 来减少 header 体积，但任何把 weknora_tenant
-    // 写成激活空间的代码（OIDC 同步 / UserMenu loadUserInfo / router
-    // hydrate）都会让两者相等，使得后续流式请求悄悄丢 header、落到
-    // home 空间上，导致 SSE 接口返回 404。直接附即可——后端
-    // IsTenantAccessible 也允许 header 指向自家空间。
-    const selectedTenantId = localStorage.getItem('weknora_selected_tenant_id');
-    const tenantIdHeader: string | null = selectedTenantId || null;
+    // 每次发送固定访问空间，旧连接的身份失效时不能停掉后续发送。
+    const streamAbort = credentials?.signal
+      ? AbortSignal.any([controller.signal, credentials.signal])
+      : controller.signal;
+    const isCurrent = () => myGeneration === streamGeneration && !streamAbort.aborted;
+    const stopCurrent = () => {
+      if (myGeneration === streamGeneration) stopStream();
+    };
+
+    // 其他标签页可能已经换号，刷新令牌或重连前再确认一次。
+    const canRetry = () => {
+      if (
+        isCurrent() &&
+        credentials &&
+        readRequestCredentials()?.tenantId === credentials.tenantId
+      ) {
+        return true;
+      }
+      stopCurrent();
+      return false;
+    };
 
     // TTFB instrumentation: record the moment we kick off the request so
     // we can compare it with the first answer chunk we receive from the
@@ -114,11 +129,14 @@ export function useStream() {
     let reconnectAttempts = 0;
     let streamMethod = params.method;
     // Never repeat an accepted POST: recovery attaches to its persisted message.
-    const canReconnect = () => !embedToken && receivedAssistantId && !receivedTerminal &&
+    const canReconnect = () =>
+      !embedToken &&
+      receivedAssistantId &&
+      !receivedTerminal &&
       (params.url === '/api/v1/agent-chat' || params.url === '/api/v1/sessions/continue-stream') &&
-      myGeneration === streamGeneration && !streamAbort.signal.aborted;
+      isCurrent();
 
-
+    credentials?.signal?.addEventListener('abort', stopCurrent, { once: true });
     try {
       let url =
         params.method == "POST"
@@ -216,13 +234,19 @@ export function useStream() {
       // Wrapped so an expired access token can be refreshed and the request
       // replayed once. Nothing has been streamed to the UI yet when the
       // handshake 401s, so the replay is invisible to the user.
+      let accessToken = token;
+      let unauthorized = false;
       const runStream = async (authToken: string) => {
+        accessToken = authToken;
+        unauthorized = false;
         const connection = new AbortController();
-        const abortConnection = () => connection.abort();
-        streamAbort.signal.addEventListener('abort', abortConnection, { once: true });
+        const signal = AbortSignal.any([streamAbort, connection.signal]);
+        const isActive = () => isCurrent() && !signal.aborted;
         let idleTimer: ReturnType<typeof setTimeout>;
         let rejectIdle: (reason: Error) => void;
-        const idle = new Promise<never>((_, reject) => { rejectIdle = reject; });
+        const idle = new Promise<never>((_, reject) => {
+          rejectIdle = reject;
+        });
         const armIdle = () => {
           clearTimeout(idleTimer);
           if (!canReconnect()) return;
@@ -233,116 +257,144 @@ export function useStream() {
         };
         armIdle();
         try {
-          await Promise.race([idle, fetchEventSource(url, {
-        method: streamMethod,
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": embedToken ? `Embed ${embedToken}` : `Bearer ${authToken}`,
-          "Accept-Language": i18n.global.locale?.value || localStorage.getItem('locale') || 'zh-CN',
-          "X-Request-ID": requestID,
-          ...(!embedToken && tenantIdHeader ? { "X-Tenant-ID": tenantIdHeader } : {}),
-          ...(params.embed_session_sig ? { "X-Embed-Session": params.embed_session_sig } : {}),
-          ...(params.embed_visitor_id && /^[ -~]+$/.test(params.embed_visitor_id.trim())
-            ? { "X-Embed-Visitor": params.embed_visitor_id.trim() }
-            : {}),
-        },
-        body:
-          streamMethod == "POST"
-            ? JSON.stringify(postBody)
-            : null,
-        signal: connection.signal,
-        openWhenHidden: true,
+          await Promise.race([
+            idle,
+            fetchEventSource(url, {
+              method: streamMethod,
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": embedToken ? `Embed ${embedToken}` : `Bearer ${authToken}`,
+                "Accept-Language":
+                  i18n.global.locale?.value || localStorage.getItem('locale') || 'zh-CN',
+                "X-Request-ID": requestID,
+                ...(credentials?.tenantId
+                  ? { "X-Tenant-ID": credentials.tenantId }
+                  : {}),
+                ...(params.embed_session_sig
+                  ? { "X-Embed-Session": params.embed_session_sig }
+                  : {}),
+                ...(params.embed_visitor_id && /^[ -~]+$/.test(params.embed_visitor_id.trim())
+                  ? { "X-Embed-Visitor": params.embed_visitor_id.trim() }
+                  : {}),
+              },
+              body: streamMethod == "POST" ? JSON.stringify(postBody) : null,
+              signal,
+              openWhenHidden: true,
 
-        onopen: async (res) => {
-          // 401 is recoverable (refresh + replay); everything else is not.
-          if (res.status === 401) throw new StreamAuthError(res.status);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          // A reopened turn already knows its persisted message ID. Arm
-          // recovery before the first replay event can be interrupted.
-          if (params.method === 'GET' && params.url === '/api/v1/sessions/continue-stream') {
-            receivedAssistantId = String(params.query || '');
-            armIdle();
-          }
-          console.log(`[TTFB] response:headers request_id=${requestID} elapsed_ms=${(performance.now() - sentAt).toFixed(1)}`);
-          if (myGeneration === streamGeneration) isLoading.value = false;
-        },
+              onopen: async (res) => {
+                if (!isActive()) return;
+                // 401 is recoverable (refresh + replay); everything else is not.
+                if (res.status === 401) {
+                  unauthorized = true;
+                  throw new StreamAuthError(res.status);
+                }
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                // A reopened turn already knows its persisted message ID. Arm
+                // recovery before the first replay event can be interrupted.
+                if (params.method === 'GET' && params.url === '/api/v1/sessions/continue-stream') {
+                  receivedAssistantId = String(params.query || '');
+                  armIdle();
+                }
+                console.log(
+                  `[TTFB] response:headers request_id=${requestID} elapsed_ms=${
+                    (performance.now() - sentAt).toFixed(1)
+                  }`,
+                );
+                isLoading.value = false;
+              },
 
-        onmessage: (ev) => {
-          if (myGeneration !== streamGeneration) return
-          const parsed = JSON.parse(ev.data);
-          reconnectAttempts = 0;
-          if (parsed?.response_type === 'agent_query' && typeof parsed.assistant_message_id === 'string') {
-            receivedAssistantId = parsed.assistant_message_id;
-          }
-          if (['complete', 'stop', 'error'].includes(parsed?.response_type)) receivedTerminal = true;
-          armIdle();
-          if (parsed?.response_type === 'heartbeat') return;
-          // Log first answer chunk for end-to-end TTFB measurement.
-          // Filter by event type so non-answer events (references, tool
-          // calls, etc.) don't count as the "first token" arrival.
-          if (!firstAnswerLogged && (parsed?.response_type === 'answer' || parsed?.type === 'answer')) {
-            firstAnswerLogged = true;
-            console.log(`[TTFB] response:first_answer request_id=${requestID} elapsed_ms=${(performance.now() - sentAt).toFixed(1)}`);
-          }
-          buffer.push(parsed); // 数据存入缓冲
-          // 执行自定义处理
-          if (chunkHandler) {
-            chunkHandler(parsed);
-          }
-        },
+              onmessage: (ev) => {
+                if (!isActive()) return;
+                const parsed = JSON.parse(ev.data);
+                reconnectAttempts = 0;
+                if (
+                  parsed?.response_type === 'agent_query' &&
+                  typeof parsed.assistant_message_id === 'string'
+                ) {
+                  receivedAssistantId = parsed.assistant_message_id;
+                }
+                if (['complete', 'stop', 'error'].includes(parsed?.response_type)) {
+                  receivedTerminal = true;
+                }
+                armIdle();
+                if (parsed?.response_type === 'heartbeat') return;
+                // Log first answer chunk for end-to-end TTFB measurement.
+                // Filter by event type so non-answer events (references, tool
+                // calls, etc.) don't count as the "first token" arrival.
+                if (
+                  !firstAnswerLogged &&
+                  (parsed?.response_type === 'answer' || parsed?.type === 'answer')
+                ) {
+                  firstAnswerLogged = true;
+                  console.log(
+                    `[TTFB] response:first_answer request_id=${requestID} elapsed_ms=${
+                      (performance.now() - sentAt).toFixed(1)
+                    }`,
+                  );
+                }
+                buffer.push(parsed); // 数据存入缓冲
+                // 执行自定义处理
+                if (chunkHandler) {
+                  chunkHandler(parsed);
+                }
+              },
 
-        onerror: (err) => {
-          if (isStreamAuthError(err)) throw err;
-          throw new Error(`${i18n.global.t('error.streamFailed')}: ${err}`);
-        },
+              onerror: (err) => {
+                if (isStreamAuthError(err)) throw err;
+                throw new Error(`${i18n.global.t('error.streamFailed')}: ${err}`);
+              },
 
-        onclose: () => {
-          // A queued follow-up attaches via continue-stream while the previous
-          // POST may still be open waiting for the session title. Both share one
-          // controller, so only the current stream may stop it; otherwise the
-          // old connection closing cuts the follow-up off mid-answer.
-          if (canReconnect()) throw new Error('stream closed before the turn completed');
-          if (myGeneration === streamGeneration) stopStream();
-        },
-          })]);
+              onclose: () => {
+                if (!isActive()) return;
+                // A queued follow-up attaches via continue-stream while the previous
+                // POST may still be open waiting for the session title. Both share one
+                // controller, so only the current stream may stop it; otherwise the
+                // old connection closing cuts the follow-up off mid-answer.
+                if (canReconnect()) throw new Error('stream closed before the turn completed');
+                stopCurrent();
+              },
+            }),
+          ]);
         } finally {
           clearTimeout(idleTimer!);
-          streamAbort.signal.removeEventListener('abort', abortConnection);
           connection.abort();
         }
       };
 
-      while (myGeneration === streamGeneration && !streamAbort.signal.aborted) {
+      while (isCurrent()) {
         try {
           await runStreamWithAuthRetry({
             run: runStream,
-            initialToken: token,
+            initialToken: accessToken,
             isEmbed: Boolean(embedToken),
-            isCurrent: () => myGeneration === streamGeneration && !streamAbort.signal.aborted,
-            refreshAccessToken: () => refreshAccessTokenShared({
-              messages: {
-                pleaseRelogin: i18n.global.t('error.pleaseRelogin'),
-                tokenRefreshFailed: i18n.global.t('error.tokenRefreshFailed'),
-              },
-            }),
+            isCurrent: canRetry,
+            refreshAccessToken: async () => {
+              if (!canRetry()) throw new Error(i18n.global.t('error.pleaseRelogin'));
+              return refreshAccessTokenShared({
+                messages: {
+                  pleaseRelogin: i18n.global.t('error.pleaseRelogin'),
+                  tokenRefreshFailed: i18n.global.t('error.tokenRefreshFailed'),
+                },
+              });
+            },
             reloginMessage: i18n.global.t('error.pleaseRelogin'),
           });
           break;
         } catch (err) {
-          if (!canReconnect() || isStreamAuthError(err) || reconnectAttempts >= 8) throw err;
+          if (!canReconnect() || unauthorized || reconnectAttempts >= 8) throw err;
           reconnectAttempts++;
           // The server may still be restarting. A stop/new turn invalidates
           // this retry before it can attach or change visible state.
           await new Promise<void>((resolve) => {
             const done = () => {
               clearTimeout(timer);
-              streamAbort.signal.removeEventListener('abort', done);
+              streamAbort.removeEventListener('abort', done);
               resolve();
             };
             const timer = setTimeout(done, Math.min(1000 * 2 ** (reconnectAttempts - 1), 5000));
-            streamAbort.signal.addEventListener('abort', done, { once: true });
+            streamAbort.addEventListener('abort', done, { once: true });
           });
-          if (myGeneration !== streamGeneration || streamAbort.signal.aborted) return;
+          if (!canRetry()) return;
           if (streamMethod !== 'GET') {
             streamMethod = 'GET';
             url = `${apiUrl}/api/v1/sessions/continue-stream/${encodeURIComponent(params.session_id)}?message_id=${encodeURIComponent(receivedAssistantId)}`;
@@ -352,9 +404,11 @@ export function useStream() {
     } catch (err) {
       // A superseded stream failing must not surface as the current error or
       // abort the stream that replaced it (see onclose).
-      if (myGeneration !== streamGeneration) return
+      if (!isCurrent()) return
       error.value = err instanceof Error ? err.message : String(err)
       stopStream()
+    } finally {
+      credentials?.signal?.removeEventListener('abort', stopCurrent);
     }
   }
 

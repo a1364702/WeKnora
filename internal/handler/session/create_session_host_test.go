@@ -3,8 +3,10 @@ package session
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -79,17 +81,23 @@ func TestCreateSessionRejectsProjectDirWhenNoneApproved(t *testing.T) {
 }
 
 func TestCreateSessionStoresApprovedProjectDir(t *testing.T) {
-	h := handlerWithApprovedDirs("/Users/dev/My Project")
-	w := postSession(t, h, `{"project_dir":"/Users/dev/My Project"}`)
+	dir := filepath.Join(t.TempDir(), "My Project")
+	h := handlerWithApprovedDirs(dir)
+	body, err := json.Marshal(map[string]string{"project_dir": dir})
+	require.NoError(t, err)
+	w := postSession(t, h, string(body))
 	require.Equal(t, http.StatusCreated, w.Code)
-	require.Equal(t, "/Users/dev/My Project", h.created.HostWorkspaceDir)
+	require.Equal(t, dir, h.created.HostWorkspaceDir)
 }
 
 func TestCreateSessionStoresCleanedApprovedProjectDir(t *testing.T) {
-	h := handlerWithApprovedDirs("/Users/dev/My Project")
-	w := postSession(t, h, `{"project_dir":"/Users/dev/My Project/"}`)
+	dir := filepath.Join(t.TempDir(), "My Project")
+	h := handlerWithApprovedDirs(dir)
+	body, err := json.Marshal(map[string]string{"project_dir": dir + string(filepath.Separator)})
+	require.NoError(t, err)
+	w := postSession(t, h, string(body))
 	require.Equal(t, http.StatusCreated, w.Code)
-	require.Equal(t, "/Users/dev/My Project", h.created.HostWorkspaceDir)
+	require.Equal(t, dir, h.created.HostWorkspaceDir)
 }
 
 func TestCreateSessionRejectsRelativeProjectDir(t *testing.T) {

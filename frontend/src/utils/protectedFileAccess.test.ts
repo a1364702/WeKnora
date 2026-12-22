@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { setRequestIdentity } from './requestContext.ts'
 import {
   buildProtectedFileRequest,
   isProtectedFileProxyPath,
@@ -11,8 +12,33 @@ import {
 } from './protectedFileAccess.ts'
 
 const RESOURCE = 'resource://AbCdEfGhIjKlMnOpQrStUv'
+const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+
+test.before(() => {
+  const storage = new Map([
+    ['weknora_user', '{"id":"user"}'],
+    ['weknora_token', 'jwt'],
+    ['weknora_selected_tenant_id', '9'],
+  ])
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+    },
+  })
+})
+
+test.after(() => {
+  if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+  else Reflect.deleteProperty(globalThis, 'localStorage')
+})
+
+test.beforeEach(() => {
+  setRequestIdentity('user', 7)
+})
 
 test.afterEach(() => {
+  setRequestIdentity('', null)
   setDefaultProtectedFileAccess(null)
 })
 
@@ -20,9 +46,24 @@ test('tenant access routes through the tenant-scoped proxy', () => {
   const request = buildProtectedFileRequest(RESOURCE, { mode: 'tenant' })
 
   assert.equal(request?.url, `/files?file_path=${encodeURIComponent(RESOURCE)}`)
+  assert.deepEqual(request?.headers, { Authorization: 'Bearer jwt', 'X-Tenant-ID': '7' })
+
+  setRequestIdentity('user', null)
+  assert.equal(request?.signal?.aborted, true)
+  assert.deepEqual(buildProtectedFileRequest(RESOURCE, { mode: 'tenant' })?.headers, {
+    Authorization: 'Bearer jwt',
+  })
 })
 
 test('embed access routes through the channel-scoped proxy with the Embed header', () => {
+  setRequestIdentity('other', 7)
+  assert.equal(buildProtectedFileRequest(RESOURCE, { mode: 'tenant' }), null)
+  assert.equal(buildProtectedFileRequest(RESOURCE, { mode: 'knowledgeBase', kbId: 'kb' }), null)
+  assert.equal(
+    buildProtectedFileRequest(RESOURCE, { mode: 'message', sessionId: 's', messageId: 'm' }),
+    null,
+  )
+
   const request = buildProtectedFileRequest(RESOURCE, {
     mode: 'embed',
     channelId: 'ch-1',
@@ -30,7 +71,8 @@ test('embed access routes through the channel-scoped proxy with the Embed header
   })
 
   assert.equal(request?.url, `/api/v1/embed/ch-1/files?file_path=${encodeURIComponent(RESOURCE)}`)
-  assert.equal(request?.headers.Authorization, 'Embed tok-1')
+  assert.deepEqual(request?.headers, { Authorization: 'Embed tok-1' })
+  assert.equal(request?.signal, undefined)
 })
 
 test('knowledge-base access routes through the KB-scoped proxy', () => {

@@ -36,7 +36,8 @@ export function fixture(
   t.mock.timers.enable({ apis: options.clock === undefined ? ['setTimeout'] : ['setTimeout', 'Date'], now: options.clock })
   const window = Object.assign(new EventTarget(), { innerHeight: 900, innerWidth: 1200, setTimeout, clearTimeout })
   const globals = {
-    window, AbortController, CustomEvent, setTimeout, clearTimeout, setInterval, clearInterval,
+    window, AbortController, AbortSignal, CustomEvent,
+    setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: storage, sessionStorage: storage,
     requestAnimationFrame: (callback: () => void) => setTimeout(callback, 16),
     document: { documentElement: { clientHeight: 900 }, querySelector: () => null },

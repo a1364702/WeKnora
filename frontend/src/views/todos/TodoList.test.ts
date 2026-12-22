@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import axios, { type InternalAxiosRequestConfig } from 'axios'
-import { reactive, ref } from 'vue'
+import { reactive, ref, watchEffect } from 'vue'
 import type { Todo, todoApi } from '@/api/todos'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
 import * as todoPage from './useTodoPage'
@@ -61,7 +61,11 @@ function scopedPage(t: TestContext, switchAt?: 'account-before-refresh' | 'accou
     ['weknora_user', '{"id":"user"}'], ['weknora_tenant', '{"id":6}'],
     ['weknora_selected_tenant_id', '7'], ['weknora_token', 'initial-token'],
   ])
-  const auth = reactive({ isLoggedIn: true, currentUserId: 'user', effectiveTenantId: 7 })
+  const auth = reactive({
+    isLoggedIn: true,
+    currentUserId: 'user',
+    effectiveTenantId: 7 as number | null,
+  })
   const route = reactive({ name: 'todoList', query: { todoId: task.id } })
   let deleted = false
   let loseNextCreateResponse = false
@@ -84,8 +88,8 @@ function scopedPage(t: TestContext, switchAt?: 'account-before-refresh' | 'accou
     }
   })
   const refresh = t.mock.fn(async () => {
-    if (switchAt === 'tenant-during-refresh') storage.set('weknora_selected_tenant_id', '8')
-    if (switchAt === 'tenant-cleared') storage.delete('weknora_selected_tenant_id')
+    if (switchAt === 'tenant-during-refresh') auth.effectiveTenantId = 8
+    if (switchAt === 'tenant-cleared') auth.effectiveTenantId = null
     if (switchAt === 'account-during-refresh') storage.set('weknora_user', '{"id":"other"}')
     storage.set('weknora_token', 'renewed-token')
     return 'renewed-token'
@@ -95,7 +99,16 @@ function scopedPage(t: TestContext, switchAt?: 'account-before-refresh' | 'accou
     setItem: (key, value) => { storage.set(key, value) },
     removeItem: key => { storage.delete(key) },
   })
+  const context = harness.evaluate(
+    readFileSync(new URL('../../utils/requestContext.ts', import.meta.url), 'utf8'),
+    {},
+  )
+  const stop = watchEffect(() => {
+    context.setRequestIdentity(auth.currentUserId, auth.effectiveTenantId)
+  }, { flush: 'sync' })
+  t.after(stop)
   const request = harness.evaluate(readFileSync(new URL('../../utils/request.ts', import.meta.url), 'utf8'), {
+    './requestContext': context,
     axios: { create: () => axios.create({ adapter }), CanceledError: axios.CanceledError },
     './index': { generateRandomString: () => 'nonce' },
     '@/i18n': { global: { t: String } },
@@ -192,7 +205,7 @@ for (const [switchAt, retryTenant] of [
   })
 }
 
-test('a storage-only workspace switch does not block Todo creation with a reminder', async t => {
+test('其他标签页切换空间不改变本页创建个人待办的请求头', async t => {
   const { vm, storage, requests } = scopedPage(t)
   await flush()
   storage.set('weknora_selected_tenant_id', '8')
@@ -200,7 +213,7 @@ test('a storage-only workspace switch does not block Todo creation with a remind
   await saveNewTodo(vm, true)
 
   const create = requests().find(call => call.method === 'post')
-  assert.equal(create?.headers.get('X-Tenant-ID'), '8')
+  assert.equal(create?.headers.get('X-Tenant-ID'), '7')
   assert.equal(vm.editorVisible, false)
 })
 
@@ -232,7 +245,7 @@ test('a same-account workspace switch keeps linked state, a draft, and pending d
   const initialCount = requests().length
   storage.set('weknora_selected_tenant_id', '8')
   await vm.loadLinked()
-  assert.equal(requests().at(-1)?.headers.get('X-Tenant-ID'), '8')
+  assert.equal(requests().at(-1)?.headers.get('X-Tenant-ID'), '7')
   auth.effectiveTenantId = 8
   await flush()
   assert.equal(requests().length, initialCount + 1)
@@ -290,12 +303,12 @@ for (const [switchAt, refreshCount, deleteCount, retryTenant] of [
 }
 
 test('a create draft retries the same idempotent payload after switching workspaces', async t => {
-  const { vm, mount, navigate, close, storage, requests, loseCreateResponse } = scopedPage(t)
+  const { vm, auth, mount, navigate, close, requests, loseCreateResponse } = scopedPage(t)
   await flush()
   loseCreateResponse()
   await saveNewTodo(vm)
   assert.ok(vm.editorError)
-  storage.set('weknora_selected_tenant_id', '8')
+  auth.effectiveTenantId = 8
   navigate()
   close()
   const reopened = mount()

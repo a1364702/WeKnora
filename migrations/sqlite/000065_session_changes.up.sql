@@ -1,0 +1,4 @@
+ALTER TABLE sessions ADD COLUMN project_id VARCHAR(36) NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
+ALTER TABLE sessions ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE sessions ADD COLUMN title_manual BOOLEAN NOT NULL DEFAULT FALSE;

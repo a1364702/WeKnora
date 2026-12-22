@@ -74,6 +74,8 @@ import { ref, watch, onMounted, nextTick, computed } from 'vue';
 import ContextualGuide from '@/components/ContextualGuide.vue';
 import InputField from '@/components/Input-field.vue';
 import { createSessions } from "@/api/chat/index";
+import { notifySessionMutation } from '@/components/sessionMutations';
+import { isRequestCanceled } from '@/utils/requestContext';
 import { pickHostProjectDir } from '@/utils/desktopProjectDir';
 import { projectDirBasename, shouldRenderHostProjectSettings, withOptionalProjectDir } from '@/utils/hostWorkspace';
 import { getSuggestedQuestions } from "@/api/agent/index";
@@ -198,7 +200,7 @@ const fetchSuggestedQuestions = async (force = false) => {
             }
         }
     } catch (err) {
-        console.warn('[SuggestedQuestions] Failed to fetch:', err);
+        if (!isRequestCanceled(err)) console.warn('[SuggestedQuestions] Failed to fetch:', err);
         if (fetchId === suggestedQuestionsFetchId) {
             lastSuggestedQuestionsKey = '';
             suggestedQuestions.value = [];
@@ -246,6 +248,7 @@ const sendMsg = (value: string, modelId: string, mentionedItems: any[], imageFil
 }
 
 async function createNewSession(value: string, modelId: string, mentionedItems: any[] = [], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) {
+    const origin = router.currentRoute.value;
     const selectedKbs = settingsStore.settings.selectedKnowledgeBases || [];
     const selectedFiles = settingsStore.settings.selectedFiles || [];
 
@@ -265,29 +268,21 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
     try {
         const res = await createSessions(withOptionalProjectDir(sessionData, selectedProjectDir.value));
         if (res.data && res.data.id) {
+            notifySessionMutation({ sessionId: res.data.id, created: res.data });
+            if (origin !== router.currentRoute.value) return;
             await navigateToSession(res.data.id, value, modelId, mentionedItems, imageFiles, attachmentFiles, options);
-        } else {
+        } else if (origin === router.currentRoute.value) {
             console.error('[createChat] Failed to create session');
             MessagePlugin.error(t('createChat.messages.createFailed'));
         }
     } catch (error) {
+        if (isRequestCanceled(error) || origin !== router.currentRoute.value) return;
         console.error('[createChat] Create session error:', error);
         MessagePlugin.error(t('createChat.messages.createError'));
     }
 }
 
 const navigateToSession = async (sessionId: string, value: string, modelId: string, mentionedItems: any[], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) => {
-    const now = new Date().toISOString();
-    let obj = {
-        title: t('createChat.newSessionTitle'),
-        path: `chat/${sessionId}`,
-        id: sessionId,
-        isMore: false,
-        isNoTitle: true,
-        created_at: now,
-        updated_at: now
-    };
-    usemenuStore.updataMenuChildren(obj);
     usemenuStore.changeIsFirstSession(true);
     usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null);
     router.push(`/platform/chat/${sessionId}`);

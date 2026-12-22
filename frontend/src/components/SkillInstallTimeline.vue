@@ -76,6 +76,7 @@ import { useChatStreamHandler } from '@/composables/useChatStreamHandler'
 import { getMessageList } from '@/api/chat'
 import { configSkillTranscriptUrl, getConfigSkillGuidance, steerConfigSkill, reinstallConfigSkill, type SkillInstallGuidanceState } from '@/api/system'
 import { getApiBaseUrl } from '@/utils/api-base'
+import { readRequestCredentials } from '@/utils/requestContext'
 import { generateRandomString } from '@/utils/index'
 import { makeSteerClientId } from '@/utils/steerId'
 import SandboxCommandProgress from './SandboxCommandProgress.vue'
@@ -107,6 +108,7 @@ let guidanceTimer: ReturnType<typeof setTimeout> | undefined
 let pendingSend: { messageId: string; content: string; id: string } | undefined
 
 async function refreshGuidance(epoch: number) {
+  if (epoch !== guidanceEpoch) return
   try {
     const res = await getConfigSkillGuidance(props.configId, props.skillId)
     if (epoch !== guidanceEpoch) return
@@ -151,21 +153,31 @@ async function sendGuidance() {
       guidanceError.value = err?.response?.data?.error?.message || err?.message || i18n.global.t('settings.sandbox.skillGuidance.failed')
     }
   } finally {
-    sendingGuidance.value = false
+    if (epoch === guidanceEpoch) sendingGuidance.value = false
   }
+}
+
+function stopGuidance() {
+  guidanceEpoch++
+  clearTimeout(guidanceTimer)
+  guidance.value = { accepting: false, messages: [] }
+  sendingGuidance.value = false
 }
 
 watch(
   () => [props.configId, props.skillId, props.messageId, props.live] as const,
-  () => {
-    const epoch = ++guidanceEpoch
-    clearTimeout(guidanceTimer)
-    guidance.value = { accepting: false, messages: [] }
-    if (props.configId && props.skillId) void refreshGuidance(epoch)
+  (_, __, onCleanup) => {
+    stopGuidance()
+    if (!props.configId || !props.skillId) return
+    const credentials = readRequestCredentials()
+    if (!credentials || credentials.signal?.aborted) return
+    credentials.signal?.addEventListener('abort', stopGuidance, { once: true })
+    onCleanup(() => credentials.signal?.removeEventListener('abort', stopGuidance))
+    void refreshGuidance(guidanceEpoch)
   },
   { immediate: true },
 )
-onUnmounted(() => { guidanceEpoch++; clearTimeout(guidanceTimer) })
+onUnmounted(stopGuidance)
 
 const messages = reactive<any[]>([])
 const commandOutput = ref<{ command: string; started_at: string; output: string; done: boolean } | null>(null)
@@ -222,6 +234,7 @@ async function loadPersisted(run: number) {
 function stop() {
   openRun += 1
   closed = true
+  loading.value = false
   if (controller) {
     controller.abort()
     controller = null
@@ -231,22 +244,21 @@ function stop() {
 // follow tails the transcript endpoint. It resolves when the stream ends, and
 // reports whether it ever produced anything: a 404 means the event log has
 // expired and the durable history is the only remaining source.
-async function follow(run: number): Promise<boolean> {
+async function follow(
+  run: number,
+  credentials: NonNullable<ReturnType<typeof readRequestCredentials>>,
+): Promise<boolean> {
+  if (run !== openRun || credentials.signal?.aborted) return false
   const url = `${getApiBaseUrl()}${configSkillTranscriptUrl(props.configId, props.skillId)}`
-  const token = localStorage.getItem('weknora_token')
-  const tenantId = localStorage.getItem('weknora_selected_tenant_id')
+  const { token, tenantId } = credentials
   const ac = new AbortController()
   controller = ac
-  if (run !== openRun) {
-    ac.abort()
-    return false
-  }
   let served = false
 
   await fetchEventSource(url, {
     method: 'GET',
     headers: {
-      Authorization: token ? `Bearer ${token}` : '',
+      Authorization: `Bearer ${token}`,
       'Accept-Language': i18n.global.locale?.value || localStorage.getItem('locale') || 'zh-CN',
       'X-Request-ID': generateRandomString(12),
       ...(tenantId ? { 'X-Tenant-ID': tenantId } : {}),
@@ -266,7 +278,7 @@ async function follow(run: number): Promise<boolean> {
       // Live tail and post-refresh replay share this stream. The old guard
       // dropped every frame when the skill was already ready, which is why
       // reopening the popup after a refresh showed an empty transcript.
-      if (run !== openRun) return
+      if (run !== openRun || ac.signal.aborted) return
       if (!ev.data) return
       let frame: any
       try {
@@ -288,7 +300,7 @@ async function follow(run: number): Promise<boolean> {
       // Rethrowing stops fetchEventSource's own retry loop.
       throw err
     },
-  })
+  }).finally(() => ac.abort())
 
   return served
 }
@@ -305,6 +317,13 @@ async function open() {
   messages.splice(0, messages.length)
   commandOutput.value = null
   const stale = () => run !== openRun || closed
+  const credentials = readRequestCredentials()
+  if (!credentials || credentials.signal?.aborted) return
+  // 切换身份后，停止当前连接、历史记录回填和后续重连。
+  const stopCurrent = () => {
+    if (!stale()) stop()
+  }
+  credentials.signal?.addEventListener('abort', stopCurrent, { once: true })
   try {
     // A finished install already has durable rows. Replaying the event log
     // through processStreamChunk would animate every tool call again, which
@@ -317,7 +336,7 @@ async function open() {
       if (props.sessionId) {
         await loadPersisted(run)
         if (!stale() && messages.length === 0 && props.messageId) {
-          await follow(run).catch(() => false)
+          await follow(run, credentials).catch(() => false)
         }
       }
       return
@@ -336,7 +355,7 @@ async function open() {
     loading.value = true
     for (;;) {
       if (stale() || !props.live) return
-      const served = await follow(run).catch(() => false)
+      const served = await follow(run, credentials).catch(() => false)
       if (stale() || !props.live || served) return
       if (props.sessionId && props.messageId) {
         await loadPersisted(run)
@@ -349,6 +368,7 @@ async function open() {
   } catch {
     // Both sources are gone; the empty state says so.
   } finally {
+    credentials.signal?.removeEventListener('abort', stopCurrent)
     if (!stale()) loading.value = false
   }
 }

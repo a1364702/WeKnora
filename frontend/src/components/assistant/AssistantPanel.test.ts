@@ -8,6 +8,7 @@ import * as vue from 'vue'
 import * as pinia from 'pinia'
 import ts from 'typescript'
 import * as childAgentTabs from '../../composables/useChildAgentTabs'
+import { isRequestCanceled } from '../../utils/requestContext'
 
 const filename = fileURLToPath(new URL('./AssistantPanel.vue', import.meta.url))
 const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename })
@@ -96,6 +97,7 @@ async function fixture(
   })
   const component = evaluate(panelScript, {
     vue,
+    '@/utils/requestContext': { isRequestCanceled },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key, te: () => true }) },
     'vue-router': { useRoute: () => route },
     'tdesign-vue-next': {

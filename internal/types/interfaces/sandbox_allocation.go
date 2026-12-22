@@ -21,6 +21,7 @@ var ErrSessionRetired = errors.New("sandbox: session is retired")
 // user-mode assignment has CleanupDueAt set: its directory still has to go.
 type RetiredSession struct {
 	SessionID    string
+	Session      *types.Session // 仅 DeleteSessionsRetiring 返回本次软删除的行，含递增后的版本。
 	Assignment   *types.SessionSandboxAssignment
 	MachineEmpty bool
 }

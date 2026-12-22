@@ -21,17 +21,27 @@ function deferred<T = void>() {
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
 
 function fixture() {
+  const identity = new AbortController()
+  const context = {
+    readRequestCredentials: (): ReturnType<
+      typeof import('../utils/requestContext').readRequestCredentials
+    > => ({
+      token: 'token',
+      tenantId: 'tenant',
+      signal: identity.signal,
+    }),
+  }
   const requests: Array<{ url: string; options: any; pending: ReturnType<typeof deferred<void>> }> = []
   const exports: { useConfigSkillInstallProgress?: typeof useConfigSkillInstallProgress } = {}
   runInNewContext(compiled, {
     exports, AbortController,
-    localStorage: { getItem: (key: string) => ({ weknora_token: 'token', weknora_selected_tenant_id: 'tenant' })[key] },
     require(name: string) {
       if (name === 'vue') return vue
       if (name === './skillInstallProgress') return progress
       if (name === '@/i18n') return { __esModule: true, default: { global: { locale: { value: 'en-US' } } } }
       if (name === '@/utils') return { generateRandomString: () => 'request-id' }
       if (name === '@/utils/api-base') return { getApiBaseUrl: () => '/prefix' }
+      if (name === '@/utils/requestContext') return context
       if (name === '@/api/system') return { configSkillInstallEventsUrl: (config: string, skill: string) => `/configs/${config}/skills/${skill}/events` }
       if (name === '@microsoft/fetch-event-source') return {
         fetchEventSource: (url: string, options: any) => {
@@ -46,7 +56,7 @@ function fixture() {
     },
   })
   const send = (index: number, event: unknown) => requests[index]!.options.onmessage({ data: JSON.stringify(event) })
-  return { create: exports.useConfigSkillInstallProgress!, requests, send }
+  return { create: exports.useConfigSkillInstallProgress!, requests, send, identity, context }
 }
 
 const running = { percent: 37.4, stage: 'installing', done: false }
@@ -91,11 +101,47 @@ test('a detached frame keeps following the run until it finishes', () => {
   const f = fixture(), done: unknown[] = []
   const state = f.create({ onDone: () => done.push(true) })
   state.follow('a', 'skill')
+  f.context.readRequestCredentials = () => ({
+    token: 'other',
+    tenantId: 'other',
+    signal: new AbortController().signal,
+  })
   f.send(0, { percent: 60, stage: 'detached', status: 'installing', done: true })
   assert.equal(done.length, 0)
   assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1]!.options.headers['X-Tenant-ID'], 'tenant')
+  assert.equal(f.requests[1]!.options.headers.Authorization, 'Bearer token')
   f.send(1, { percent: 100, stage: 'done', status: 'ready', done: true })
   assert.deepEqual(done, [true])
+})
+
+test('切换身份后旧进度不能重连或结束新订阅', async () => {
+  const f = fixture()
+  const done: unknown[] = []
+  const state = f.create({ onDone: event => done.push(event) })
+  state.follow('a', 'skill')
+  f.identity.abort()
+  assert.equal(f.requests[0]!.options.signal.aborted, true)
+
+  f.context.readRequestCredentials = () => undefined
+  state.follow('a', 'skill')
+  assert.equal(f.requests.length, 1)
+
+  f.context.readRequestCredentials = () => ({
+    token: 'new',
+    tenantId: '',
+    signal: new AbortController().signal,
+  })
+  state.follow('a', 'skill')
+  f.send(0, { stage: 'detached', done: true })
+  f.send(0, failed)
+  await flush()
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1]!.options.headers['X-Tenant-ID'], undefined)
+  assert.equal(f.requests[1]!.options.signal.aborted, false)
+  assert.equal(state.eventOf('a', 'skill'), undefined)
+  assert.equal(done.length, 0)
+  state.stopAll()
 })
 
 test('completion fires once and a reused skill ID clears the catalog progress before retry', () => {

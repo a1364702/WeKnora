@@ -1,4 +1,4 @@
-import { SETTINGS_SECTION_MIN_ROLE, type SettingsRoleKey } from './settingsAccess'
+import { canViewSettings, type SettingsAccess } from './settingsAccess'
 import { SETTINGS_SECTION_CAPABILITY, type DeploymentCapabilityKey } from './deploymentCapabilities'
 import { SKILL_ICON } from '../types/mention'
 
@@ -47,16 +47,14 @@ export function toolboxLocation(section?: ToolboxSection, sandboxId?: string) {
 /** Use the same role and deployment gates as the original settings panels. */
 export function canAccessToolboxSection(
   section: ToolboxSection,
-  access: {
+  access: SettingsAccess & {
     currentTenantRole: string | null | undefined
-    canAccessAllTenants: boolean
-    hasRole: (role: SettingsRoleKey) => boolean
     isSupported: (capability?: DeploymentCapabilityKey) => boolean
     localTestEnabled?: boolean
   },
 ): boolean {
   if (!access.currentTenantRole && !access.canAccessAllTenants) return false
   if (section === 'local-test' && !access.localTestEnabled) return false
-  return (access.canAccessAllTenants || access.hasRole(SETTINGS_SECTION_MIN_ROLE[section] ?? 'viewer'))
+  return canViewSettings(access, section)
     && access.isSupported(SETTINGS_SECTION_CAPABILITY[section])
 }

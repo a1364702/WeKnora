@@ -10,19 +10,37 @@ import { renderToString } from 'vue/server-renderer'
 
 type Call = {
   url: string
-  options: { signal: AbortSignal, onmessage: (ev: { data: string }) => void, onclose: () => void, onopen: (response: Response) => Promise<void> }
+  options: {
+    headers: Record<string, string>
+    signal: AbortSignal
+    onmessage: (ev: { data: string }) => void
+    onclose: () => void
+    onopen: (response: Response) => Promise<void>
+  }
   resolve: () => void
   reject: (err: unknown) => void
 }
 
 let server: ViteDevServer
 let useStream: typeof import('./streame').useStream
+let setRequestIdentity: typeof import('../../utils/requestContext').setRequestIdentity
 let transport: { calls: Call[] }
+const storage = new Map([
+  ['weknora_token', 'test-token'],
+  ['weknora_user', '{"id":"user"}'],
+  ['weknora_selected_tenant_id', '9'],
+])
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+
 before(async () => {
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: (key: string) => key === 'weknora_token' ? 'test-token' : null,
-  } })
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    },
+  })
+
   // Each request stays pending until the test closes or fails it.
   const mocks: Record<string, string> = {
     '@microsoft/fetch-event-source': `export const calls = [];
@@ -30,6 +48,10 @@ before(async () => {
         return new Promise((resolve, reject) => { calls.push({ url, options, resolve, reject }) })
       }`,
     '@/utils/index': `export const generateRandomString = () => 'test-request';`,
+    '../api/auth/index': `export const refreshToken = async () => ({
+      success: true,
+      data: { token: 'renewed' },
+    });`,
     '@/i18n': `export default { global: { t: key => key, locale: { value: 'zh-CN' } } };`,
   }
   server = await createServer({
@@ -47,8 +69,11 @@ before(async () => {
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom',
   })
   ;({ useStream } = await server.ssrLoadModule('/src/api/chat/streame.ts'))
+  ;({ setRequestIdentity } = await server.ssrLoadModule('/src/utils/requestContext.ts'))
+  setRequestIdentity('user', 7)
   transport = await server.ssrLoadModule('\0mock:@microsoft/fetch-event-source') as typeof transport
 })
+
 after(async () => {
   await server?.close()
   if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
@@ -129,6 +154,8 @@ test('a disconnected accepted agent POST resumes by GET without executing the qu
   post.reject(new Error('server restarted'))
   await new Promise(r => setTimeout(r, 1050))
   const resumed = await nextCall(base + 2)
+  assert.equal(resumed.options.headers['X-Tenant-ID'], '7')
+  post.options.onclose()
   assert.match(resumed.url, /\/sessions\/continue-stream\/parent\?message_id=answer-1$/)
   assert.equal((resumed.options as any).method, 'GET')
   assert.equal((resumed.options as any).body, null)
@@ -139,6 +166,102 @@ test('a disconnected accepted agent POST resumes by GET without executing the qu
   resumed.resolve()
   await run
   assert.equal(stream.isStreaming.value, false)
+})
+
+test('切换空间会停止聊天并忽略旧连接，嵌入访客不受登录状态影响', async t => {
+  t.after(() => {
+    setRequestIdentity('user', 7)
+  })
+  let stream!: ReturnType<typeof useStream>
+  await renderToString(createSSRApp({
+    setup() {
+      stream = useStream()
+      return () => null
+    },
+  }))
+  const chunks: unknown[] = []
+  stream.onChunk(data => chunks.push(data))
+  const base = transport.calls.length
+  const params = { session_id: 's', query: 'q', method: 'POST', url: '/api/v1/agent-chat' }
+
+  const first = stream.startStream(params)
+  const web = await nextCall(base + 1)
+  assert.equal(web.options.headers.Authorization, 'Bearer test-token')
+  assert.equal(web.options.headers['X-Tenant-ID'], '7')
+
+  setRequestIdentity('user', 8)
+  assert.equal(web.options.signal.aborted, true)
+  assert.equal(stream.isStreaming.value, false)
+
+  setRequestIdentity('other', 8)
+  await stream.startStream(params)
+  assert.equal(transport.calls.length, base + 1)
+
+  const second = stream.startStream({
+    ...params,
+    url: '/api/v1/embed/ch/agent-chat',
+    embed_token: 'guest',
+  })
+  const embed = await nextCall(base + 2)
+  assert.equal(embed.options.headers.Authorization, 'Embed guest')
+  assert.equal(embed.options.headers['X-Tenant-ID'], undefined)
+
+  setRequestIdentity('user', 7)
+  web.options.onmessage({ data: '{}' })
+  web.reject(new Error('late failure'))
+  await first
+  assert.equal(chunks.length, 0)
+  assert.equal(embed.options.signal.aborted, false)
+  assert.equal(stream.error.value, null)
+  embed.options.onclose()
+  embed.resolve()
+  await second
+})
+
+test('聊天续期只替换令牌，切换身份后旧握手不能触发续期', async t => {
+  storage.set('weknora_refresh_token', 'refresh')
+  t.after(() => {
+    storage.delete('weknora_refresh_token')
+    storage.set('weknora_token', 'test-token')
+    setRequestIdentity('user', 7)
+  })
+
+  let stream!: ReturnType<typeof useStream>
+  await renderToString(createSSRApp({
+    setup() {
+      stream = useStream()
+      return () => null
+    },
+  }))
+  const base = transport.calls.length
+  const send = () => stream.startStream({
+    session_id: 's',
+    query: 'q',
+    method: 'POST',
+    url: '/api/v1/agent-chat',
+  })
+
+  const pending = send()
+  const first = await nextCall(base + 1)
+  await first.options.onopen(new Response(null, { status: 401 })).catch(first.reject)
+  const retry = await nextCall(base + 2)
+  assert.equal(retry.options.headers.Authorization, 'Bearer renewed')
+  assert.equal(retry.options.headers['X-Tenant-ID'], '7')
+  retry.options.onclose()
+  retry.resolve()
+  await pending
+
+  storage.set('weknora_token', 'another')
+  const next = send()
+  const previous = await nextCall(base + 3)
+  const handshake = previous.options.onopen(new Response(null, { status: 401 }))
+  setRequestIdentity('user', 8)
+  setRequestIdentity('user', 7)
+  await handshake.catch(previous.reject)
+  await next
+  assert.equal(storage.get('weknora_token'), 'another')
+  assert.equal(transport.calls.length, base + 3)
+  assert.equal(stream.error.value, null)
 })
 
 test('stop during reconnect backoff prevents the old parent from attaching again', async () => {

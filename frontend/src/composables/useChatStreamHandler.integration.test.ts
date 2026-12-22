@@ -14,6 +14,7 @@ import * as hostApproval from '../views/chat/components/hostApproval.ts'
 import { useProtectedImageRecovery } from './useProtectedImageRecovery.ts'
 import { clearProtectedFileFailureCache, hydrateProtectedFileImages } from '../utils/security.ts'
 import { setDefaultProtectedFileAccess } from '../utils/protectedFileAccess.ts'
+import { setRequestIdentity } from '../utils/requestContext.ts'
 import type { useChatStreamHandler as StreamHandler } from './useChatStreamHandler.ts'
 
 // Load the entire production SSE handler, not a sliced switch branch. Only
@@ -46,10 +47,25 @@ function setup(t: TestContext, mode: 'ordinary' | 'quick-timeline' | 'agent') {
   const effects = vue.effectScope()
   const oldWindow = (globalThis as any).window
   const oldFetch = globalThis.fetch
+  const oldStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storage = new Map([
+    ['weknora_user', '{"id":"user"}'],
+    ['weknora_token', 'jwt'],
+  ])
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+    },
+  })
+  setRequestIdentity('user', 2)
   ;(globalThis as any).window = { location: { origin: 'http://localhost' }, addEventListener() {} }
   clearProtectedFileFailureCache()
   t.after(() => {
     effects.stop()
+    setRequestIdentity('', null)
+    if (oldStorage) Object.defineProperty(globalThis, 'localStorage', oldStorage)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
     globalThis.fetch = oldFetch
     ;(globalThis as any).window = oldWindow
     setDefaultProtectedFileAccess(null)

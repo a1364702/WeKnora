@@ -1,6 +1,7 @@
 // OpenAI-style sidebar: channel folders (IM / embed) + flat/date-grouped chats,
 // each bucket paginates independently via the API `source` param.
 
+import { resourceVersion } from '../realtime/version'
 import type { SessionForGrouping } from './sessionGrouping'
 
 export const SIDEBAR_BUCKET_PAGE_SIZE = 30
@@ -130,12 +131,16 @@ export function mergeBucketPage(
   total: number,
   page: number,
 ): SidebarSessionBucket {
-  const seen = new Set(bucket.items.map((s) => s.id))
+  const positions = new Map(bucket.items.map((s, index) => [s.id, index]))
   const merged = [...bucket.items]
   for (const row of rows) {
-    if (seen.has(row.id)) continue
-    seen.add(row.id)
-    merged.push(row)
+    const index = positions.get(row.id)
+    if (index === undefined) {
+      positions.set(row.id, merged.length)
+      merged.push(row)
+    } else if (resourceVersion(row) > resourceVersion(merged[index])) {
+      merged[index] = row
+    }
   }
   return {
     ...bucket,
@@ -169,10 +174,17 @@ export function prependSessionToWebBucket(
   bucket: SidebarSessionBucket,
   session: SessionForGrouping,
 ): SidebarSessionBucket {
-  if (bucket.items.some((row) => row.id === session.id)) return bucket
+  const existing = bucket.items.find((row) => row.id === session.id)
+  if (existing) {
+    if (resourceVersion(existing) >= resourceVersion(session)) return bucket
+    return mergeBucketPage(bucket, [session], bucket.total, bucket.page)
+  }
+  const items = [...bucket.items]
+  const firstUnpinned = items.findIndex((item) => !item.is_pinned)
+  items.splice(firstUnpinned < 0 ? items.length : firstUnpinned, 0, session)
   return {
     ...bucket,
-    items: [session, ...bucket.items],
+    items,
     total: bucket.total + 1,
     loaded: true,
   }

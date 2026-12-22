@@ -10,17 +10,22 @@ import (
 )
 
 type server struct {
-	users interfaces.UserService // 所有连接共用的账号与令牌查询服务。
+	members interfaces.TenantMemberService // 核对当前连接请求的租户范围。
+	users   interfaces.UserService         // 所有连接共用的账号与令牌查询服务。
 }
 
 // NewNode 启动进程内的账号连接服务，连接和订阅由 Centrifuge 管理。
-func NewNode(users interfaces.UserService, cleaner interfaces.ResourceCleaner) (*centrifuge.Node, error) {
+func NewNode(
+	users interfaces.UserService,
+	members interfaces.TenantMemberService,
+	cleaner interfaces.ResourceCleaner,
+) (*centrifuge.Node, error) {
 	node, err := centrifuge.New(centrifuge.Config{})
 	if err != nil {
 		return nil, err
 	}
 
-	s := &server{users: users}
+	s := &server{users: users, members: members}
 	node.OnConnecting(s.onConnecting)
 	node.OnConnect(s.onConnect)
 

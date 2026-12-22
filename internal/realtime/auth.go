@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/centrifugal/centrifuge"
@@ -35,14 +36,44 @@ func (s *server) onConnecting(ctx context.Context, e centrifuge.ConnectEvent) (c
 		return centrifuge.ConnectReply{}, centrifuge.DisconnectInvalidToken
 	}
 
+	account := Target{AccountID: user.ID}
+	channels := map[string]centrifuge.SubscribeOptions{account.channel(): {}}
+	// Connect.data 只声明正在查看的租户，频道中的账号始终取自已验证身份。
+	if len(e.Data) > 0 {
+		tenantID, err := strconv.ParseUint(string(e.Data), 10, 64)
+		if err != nil || tenantID == 0 {
+			return centrifuge.ConnectReply{}, centrifuge.DisconnectBadRequest
+		}
+		allowed, err := canViewTenant(ctx, s.members, user.ID, tenantID)
+		if err != nil {
+			return centrifuge.ConnectReply{}, centrifuge.DisconnectServerError
+		}
+		if !allowed {
+			return centrifuge.ConnectReply{}, centrifuge.DisconnectPermissionDenied
+		}
+		account.TenantID = tenantID
+		channels[account.channel()] = centrifuge.SubscribeOptions{}
+	}
 	return centrifuge.ConnectReply{
 		Context: context.WithValue(ctx, tokenIDKey{}, token.ID),
 		Credentials: &centrifuge.Credentials{
 			UserID:   user.ID,
 			ExpireAt: nextCheck(token),
 		},
-		Subscriptions: map[string]centrifuge.SubscribeOptions{accountChannel(user.ID): {}},
+		Subscriptions: channels,
 	}, nil
+}
+
+func canViewTenant(
+	ctx context.Context, members interfaces.TenantMemberService, userID string, tenantID uint64,
+) (bool, error) {
+	member, err := members.GetMembership(ctx, userID, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return member != nil &&
+		member.Status == types.TenantMemberStatusActive &&
+		member.Role.HasPermission(types.TenantRoleViewer), nil
 }
 
 func (h *clientHandler) onRefresh(_ centrifuge.RefreshEvent, cb centrifuge.RefreshCallback) {

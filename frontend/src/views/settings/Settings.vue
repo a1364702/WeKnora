@@ -261,7 +261,7 @@ import {
   INTEGRATION_TAB_MIN_ROLE,
 } from '@/config/integrations'
 import {
-  SETTINGS_SECTION_MIN_ROLE,
+  canViewSettings,
   SYSTEM_ADMIN_SETTINGS_SECTIONS,
 } from '@/config/settingsAccess'
 import { SETTINGS_SECTION_CAPABILITY, skillSettingsSupported } from '@/config/deploymentCapabilities'
@@ -360,14 +360,7 @@ const canSeeSection = (key: string): boolean => {
     if (authStore.canAccessAllTenants) return true
     return authStore.hasRole(min)
   }
-  if (SYSTEM_ADMIN_SECTIONS.has(key)) {
-    return authStore.isSystemAdmin
-  }
-  const min = SETTINGS_SECTION_MIN_ROLE[key] ?? 'viewer'
-  // canAccessAllTenants（superuser）和路由层一样必须 bypass，否则 cross-tenant
-  // 管理员看不到自己有权操作的入口（参考 TenantMembers.vue 的 canManage）。
-  if (authStore.canAccessAllTenants) return true
-  return authStore.hasRole(min)
+  return canViewSettings(authStore, key)
 }
 
 const navItems = computed(() => {

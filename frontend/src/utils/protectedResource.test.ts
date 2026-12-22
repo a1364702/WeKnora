@@ -8,6 +8,29 @@ import {
 } from './security.ts'
 import { responseFileName } from './protectedResource.ts'
 import { applyFinalArtifactContent } from './finalArtifactContent.ts'
+import { setRequestIdentity } from './requestContext.ts'
+
+const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+
+test.before(() => {
+  const storage = new Map([
+    ['weknora_user', '{"id":"user"}'],
+    ['weknora_token', 'jwt'],
+  ])
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+    },
+  })
+  setRequestIdentity('user', 2)
+})
+
+test.after(() => {
+  setRequestIdentity('', null)
+  if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+  else Reflect.deleteProperty(globalThis, 'localStorage')
+})
 
 test('completion updates both streaming timeline and persisted-style content', () => {
   const message: any = { content: 'old', agentEventStream: [

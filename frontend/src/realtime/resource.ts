@@ -46,7 +46,7 @@ export function useResourceSync(resourceType: string, handlers: ResourceHandlers
     const current = signal
     const resource = change.resource
     if (!current || current.aborted || change.resourceType !== resourceType) return
-    if (!resource?.id || resource.version < 1n) return
+    if (!resource?.id || resource.version < 0n) return
 
     if (initialization) await initialization
     if (current.aborted) return

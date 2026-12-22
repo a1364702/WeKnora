@@ -108,6 +108,12 @@ func TestDeleteSessionsRetiringChecksTenantAndOwner(t *testing.T) {
 		}, time.Now())
 		require.NoError(t, err)
 		require.Len(t, retired, 2)
+		for _, r := range retired {
+			require.NotNil(t, r.Session)
+			require.Equal(t, r.SessionID, r.Session.ID)
+			require.Equal(t, int64(2), r.Session.Version)
+			require.True(t, r.Session.DeletedAt.Valid)
+		}
 		for _, id := range []string{own, legacy} {
 			var row types.Session
 			require.ErrorIs(t, db.Where("id = ?", id).Take(&row).Error, gorm.ErrRecordNotFound)
@@ -135,10 +141,11 @@ func TestDeleteSessionsRetiringRollsBackEveryOwnerOnDeleteFailure(t *testing.T) 
 		}).Error)
 		_, err := claim(ctx, repo, userAssignment(placed, digest), interfaces.PlacementPin{})
 		require.NoError(t, err)
-		boom := errors.New("injected soft-delete failure")
-		require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register(
-			"reject_session_delete", func(tx *gorm.DB) {
-				if tx.Statement.Table == "sessions" {
+		// 在会话、分配记录和空闲时间都写入后模拟失败。
+		boom := errors.New("injected retirement failure")
+		require.NoError(t, db.Callback().Update().After("gorm:update").Register(
+			"reject_machine_release", func(tx *gorm.DB) {
+				if tx.Statement.Table == "sandbox_user_machines" {
 					_ = tx.AddError(boom)
 				}
 			}))
@@ -150,6 +157,7 @@ func TestDeleteSessionsRetiringRollsBackEveryOwnerOnDeleteFailure(t *testing.T) 
 		for _, id := range []string{placed, unplaced} {
 			var row types.Session
 			require.NoError(t, db.Where("id = ?", id).Take(&row).Error)
+			require.Equal(t, int64(1), row.Version)
 		}
 		a, err := repo.GetAssignment(ctx, placed)
 		require.NoError(t, err)

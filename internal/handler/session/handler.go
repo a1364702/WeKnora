@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"net/http"
 
@@ -370,16 +371,68 @@ type sessionListResponse struct {
 	PageSize int                      `json:"page_size" extensions:"x-agent"`
 }
 
+// sessionTextEdit 把公开 PUT 接口的字符串赋值和带旧值的编辑统一转换为字段变化。
+type sessionTextEdit struct {
+	change types.Change[string]
+	direct bool
+}
+
+func (edit *sessionTextEdit) UnmarshalJSON(data []byte) error {
+	edit.direct = len(data) > 0 && data[0] == '"'
+	if edit.direct {
+		return json.Unmarshal(data, &edit.change.New)
+	}
+	return json.Unmarshal(data, &edit.change)
+}
+
+func (edit *sessionTextEdit) resolve(current string) *types.Change[string] {
+	if edit == nil {
+		return nil
+	}
+	if edit.direct {
+		edit.change.Old = current
+	}
+	return &edit.change
+}
+
+type sessionEditRequest struct {
+	Title       *sessionTextEdit `json:"title"`
+	Description *sessionTextEdit `json:"description"`
+}
+
+func (h *Handler) applySessionEdit(
+	ctx context.Context, tenantID uint64, id string, request sessionEditRequest,
+) (*types.Session, error) {
+	// 字符串赋值以服务端读取的授权快照为起点。
+	current := &types.Session{}
+	if (request.Title != nil && request.Title.direct) ||
+		(request.Description != nil && request.Description.direct) {
+		var err error
+		current, err = h.sessionService.GetSession(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return h.sessionService.UpdateSession(ctx, types.SessionUpdate{
+		ID:          id,
+		TenantID:    tenantID,
+		Title:       request.Title.resolve(current.Title),
+		Description: request.Description.resolve(current.Description),
+	})
+}
+
 // UpdateSession godoc
 // @Summary      更新会话
-// @Description  更新会话属性
+// @Description  标题和描述分别提交 old、new，冲突时返回当前值。
 // @Tags         会话
 // @Accept       json
 // @Produce      json
-// @Param        id       path      string         true  "会话ID"
-// @Param        request  body      types.Session  true  "会话信息"
+// @Param        id       path      string               true  "会话ID"
+// @Param        request  body      types.SessionUpdate  true  "会话信息"
 // @Success      200      {object}  map[string]interface{}  "更新后的会话"
+// @Failure      400      {object}  errors.AppError         "提交的字段不完整"
 // @Failure      404      {object}  errors.AppError         "会话不存在"
+// @Failure      409      {object}  errors.AppError         "会话字段已被修改"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /sessions/{id} [put]
@@ -402,32 +455,33 @@ func (h *Handler) UpdateSession(c *gin.Context) {
 		return
 	}
 
-	// Parse request body to session object
-	var session types.Session
-	if err := c.ShouldBindJSON(&session); err != nil {
+	var request sessionEditRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
 		logger.Error(ctx, "Failed to parse session data", err)
 		c.Error(errors.NewBadRequestError(err.Error()))
 		return
 	}
 
-	session.ID = id
-	session.TenantID = tenantID.(uint64)
-
-	// Call service to update session
-	if err := h.sessionService.UpdateSession(ctx, &session); err != nil {
+	if request.Title == nil && request.Description == nil {
+		c.Error(errors.NewBadRequestError("title or description is required"))
+		return
+	}
+	updatedSession, err := h.applySessionEdit(ctx, tenantID.(uint64), id, request)
+	if err != nil {
+		var conflicts errors.FieldConflicts
+		if stderrors.As(err, &conflicts) {
+			c.Error(errors.NewConflictError(err.Error()).WithDetails(gin.H{"conflicts": conflicts}))
+			return
+		}
+		if appErr, ok := errors.IsAppError(err); ok {
+			c.Error(appErr)
+			return
+		}
 		if stderrors.Is(err, errors.ErrSessionNotFound) {
 			logger.Warnf(ctx, "Session not found, ID: %s", id)
 			c.Error(errors.NewNotFoundError(err.Error()))
 			return
 		}
-		logger.ErrorWithFields(ctx, err, nil)
-		c.Error(errors.NewInternalServerError(err.Error()))
-		return
-	}
-
-	// Reload session from database to return complete timestamps and stored fields
-	updatedSession, err := h.sessionService.GetSession(ctx, id)
-	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return

@@ -63,12 +63,14 @@ type titleGenerationRepository struct {
 	done    chan struct{}
 }
 
-func (r *titleGenerationRepository) Update(_ context.Context, session *types.Session, ownerID string) (int64, error) {
-	r.title, r.ownerID = session.Title, ownerID
+func (r *titleGenerationRepository) SetGeneratedTitle(
+	_ context.Context, session *types.Session, title string,
+) (*types.Session, error) {
+	r.title, r.ownerID = title, session.UserID
 	if r.done != nil {
 		close(r.done)
 	}
-	return 1, nil
+	return &types.Session{Title: title}, nil
 }
 
 func TestGenerateTitleSummarizesFirstUserMessageWithConfiguredModel(t *testing.T) {

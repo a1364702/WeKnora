@@ -149,6 +149,7 @@ func generateEventID(suffix string) string {
 // (see service.LoadAgentHistory and chat_pipeline history loading) — there is no
 // separate cross-turn cache layer.
 type sessionService struct {
+	events                sessionEvents                          // 会话提交后的应用级通知。
 	cfg                   *config.Config                         // Application configuration
 	sessionRepo           interfaces.SessionRepository           // Repository for session data
 	messageRepo           interfaces.MessageRepository           // Repository for message data
@@ -216,8 +217,10 @@ func NewSessionService(cfg *config.Config,
 	tenantSkillRepo repository.TenantSkillRepository,
 	busyGate *SessionBusyGate,
 	backgroundWork *BackgroundWork,
+	bus *event.EventBus,
 ) interfaces.SessionService {
 	return &sessionService{
+		events:                sessionEvents{bus: bus},
 		cfg:                   cfg,
 		sessionRepo:           sessionRepo,
 		messageRepo:           messageRepo,
@@ -268,6 +271,7 @@ func (s *sessionService) CreateSession(ctx context.Context, session *types.Sessi
 		return nil, err
 	}
 
+	s.events.Created(ctx, createdSession)
 	logger.Infof(ctx, "Session created successfully, ID: %s, tenant ID: %d", createdSession.ID, createdSession.TenantID)
 	return createdSession, nil
 }
@@ -490,39 +494,50 @@ func (s *sessionService) SetSessionPinned(
 	}
 	tenantID := types.MustTenantIDFromContext(ctx)
 	userID := sessionUserIDFromContext(ctx)
-	return s.sessionRepo.SetPinned(ctx, tenantID, userID, sessionID, pinned)
+	changed, err := s.sessionRepo.SetPinned(ctx, tenantID, userID, sessionID, pinned)
+	if stderrors.Is(err, apperrors.ErrSessionNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if changed != nil {
+		s.events.Invalidate(ctx, changed, "is_pinned", "pinned_at", "updated_at")
+	}
+	return 1, nil
 }
 
-// UpdateSession updates an existing session's properties
-func (s *sessionService) UpdateSession(ctx context.Context, session *types.Session) error {
-	// Validate session ID
-	if session.ID == "" {
-		logger.Error(ctx, "Failed to update session: session ID cannot be empty")
-		return stderrors.New("session id is required")
+func (s *sessionService) UpdateSession(ctx context.Context, update types.SessionUpdate) (*types.Session, error) {
+	if update.ID == "" {
+		return nil, stderrors.New("session id is required")
 	}
-
-	// Update session in repository
-	userID := sessionUserIDFromContext(ctx)
-	existing, err := loadSessionForManage(ctx, s.sessionRepo, session.TenantID, userID, session.ID)
-	if err != nil {
-		return err
+	owner := sessionUserIDFromContext(ctx)
+	// 同一批字段可由其他端先完成一部分，重读时仍按这次提交的原值检查。
+	const maxAttempts = 3
+	for range maxAttempts {
+		current, err := loadSessionForManage(ctx, s.sessionRepo, update.TenantID, owner, update.ID)
+		if err != nil {
+			return nil, err
+		}
+		patch := update
+		if update.Description != nil {
+			description := *update.Description
+			description.New = types.SanitizeClientSessionDescription(description.New, current.Description)
+			patch.Description = &description
+		}
+		row, fields, err := s.sessionRepo.Update(ctx, current, patch)
+		if err != nil {
+			return nil, err
+		}
+		if row == nil {
+			continue
+		}
+		if len(fields) > 0 {
+			s.events.Updated(ctx, row, append(fields, "updated_at")...)
+		}
+		return row, nil
 	}
-	if existing != nil {
-		session.Description = types.SanitizeClientSessionDescription(
-			session.Description, existing.Description)
-	}
-
-	_, err = s.sessionRepo.Update(ctx, session, existing.UserID)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"session_id": session.ID,
-			"tenant_id":  session.TenantID,
-		})
-		return err
-	}
-
-	logger.Infof(ctx, "Session updated successfully, ID: %s", session.ID)
-	return nil
+	return nil, apperrors.NewConflictError("session fields changed during update")
 }
 
 // UpdateSessionLastRequestState persists the input-bar state used by the most
@@ -538,7 +553,7 @@ func (s *sessionService) UpdateSessionLastRequestState(
 	}
 	tenantID := types.MustTenantIDFromContext(ctx)
 	userID := sessionUserIDFromContext(ctx)
-	affected, err := s.sessionRepo.UpdateLastRequestState(ctx, tenantID, userID, sessionID, state)
+	changed, err := s.sessionRepo.UpdateLastRequestState(ctx, tenantID, userID, sessionID, state)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"session_id": sessionID,
@@ -546,8 +561,10 @@ func (s *sessionService) UpdateSessionLastRequestState(
 		})
 		return err
 	}
-	if affected == 0 {
+	if changed == nil {
 		logger.Warnf(ctx, "UpdateSessionLastRequestState: no rows affected for session %s", sessionID)
+	} else {
+		s.events.Invalidate(ctx, changed, "updated_at")
 	}
 	return nil
 }
@@ -620,15 +637,7 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 		s.destroyBoundSandbox(ctx, id)
 	}
 	// Delete session from repository
-	var rows int64
-	if s.workspaceCleaner != nil {
-		var count int
-		handled, count, err = s.workspaceCleaner.DeleteSessions(
-			ctx, tenantID, map[string][]string{session.UserID: {id}})
-		rows = int64(count)
-	} else {
-		rows, err = s.sessionRepo.Delete(ctx, tenantID, session.UserID, id)
-	}
+	handled, deleted, err := s.deleteSessionBatch(ctx, tenantID, map[string][]string{session.UserID: {id}})
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"session_id": id,
@@ -636,12 +645,11 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 		})
 		return err
 	}
-	if rows == 0 {
+	if len(deleted) == 0 {
 		return apperrors.ErrSessionNotFound
 	}
 
 	s.releaseForkSnapshot(ctx, session)
-	s.notifyDeletedSessions(ctx, tenantID, session.UserID, []string{id})
 	s.runUserWorkspaceCleanups(ctx, handled)
 	return nil
 }
@@ -672,7 +680,12 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 	visible := make([]*types.Session, 0, len(ids))
 	visibleIDs := make([]string, 0, len(ids))
 	idsByOwner := make(map[string][]string)
+	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		session, err := loadSessionForManage(ctx, s.sessionRepo, tenantID, userID, id)
 		if err == nil {
 			visible = append(visible, session)
@@ -732,22 +745,22 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 	}
 
 	// Batch delete sessions from repository
-	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner)
+	handled, deleted, err := s.deleteSessionBatch(ctx, tenantID, idsByOwner)
 	if err != nil {
 		return err
 	}
+	if len(deleted) == 0 {
+		return apperrors.ErrSessionNotFound
+	}
 	if s.suggestionRepo != nil {
-		for _, id := range visibleIDs {
+		for id := range deleted {
 			if err := s.suggestionRepo.DeleteBySessionID(ctx, tenantID, id); err != nil {
 				logger.Warnf(ctx, "Failed to delete suggestions for session %s: %v", id, err)
 			}
 		}
 	}
 
-	s.releaseForkSnapshots(ctx, visible)
-	for ownerID, ownerIDs := range idsByOwner {
-		s.notifyDeletedSessions(ctx, tenantID, ownerID, ownerIDs)
-	}
+	s.releaseForkSnapshots(ctx, committedSessions(visible, deleted))
 	s.runUserWorkspaceCleanups(ctx, handled)
 	return nil
 }
@@ -821,10 +834,11 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error
 
 	// Retire and delete only the listed ids. A session inserted after the list
 	// stays, instead of DeleteAllByTenantID removing every current row.
-	handled, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner)
+	handled, deleted, err := s.deleteSessionBatch(ctx, tenantID, idsByOwner)
 	if err != nil {
 		return err
 	}
+	sessions = committedSessions(sessions, deleted)
 	if s.suggestionRepo != nil {
 		for _, session := range sessions {
 			if session == nil || session.ID == "" {
@@ -837,9 +851,6 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error
 	}
 
 	s.releaseForkSnapshots(ctx, sessions)
-	for ownerID, ownerIDs := range idsByOwner {
-		s.notifyDeletedSessions(ctx, tenantID, ownerID, ownerIDs)
-	}
 	// One detached goroutine: reclaim empty machines before directory cleanup.
 	// Cleanup holds a machine admission member, so starting it first makes
 	// reclaim see the machine as busy and leave it until retention.
@@ -888,17 +899,40 @@ func (s *sessionService) userWorkspaceSessions(ctx context.Context, ids []string
 // together. Lite/host retain their existing repository-only deletion path.
 func (s *sessionService) deleteSessionBatch(
 	ctx context.Context, tenantID uint64, idsByOwner map[string][]string,
-) (map[string]bool, error) {
+) (map[string]bool, map[string]bool, error) {
+	var handled map[string]bool
+	var rows []*types.Session
+	var err error
 	if s.workspaceCleaner != nil {
-		handled, _, err := s.workspaceCleaner.DeleteSessions(ctx, tenantID, idsByOwner)
-		return handled, err
+		handled, rows, err = s.workspaceCleaner.DeleteSessions(ctx, tenantID, idsByOwner)
+	} else {
+		rows, err = s.sessionRepo.DeleteCommittedSessions(ctx, tenantID, idsByOwner)
 	}
-	for ownerID, ids := range idsByOwner {
-		if _, err := s.sessionRepo.BatchDelete(ctx, tenantID, ownerID, ids); err != nil {
-			return nil, err
+	if err != nil {
+		return nil, nil, err
+	}
+	deleted := make(map[string]bool, len(rows))
+	byOwner := make(map[string][]string)
+	for _, row := range rows {
+		deleted[row.ID] = true
+		byOwner[row.UserID] = append(byOwner[row.UserID], row.ID)
+		s.events.Deleted(ctx, row)
+	}
+	for owner, ids := range byOwner {
+		s.notifyDeletedSessions(ctx, tenantID, owner, ids)
+	}
+	return handled, deleted, nil
+}
+
+// 删除回执只含同步所需字段，清理分支快照需使用原本加载的完整行。
+func committedSessions(loaded []*types.Session, deleted map[string]bool) []*types.Session {
+	var committed []*types.Session
+	for _, session := range loaded {
+		if session != nil && deleted[session.ID] {
+			committed = append(committed, session)
 		}
 	}
-	return nil, nil
+	return committed
 }
 
 // runUserWorkspaceCleanups deletes released directories after the rows are
@@ -1069,7 +1103,7 @@ func (s *sessionService) GenerateTitle(ctx context.Context,
 	ctx = types.WithSessionID(ctx, session.ID)
 
 	// Skip if title already exists
-	if session.Title != "" {
+	if session.Title != "" || session.TitleManual {
 		return session.Title, nil
 	}
 	var err error
@@ -1156,16 +1190,18 @@ func (s *sessionService) GenerateTitle(ctx context.Context,
 			session.ID, modelID,
 		)
 	}
-	session.Title = sanitized.Title
-
-	// Update session with new title
-	_, err = s.sessionRepo.Update(ctx, session, session.UserID)
+	updated, err := s.sessionRepo.SetGeneratedTitle(ctx, session, sanitized.Title)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		return "", err
 	}
-
-	return session.Title, nil
+	if updated == nil {
+		// 生成期间可能已手动改名或删除，不能把候选标题送入单轮流。
+		return "", nil
+	}
+	session.Title, session.Version, session.UpdatedAt = updated.Title, updated.Version, updated.UpdatedAt
+	s.events.Updated(ctx, updated, "title", "updated_at")
+	return updated.Title, nil
 }
 
 // GenerateTitleAsync generates a title for the session asynchronously
@@ -1187,6 +1223,8 @@ func (s *sessionService) GenerateTitleAsync(
 	// Keep the Langfuse trace handle so the async title generation shows up
 	// as a child of the same trace as the originating chat request.
 	langfuseTrace := ctx.Value(types.LangfuseTraceContextKey)
+	copySession := *session
+	session = &copySession
 	go func() {
 		bgCtx := context.Background()
 		if tenantID != nil {
@@ -1225,7 +1263,7 @@ func (s *sessionService) GenerateTitleAsync(
 
 		// Emit title update event - BUG FIX: use bgCtx instead of ctx
 		// The original ctx is from the HTTP request and may be cancelled by the time we get here
-		if eventBus != nil {
+		if eventBus != nil && title != "" {
 			if err := eventBus.Emit(bgCtx, event.Event{
 				Type:      event.EventSessionTitle,
 				SessionID: session.ID,

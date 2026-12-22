@@ -1,20 +1,26 @@
 <template>
   <header class="chat-header">
     <form
-      v-if="titleEditing"
+      v-if="titleDraft"
       class="chat-header__edit"
-      @submit.prevent="submitTitleEdit"
+      @submit.prevent="submitTitleEdit()"
       @click.stop
     >
       <input
         ref="titleInputRef"
-        v-model="titleDraft"
+        v-model="titleDraft.title"
         class="chat-header__edit-input"
         :maxlength="SESSION_TITLE_MAX_LENGTH"
-        :disabled="busyAction === 'rename'"
+        :disabled="titleDraft.saving || titleDraft.conflict !== undefined"
         :placeholder="t('chatHeader.renamePlaceholder')"
         @keydown.esc.prevent="cancelTitleEdit"
-        @blur="submitTitleEdit"
+        @blur="submitTitleEdit()"
+      />
+      <SessionTitleConflict
+        v-if="titleDraft.conflict !== undefined"
+        :draft="titleDraft"
+        @confirm="submitTitleEdit(true)"
+        @close="cancelTitleEdit"
       />
     </form>
     <h1
@@ -27,7 +33,7 @@
       <span ref="titleTextRef" class="chat-header__title-text">{{ displayTitle }}</span>
     </h1>
     <router-link
-      v-if="!titleEditing && automation"
+      v-if="!titleDraft && automation"
       class="chat-header__automation"
       :to="`/platform/automations/${encodeURIComponent(automation.id)}`"
       :title="t('chatHeader.automationOpen', { name: automation.name })"
@@ -36,18 +42,18 @@
       <span>{{ automation.name }}</span>
     </router-link>
     <span
-      v-else-if="!titleEditing && session?.kind === 'automation'"
+      v-else-if="!titleDraft && session?.kind === 'automation'"
       class="chat-header__automation"
     >
       <t-icon name="time" size="12px" />
       <span>{{ t('chatHeader.automationTask') }}</span>
     </span>
     <span
-      v-if="!titleEditing && workspaceLabel"
+      v-if="!titleDraft && workspaceLabel"
       class="chat-header__workspace"
     >{{ workspaceLabel }}</span>
     <t-popup
-      v-if="!titleEditing"
+      v-if="!titleDraft"
       v-model:visible="menuVisible"
       :overlay-class-name="menuOverlayClass"
       trigger="click"
@@ -144,6 +150,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { copyToClipboard } from '@/utils/clipboard'
+import { isRequestCanceled } from '@/utils/requestContext'
+import type { Change } from '@/types/change'
 import { getMessageList } from '@/api/chat'
 import { getAutomationBySession } from '@/api/automation'
 import { listAgentGrants, revokeAgentGrant, type AgentGrant } from '@/api/mcp-service'
@@ -151,14 +159,22 @@ import {
   removeSession,
   renameSession,
 } from './sessionMutations'
-import { normalizeSessionTitleDraft, SESSION_TITLE_MAX_LENGTH } from './sessionTitleEdit'
+import {
+  sessionTitleConflict,
+  SESSION_TITLE_MAX_LENGTH,
+  type SessionTitleDraft,
+  useSessionTitleEdit,
+} from './sessionTitleEdit'
+import SessionTitleConflict from './SessionTitleConflict.vue'
 import { buildSessionMarkdown, collectAllSessionMessages } from '@/utils/sessionMarkdown'
 import { useSessionTitleMotion } from '@/composables/useSessionTitleMotion'
+import { useAuthStore } from '@/stores/auth'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
 import { hostWorkspaceHeaderText, shouldRenderHostProjectSettings } from '@/utils/hostWorkspace'
 
 interface ChatHeaderSession {
   id: string
+  version?: string
   title?: string
   description?: string
   kind?: string
@@ -174,17 +190,30 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const authStore = useAuthStore()
 const deploymentCapabilities = useDeploymentCapabilitiesStore()
 const busyAction = ref('')
 const menuVisible = ref(false)
 const menuTrigger = ref<HTMLButtonElement | null>(null)
 const menuMode = ref<MenuMode>('menu')
-const titleEditing = ref(false)
-const titleDraft = ref('')
-const titleInputRef = ref<HTMLInputElement | null>(null)
-
-const displayTitle = computed(() => props.session?.title?.trim() || t('menu.newSession'))
+const titleDraft = ref<SessionTitleDraft>()
+const {
+  title,
+  titleInputRef,
+  startTitleEdit: editTitle,
+  cancelTitleEdit,
+  submitTitleEdit,
+  resetTitleEdit,
+} = useSessionTitleEdit(titleDraft, () => props.session?.title ?? '', saveTitle)
+const titleTextRef = ref<HTMLElement | null>(null)
+const displayTitle = computed(() => title.value.trim() || t('menu.newSession'))
 const automation = ref<{ id: string; name: string } | null>(null)
+
+watch([() => authStore.workspaceContext, () => props.session?.id], () => {
+  menuVisible.value = false
+  menuMode.value = 'menu'
+  resetTitleEdit()
+}, { flush: 'sync' })
 
 watch(() => [props.session?.id, props.session?.kind] as const, async ([id, kind]) => {
   automation.value = null
@@ -198,7 +227,7 @@ watch(() => [props.session?.id, props.session?.kind] as const, async ([id, kind]
     // The badge stays, without a link, when the automation is gone.
   }
 }, { immediate: true })
-const titleTextRef = ref<HTMLElement | null>(null)
+
 useSessionTitleMotion(titleTextRef, () => props.session?.id, () => displayTitle.value)
 const workspaceLabel = computed(() => {
   if (!props.session) return ''
@@ -240,8 +269,8 @@ async function enterGrantsMode(): Promise<void> {
   grantsLoading.value = true
   try {
     grants.value = await listAgentGrants(session.id)
-  } catch {
-    MessagePlugin.error(t('chatHeader.grants.loadFailed'))
+  } catch (error) {
+    if (!isRequestCanceled(error)) MessagePlugin.error(t('chatHeader.grants.loadFailed'))
   } finally {
     grantsLoading.value = false
   }
@@ -254,8 +283,8 @@ async function revokeGrant(grant: AgentGrant): Promise<void> {
     await revokeAgentGrant(grant.id)
     grants.value = grants.value.filter((g) => g.id !== grant.id)
     MessagePlugin.success(t('chatHeader.grants.revoked'))
-  } catch {
-    MessagePlugin.error(t('chatHeader.grants.revokeFailed'))
+  } catch (error) {
+    if (!isRequestCanceled(error)) MessagePlugin.error(t('chatHeader.grants.revokeFailed'))
   } finally {
     revokingId.value = ''
   }
@@ -282,53 +311,39 @@ async function copyText(text: string): Promise<void> {
 }
 
 function startTitleEdit(): void {
-  if (!props.session || busyAction.value) return
+  if (!props.session || !authStore.workspaceContext || busyAction.value) return
   menuVisible.value = false
-  titleDraft.value = props.session.title || ''
-  titleEditing.value = true
-  nextTick(() => {
-    titleInputRef.value?.focus()
-    titleInputRef.value?.select()
-  })
+  editTitle()
 }
 
-function cancelTitleEdit(): void {
-  titleEditing.value = false
-  titleDraft.value = ''
-}
-
-async function submitTitleEdit(): Promise<void> {
-  // Enter 会先触发 form submit，随后 input blur 再进一次；必须同步退出编辑态防重入。
-  if (!titleEditing.value || busyAction.value) return
+async function saveTitle(change: Change<string>): Promise<void> {
   const session = props.session
-  if (!session) {
-    cancelTitleEdit()
-    return
-  }
-
-  const title = normalizeSessionTitleDraft(titleDraft.value)
-  const currentTitle = normalizeSessionTitleDraft(session.title || '')
-  titleEditing.value = false
-  titleDraft.value = ''
-  if (!title || title === currentTitle) return
-
-  busyAction.value = 'rename'
+  const draft = titleDraft.value
+  const context = authStore.workspaceContext
+  if (!session || !draft || !context || context.signal.aborted) return
   try {
-    await renameSession(session.id, title, session.description || '')
+    await renameSession(session.id, change)
+    if (context.signal.aborted || titleDraft.value !== draft) return
+    titleDraft.value = undefined
     MessagePlugin.success(t('menu.renameSessionSuccess'))
-  } catch {
-    MessagePlugin.error(t('menu.renameSessionFailed'))
-  } finally {
-    busyAction.value = ''
+  } catch (error) {
+    if (context.signal.aborted || titleDraft.value !== draft) return
+    draft.saving = false
+    if (isRequestCanceled(error)) return
+    const current = sessionTitleConflict(error)
+    if (current !== undefined) draft.conflict = current
+    else MessagePlugin.error(t('menu.renameSessionFailed'))
   }
 }
 
 async function copyMarkdown(): Promise<void> {
   const session = props.session
-  if (!session || busyAction.value) return
+  const context = authStore.workspaceContext
+  if (!context || !session || busyAction.value) return
   busyAction.value = 'markdown'
   try {
     const messages = await collectAllSessionMessages(async (beforeTime, limit) => {
+      context.signal.throwIfAborted()
       const response: any = await getMessageList({
         session_id: session.id,
         created_at: beforeTime,
@@ -339,6 +354,7 @@ async function copyMarkdown(): Promise<void> {
       }
       return response.data
     })
+    if (context.signal.aborted) return
     const markdown = buildSessionMarkdown({
       sessionId: session.id,
       title: session.title || t('menu.newSession'),
@@ -353,9 +369,11 @@ async function copyMarkdown(): Promise<void> {
       },
     })
     await copyText(markdown)
-    MessagePlugin.success(t('chatHeader.markdownCopied'))
-  } catch {
-    MessagePlugin.error(t('chatHeader.markdownCopyFailed'))
+    if (!context.signal.aborted) MessagePlugin.success(t('chatHeader.markdownCopied'))
+  } catch (error) {
+    if (!context.signal.aborted && !isRequestCanceled(error)) {
+      MessagePlugin.error(t('chatHeader.markdownCopyFailed'))
+    }
   } finally {
     busyAction.value = ''
   }
@@ -363,15 +381,15 @@ async function copyMarkdown(): Promise<void> {
 
 async function submitDeleteSession(): Promise<void> {
   const session = props.session
-  if (!session || busyAction.value) return
+  if (menuMode.value !== 'delete' || !session || busyAction.value) return
   busyAction.value = 'delete'
   try {
     await removeSession(session.id)
     menuVisible.value = false
     menuMode.value = 'menu'
     MessagePlugin.success(t('chatHeader.deleteSuccess'))
-  } catch {
-    MessagePlugin.error(t('chat.deleteSessionFailed'))
+  } catch (error) {
+    if (!isRequestCanceled(error)) MessagePlugin.error(t('chat.deleteSessionFailed'))
   } finally {
     busyAction.value = ''
   }

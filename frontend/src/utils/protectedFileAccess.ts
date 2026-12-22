@@ -1,3 +1,5 @@
+import { readRequestCredentials } from './requestContext';
+
 /**
  * 受保护文件（provider:// / resource:// 等）的访问上下文。
  *
@@ -36,6 +38,7 @@ export type ProtectedFileAccessContext =
 export interface ProtectedFileRequest {
   url: string;
   headers: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 const TENANT_ACCESS: ProtectedFileAccessContext = { mode: 'tenant' };
@@ -106,33 +109,9 @@ export function isProtectedFileProxyPath(pathname: string): boolean {
   );
 }
 
-function tenantRequestHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {};
-  try {
-    const token = (localStorage.getItem('weknora_token') || '').trim();
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-
-    const selectedTenantId = (localStorage.getItem('weknora_selected_tenant_id') || '').trim();
-    if (selectedTenantId) {
-      // Always attach when a selected tenant is set. Same rationale as
-      // utils/request.ts / api/chat/streame.ts: the
-      // "selectedTenantId === defaultTenantId → skip" short-circuit
-      // silently drops the header whenever any code path writes the
-      // active tenant into weknora_tenant, leaving authenticated file
-      // fetches landing on the home tenant.
-      headers['X-Tenant-ID'] = selectedTenantId;
-    }
-  } catch {
-    // ignore localStorage read errors
-  }
-  return headers;
-}
-
 /**
  * 为一个存储路径构造代理请求。返回 null 表示当前上下文无法发起该请求
- * （非存储路径，或嵌入上下文尚未拿到 token），调用方应跳过并稍后重试。
+ * （非存储路径或缺少有效凭据），调用方应跳过并稍后重试。
  */
 export function buildProtectedFileRequest(
   sourceURL: string,
@@ -155,19 +134,19 @@ export function buildProtectedFileRequest(
     };
   }
 
+  const credentials = readRequestCredentials();
+  if (!credentials || credentials.signal?.aborted) return null;
+  const { token, tenantId, signal } = credentials;
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (tenantId) headers['X-Tenant-ID'] = tenantId;
+
+  let url = `/files?${query}`;
   if (access.mode === 'knowledgeBase') {
-    return {
-      url: `/api/v1/knowledge-bases/${encodeURIComponent(access.kbId.trim())}/files?${query}`,
-      headers: tenantRequestHeaders(),
-    };
+    url = `/api/v1/knowledge-bases/${encodeURIComponent(access.kbId.trim())}/files?${query}`;
+  } else if (access.mode === 'message') {
+    url = `/api/v1/sessions/${encodeURIComponent(access.sessionId.trim())}/messages/${
+      encodeURIComponent(access.messageId.trim())
+    }/files?${query}`;
   }
-
-  if (access.mode === 'message') {
-    return {
-      url: `/api/v1/sessions/${encodeURIComponent(access.sessionId.trim())}/messages/${encodeURIComponent(access.messageId.trim())}/files?${query}`,
-      headers: tenantRequestHeaders(),
-    };
-  }
-
-  return { url: `/files?${query}`, headers: tenantRequestHeaders() };
+  return { url, headers, signal };
 }

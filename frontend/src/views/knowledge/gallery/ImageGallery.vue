@@ -131,9 +131,10 @@ function releaseBlobs(keep: Set<string> = new Set()): void {
   }
 }
 
-async function fetchBlobUrl(rawUrl: string, signal: AbortSignal): Promise<string> {
+async function fetchBlobUrl(rawUrl: string, querySignal: AbortSignal): Promise<string> {
   const req = galleryImageRequest(rawUrl, props.knowledgeBaseId)
   if (!req) return rawUrl
+  const signal = req.signal ? AbortSignal.any([querySignal, req.signal]) : querySignal
   try {
     const resp = await fetch(req.url, { headers: req.headers, signal })
     if (!resp.ok || signal.aborted) return rawUrl

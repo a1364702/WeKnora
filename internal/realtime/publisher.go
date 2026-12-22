@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/centrifugal/centrifuge"
@@ -16,6 +17,7 @@ import (
 
 // Target 只用于服务端路由，不进入事件正文。
 type Target struct {
+	TenantID  uint64 // 仅向正在访问该租户的本人连接发送，零值用于账号级消息。
 	AccountID string // 已核权的接收账号，由服务端确定，不能直接使用客户端输入。
 }
 
@@ -54,10 +56,14 @@ func (p *Publisher) Publish(ctx context.Context, target Target, message proto.Me
 		return err
 	}
 
-	_, err = p.node.Publish(accountChannel(target.AccountID), data)
+	_, err = p.node.Publish(target.channel(), data)
 	return err
 }
 
-func accountChannel(accountID string) string {
-	return "account:" + accountID
+func (t Target) channel() string {
+	channel := "account:" + t.AccountID
+	if t.TenantID != 0 {
+		channel += ":tenant:" + strconv.FormatUint(t.TenantID, 10)
+	}
+	return channel
 }

@@ -21,6 +21,7 @@ interface MenuItem {
 const createMenuChildren = () => reactive<MenuChild[]>([])
 
 export const useMenuStore = defineStore('menuStore', () => {
+  const authStore = useAuthStore()
   const menuArr = reactive<MenuItem[]>([
     {
       title: '',
@@ -80,7 +81,6 @@ export const useMenuStore = defineStore('menuStore', () => {
   // viewer / contributor 即便在共享空间里拥有资源，也无需自行管理共享关系，
   // 入口在侧栏只会徒增噪音；后端 RBAC 才是权限的最终来源（见 middleware/rbac.go）。
   const visibleMenuArr = computed(() => {
-    const authStore = useAuthStore()
     const deploymentCapabilities = useDeploymentCapabilitiesStore()
     return menuArr.filter(item => {
       if (authStore.isLiteMode && liteHiddenPaths.has(item.path)) {
@@ -98,40 +98,8 @@ export const useMenuStore = defineStore('menuStore', () => {
 
   const chatMenuIndex = menuArr.findIndex(item => item.path === 'creatChat')
 
-  const clearMenuArr = () => {
-    const chatMenu = menuArr[chatMenuIndex]
-    if (chatMenu && chatMenu.children) {
-      chatMenu.children = createMenuChildren()
-    }
-  }
-
-  const updatemenuArr = (obj: any) => {
-    const chatMenu = menuArr[chatMenuIndex]
-    if (!chatMenu.children) {
-      chatMenu.children = createMenuChildren()
-    }
-    const exists = chatMenu.children.some((item: MenuChild) => item.id === obj.id)
-    if (!exists) {
-      chatMenu.children.push(obj)
-    }
-  }
-
-  const updataMenuChildren = (item: MenuChild) => {
-    const chatMenu = menuArr[chatMenuIndex]
-    if (!chatMenu.children) {
-      chatMenu.children = createMenuChildren()
-    }
-    chatMenu.children.unshift(item)
-  }
-
-  const updatasessionTitle = (sessionId: string, title: string) => {
-    const chatMenu = menuArr[chatMenuIndex]
-    chatMenu.children?.forEach((item: MenuChild) => {
-      if (item.id === sessionId) {
-        item.title = title
-        item.isNoTitle = false
-      }
-    })
+  const replaceSessions = (items: MenuChild[]) => {
+    menuArr[chatMenuIndex].children = items
   }
 
   const changeIsFirstSession = (payload: boolean) => {
@@ -151,6 +119,17 @@ export const useMenuStore = defineStore('menuStore', () => {
     prefillQuery.value = q
   }
 
+  watch(
+    () => authStore.workspaceContext,
+    () => {
+      replaceSessions([])
+      changeIsFirstSession(false)
+      changeFirstQuery('')
+      setPrefillQuery('')
+    },
+    { flush: 'sync' },
+  )
+
   const consumePrefillQuery = () => {
     const q = prefillQuery.value
     prefillQuery.value = ''
@@ -168,10 +147,7 @@ export const useMenuStore = defineStore('menuStore', () => {
     firstAttachmentFiles,
     firstQuestionOrigin,
     prefillQuery,
-    clearMenuArr,
-    updatemenuArr,
-    updataMenuChildren,
-    updatasessionTitle,
+    replaceSessions,
     changeIsFirstSession,
     changeFirstQuery,
     setPrefillQuery,

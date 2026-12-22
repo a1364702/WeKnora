@@ -87,12 +87,24 @@ func IsValidSessionKind(kind string) bool {
 	return kind == "" || kind == SessionKindAssistant
 }
 
+// SessionUpdate 仅允许编辑会话的公开属性，路由和登录态决定会话与租户。
+type SessionUpdate struct {
+	ID          string          `json:"-"`
+	TenantID    uint64          `json:"-"`
+	Title       *Change[string] `json:"title,omitempty"`
+	Description *Change[string] `json:"description,omitempty"`
+}
+
 // Session represents the session
 type Session struct {
 	// ID
 	ID string `json:"id"          gorm:"type:varchar(36);primaryKey" extensions:"x-agent=session_id,x-agent-response"`
 	// Title
 	Title string `json:"title" extensions:"x-agent,x-agent-response"`
+	// Version 用于同步标题、描述和删除。置顶与活跃时间按通知回查。
+	Version int64 `json:"version,string" gorm:"not null;default:1"`
+	// TitleManual 保护手动命名，包括用户明确清空标题的情况。
+	TitleManual bool `json:"-" gorm:"not null;default:false"`
 	// Description
 	Description string `json:"description"`
 	// Workspace ID

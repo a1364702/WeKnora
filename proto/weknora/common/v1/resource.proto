@@ -8,7 +8,7 @@ option go_package = "github.com/Tencent/WeKnora/internal/gen/weknora/common/v1;c
 message ResourceRef {
   // 原件的稳定标识。
   string id = 1;
-  // 原件提交后的业务版本，仅在同一资源内比较。
+  // 省略或为 0 时通知客户端回查。正数供业务按同一资源的版本去重，负数无效。
   int64 version = 2;
 }
 
@@ -16,7 +16,7 @@ message ResourceRef {
 message ResourceChanged {
   // 业务模块约定的资源类型，例如 session。
   string resource_type = 1;
-  // 原件标识和本次提交的版本，删除时携带删除版本。
+  // 原件标识和可选的提交版本，删除时可携带删除版本。
   ResourceRef resource = 2;
   // 本次操作类型。
   ResourceAction action = 3;

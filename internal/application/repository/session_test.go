@@ -88,29 +88,62 @@ func TestSessionRepositoryUpdateHonorsUserScope(t *testing.T) {
 	ctx := context.Background()
 	aliceSession := createSessionForTest(t, db, 1, "alice")
 
-	rows, err := repo.Update(ctx, &types.Session{
-		ID:       aliceSession.ID,
-		TenantID: aliceSession.TenantID,
-		Title:    "bob update attempt",
-	}, "bob")
+	other := *aliceSession
+	other.UserID = "bob"
+	row, _, err := repo.Update(ctx, &other, types.SessionUpdate{
+		Title: &types.Change[string]{Old: aliceSession.Title, New: "bob update attempt"},
+	})
 	require.NoError(t, err)
-	require.Zero(t, rows)
+	require.Nil(t, row)
 
 	var unchanged types.Session
 	require.NoError(t, db.First(&unchanged, "id = ?", aliceSession.ID).Error)
 	require.Equal(t, aliceSession.Title, unchanged.Title)
 
-	rows, err = repo.Update(ctx, &types.Session{
-		ID:       aliceSession.ID,
-		TenantID: aliceSession.TenantID,
-		Title:    "alice updated session",
-	}, "alice")
+	row, fields, err := repo.Update(ctx, aliceSession, types.SessionUpdate{
+		Title: &types.Change[string]{Old: aliceSession.Title, New: "alice updated session"},
+	})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, rows)
+	require.NotNil(t, row)
+	require.Equal(t, []string{"title"}, fields)
 
 	var changed types.Session
 	require.NoError(t, db.First(&changed, "id = ?", aliceSession.ID).Error)
 	require.Equal(t, "alice updated session", changed.Title)
+}
+
+func TestSessionRepositoryUpdateChecksSubmittedFieldsAtWrite(t *testing.T) {
+	repo, db := newSessionRepositoryForTest(t)
+	ctx := t.Context()
+	initial := createSessionForTest(t, db, 1, "alice")
+	first, _, err := repo.Update(ctx, initial, types.SessionUpdate{
+		Description: &types.Change[string]{Old: "", New: "新描述"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, first)
+
+	// 两次提交使用同一份读取结果，后一次改名保留已经落库的描述。
+	title := &types.Change[string]{Old: initial.Title, New: "新标题"}
+	second, fields, err := repo.Update(ctx, initial, types.SessionUpdate{Title: title})
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	require.True(t, second.TitleManual)
+	require.Equal(t, "新描述", second.Description)
+	require.Equal(t, []string{"title"}, fields)
+	require.Equal(t, first.Version+1, second.Version)
+
+	// 旧标题被另一端改过，整个请求都不能写入，即使描述仍然匹配。
+	row, _, err := repo.Update(ctx, first, types.SessionUpdate{
+		Title:       &types.Change[string]{Old: initial.Title, New: "另一标题"},
+		Description: &types.Change[string]{Old: "新描述", New: "另一描述"},
+	})
+	require.NoError(t, err)
+	require.Nil(t, row)
+	stored, err := repo.Get(ctx, 1, "alice", initial.ID)
+	require.NoError(t, err)
+	require.Equal(t, second.Version, stored.Version)
+	require.Equal(t, second.Title, stored.Title)
+	require.Equal(t, second.Description, stored.Description)
 }
 
 func TestSessionRepositoryDeleteHonorsUserScope(t *testing.T) {

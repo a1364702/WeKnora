@@ -129,18 +129,20 @@ func (c *WorkspaceCleaner) UserSessions(ctx context.Context, ids []string) (map[
 // retirement and cleanup intent. Only committed retirements may trigger cleanup.
 func (c *WorkspaceCleaner) DeleteSessions(
 	ctx context.Context, tenantID uint64, idsByOwner map[string][]string,
-) (map[string]bool, int, error) {
+) (map[string]bool, []*types.Session, error) {
 	retired, err := c.svc.repo.DeleteSessionsRetiring(ctx, tenantID, idsByOwner, c.now())
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	handled := make(map[string]bool)
+	deleted := make([]*types.Session, 0, len(retired))
 	for _, r := range retired {
+		deleted = append(deleted, r.Session)
 		if r.Assignment != nil && r.Assignment.MachineDigest != "" {
 			handled[r.SessionID] = true
 		}
 	}
-	return handled, len(retired), nil
+	return handled, deleted, nil
 }
 
 // RunCleanups runs the due cleanup of these sessions now, one command per

@@ -3320,9 +3320,9 @@ func (s *installSessionService) GetPagedSessionsByTenant(
 	return nil, nil
 }
 
-func (s *installSessionService) UpdateSession(context.Context, *types.Session) error {
+func (s *installSessionService) UpdateSession(context.Context, types.SessionUpdate) (*types.Session, error) {
 	s.fx.sessionCalls = append(s.fx.sessionCalls, "UpdateSession")
-	return nil
+	return nil, nil
 }
 
 func (s *installSessionService) UpdateSessionLastRequestState(

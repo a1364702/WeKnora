@@ -8,7 +8,7 @@
         '--references-panel-width': `${referencesPanelWidth}px`,
     }">
         <div v-if="!embeddedMode" class="chat-topbar">
-            <ChatHeader :session="currentSession" />
+            <ChatHeader :key="session_id" :session="headerSession" />
             <div v-if="!sandboxPanel.visible.value" class="sandbox-header-toggle">
                 <t-tooltip placement="bottom">
                     <template #content>{{ t('chatHeader.toggleSandboxPanel') }}</template>
@@ -248,6 +248,8 @@ import {
 import botmsg from './components/botmsg.vue';
 import usermsg from './components/usermsg.vue';
 import { getMessageList, getSession, forkSession, rewindSession } from "@/api/chat/index";
+import { resourceVersion } from '@/realtime/version';
+import { isRequestCanceled } from '@/utils/requestContext';
 import { resolveForkAffordance } from './forkPoint';
 import { rewindSkipMessage } from './rewindNotice';
 import { rewindPrefillText, rewindBlockedByOutgoingWork, canReplaceRewindTranscript, shouldApplyRewindLocally, rewindHistoryHasMore, keepMessagesThroughRewindPoint, rewindableMessageIds, rewindHttpConflictCode, rewindConflictI18nKey } from './rewindView';
@@ -259,6 +261,7 @@ import { listSteerSession, promoteSteerSession, removeSteerSession, steerSession
 import { persistedAssistantId, previewSteerMessage, discardSteerPreview, reconcileSteerMessageId } from '@/utils/steerStreamFork';
 import { resumeSuspendedRunKey } from '@/utils/suspendedRun';
 import { useMenuStore } from '@/stores/menu';
+import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import { useBrowserConnectionStore } from '@/stores/browserConnection';
 import { MessagePlugin } from 'tdesign-vue-next';
@@ -329,6 +332,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelId']);
 
 const usemenuStore = useMenuStore();
+const authStore = useAuthStore();
 const useSettingsStoreInstance = useSettingsStore();
 
 // Whether the active chat session is using the Agent pipeline (not quick-answer).
@@ -376,9 +380,19 @@ const router = useRouter();
 const session_id = ref(props.session_id || route.params.chatid);
 watch(session_id, () => childTabs.reset(), { flush: 'sync' });
 const currentSession = ref(null);
+const deletedSessionId = ref('');
 // A session ID can be revisited while requests from its previous visit are still pending.
 let chatLoadVersion = 0;
 const isAutomationSession = computed(() => currentSession.value?.kind === 'automation');
+// 只合并当前会话的摘要，不重新加载消息或覆盖输入框里的草稿。
+const headerSession = computed(() => {
+    const current = currentSession.value;
+    if (!current || current.kind) return current;
+    const menu = usemenuStore.menuArr.find(item => item.path === 'creatChat');
+    const row = menu?.children?.find(item => item.id === current.id);
+    if (!row || resourceVersion(row) < resourceVersion(current)) return current;
+    return { ...current, ...row, title: row.isNoTitle ? '' : row.title };
+});
 const backgroundItems = ref([]);
 const viewingWorkId = ref('');
 const workOutputVisible = ref(false);
@@ -429,7 +443,8 @@ async function onCancelWork(workId) {
     if (!id || !workId) return;
     try {
         await cancelBackgroundWork(id, workId);
-    } catch {
+    } catch (error) {
+        if (isRequestCanceled(error)) return;
         // Refresh anyway so a rejected stop can leave the row running.
     }
     try {
@@ -464,7 +479,13 @@ const loadSessionAndHydrate = async (sid) => {
             useSettingsStoreInstance.hydrateSessionInputState(lastState, preserveDraft);
         }
     } catch (error) {
-        if (version !== chatLoadVersion || sid !== session_id.value) return;
+        if (
+            version !== chatLoadVersion ||
+            sid !== session_id.value ||
+            isRequestCanceled(error)
+        ) {
+            return;
+        }
         console.error('Failed to load session data:', error);
     }
 };
@@ -526,7 +547,9 @@ const composerApprovals = computed(() =>
 )
 
 const composerLocked = computed(() =>
-    isAutomationSession.value || (rewindInFlight.value && String(session_id.value || '') === rewindLockSessionId.value)
+    deletedSessionId.value === session_id.value ||
+    isAutomationSession.value ||
+    (rewindInFlight.value && String(session_id.value || '') === rewindLockSessionId.value)
 )
 
 function stashForkLanding(sessionId, text) {
@@ -578,12 +601,15 @@ async function handleFork(messageId) {
     const source = messagesList.find((m) => m.id === messageId)
     if (!source) return
     const sourceSessionId = session_id.value
+    const version = chatLoadVersion
 
     forkInFlight = true
     try {
         const res = await forkSession(sourceSessionId, { message_id: messageId })
         const data = res?.data
         if (!data?.session_id) return
+        notifySessionMutation({ sessionId: data.session_id, forked: true })
+        if (version !== chatLoadVersion) return
 
         // Carry the question across navigation in sessionStorage: the chat view
         // is reused across chat/:chatid, and history reload / composer reset
@@ -591,21 +617,9 @@ async function handleFork(messageId) {
         const prefill = source.role === 'user' ? String(source.content ?? '') : ''
         stashForkLanding(data.session_id, prefill)
 
-        const now = new Date().toISOString()
-        const sourceTitle = currentSession.value?.title || t('menu.newSession')
-        usemenuStore.updataMenuChildren({
-            id: data.session_id,
-            path: `chat/${data.session_id}`,
-            title: `${sourceTitle}（分支）`,
-            parent_session_id: sourceSessionId,
-            isMore: false,
-            isNoTitle: false,
-            created_at: now,
-            updated_at: now,
-        })
-
         await router.push(`/platform/chat/${data.session_id}`)
     } catch (err) {
+        if (version !== chatLoadVersion || isRequestCanceled(err)) return
         if (err?.status === 409 || err?.$httpStatus === 409) {
             MessagePlugin.warning('请等本轮回答结束后再分叉')
             return
@@ -630,13 +644,14 @@ async function handleRewind(messageId) {
     const sourceSessionId = session_id.value
     const sourceRole = source.role
     const sourceContent = source.content
+    const version = chatLoadVersion
 
     rewindInFlight.value = true
     rewindLockSessionId.value = sourceSessionId
     try {
         const res = await rewindSession(sourceSessionId, { message_id: messageId })
         const data = res?.data
-        if (!data) return
+        if (!data || version !== chatLoadVersion) return
         if (!shouldApplyRewindLocally(String(session_id.value || ''), sourceSessionId)) return
 
         let batch
@@ -651,9 +666,11 @@ async function handleRewind(messageId) {
             if (!Array.isArray(batch)) {
                 throw new Error('rewind history reload returned no list')
             }
-        } catch {
+        } catch (error) {
+            if (isRequestCanceled(error)) return
             reloadFailed = true
         }
+        if (version !== chatLoadVersion) return
         if (!shouldApplyRewindLocally(String(session_id.value || ''), sourceSessionId)) return
 
         steerQueue.value = []
@@ -678,6 +695,7 @@ async function handleRewind(messageId) {
                 created_at.value = batch[0].created_at
                 hasMoreHistory.value = rewindHistoryHasMore(batch.length, limit.value)
                 await handleMsgList(batch, false)
+                if (version !== chatLoadVersion) return
             } else {
                 hasMoreHistory.value = false
             }
@@ -700,6 +718,7 @@ async function handleRewind(messageId) {
             MessagePlugin.info(skip)
         }
     } catch (err) {
+        if (version !== chatLoadVersion || isRequestCanceled(err)) return
         const conflictCode = rewindHttpConflictCode(err)
         if (conflictCode || err?.status === 409 || err?.$httpStatus === 409) {
             MessagePlugin.warning(t(rewindConflictI18nKey(conflictCode)))
@@ -860,6 +879,7 @@ const fetchSuggestedQuestions = async () => {
             suggestedQuestions.value = res?.data?.questions || [];
         }
     } catch (err) {
+        if (isRequestCanceled(err)) return;
         console.warn('[SuggestedQuestions] Failed to fetch:', err);
         if (fetchId === suggestedQuestionsFetchId) {
             suggestedQuestions.value = [];
@@ -891,6 +911,7 @@ const loadFollowUpSuggestions = async (message, ensure = false, regenerate = fal
     if (isAutomationSession.value) return;
     const messageId = resolveAssistantMessageId(message);
     const targetSessionId = session_id.value;
+    const version = chatLoadVersion;
     if (!messageId || !targetSessionId || message.suggestionsDismissed) return;
     if (isAwaitingInput(message)) return;
     message.suggestionLoading = true;
@@ -901,13 +922,21 @@ const loadFollowUpSuggestions = async (message, ensure = false, regenerate = fal
         let set = response?.data;
         for (let attempt = 0; set?.status === 'generating' && attempt < 120; attempt++) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
-            if (session_id.value !== targetSessionId || message.suggestionsDismissed) return;
+            if (
+                version !== chatLoadVersion ||
+                session_id.value !== targetSessionId ||
+                message.suggestionsDismissed
+            ) {
+                return;
+            }
             response = await getMessageSuggestions(targetSessionId, messageId);
             set = response?.data;
         }
         message.suggestionSet = set?.status === 'ready' ? set : null;
     } catch (error) {
-        if (ensure) console.warn('[FollowUpSuggestions] Failed to generate:', error);
+        if (ensure && !isRequestCanceled(error)) {
+            console.warn('[FollowUpSuggestions] Failed to generate:', error);
+        }
         message.suggestionSet = null;
     } finally {
         message.suggestionLoading = false;
@@ -978,6 +1007,19 @@ const getUserQuery = (index) => {
     }
     return '';
 };
+
+// 切换工作区时路由可能没变，仍需终止上一轮会话的异步步骤。
+watch(() => authStore.workspaceContext, (_, previous) => {
+    if (!previous) return;
+    clearData();
+    backgroundPoller.stop();
+    currentSession.value = null;
+    messagesList.splice(0);
+    steerQueue.value = [];
+    historyLoading.value = false;
+    historyLoadingMore.value = false;
+    loading.value = false;
+}, { flush: 'sync' });
 
 watch([() => route.params], async (newvalue) => {
     // The host owns an embedded view's session; the route belongs to the page behind it.
@@ -1089,7 +1131,7 @@ const hydrateSteerQueue = async ({ onlyWhenLive = false } = {}) => {
             if (item.delivery === 'inject') previewSteerMessage(messagesList, item);
         }
     } catch (e) {
-        if (version !== chatLoadVersion || sid !== session_id.value) return;
+        if (version !== chatLoadVersion || sid !== session_id.value || isRequestCanceled(e)) return;
         console.warn('[Steer] Failed to restore queue:', e);
     }
 };
@@ -1250,7 +1292,7 @@ const getmsgList = (data, isScrollType = false, scrollHeight) => {
         created_at.value = nextCursor;
         await handleMsgList(batch, isScrollType, scrollHeight);
     }).catch((err) => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || isRequestCanceled(err)) return;
         console.error('Failed to load messages:', err);
         if (isScrollType) {
             hasMoreHistory.value = historyHasMoreAfterAttempt(hasMoreHistory.value, {
@@ -1369,6 +1411,7 @@ const handleSteerMsg = async (value, mentionedItems = [], delivery = 'after', re
             item.pending = false;
         }
     } catch (e) {
+        if (isRequestCanceled(e)) return;
         console.error('[Steer] Failed to queue message:', e);
         if (session_id.value !== requestSessionId) return;
         const item = findSteerQueueItem(clientId);
@@ -1422,6 +1465,7 @@ const handlePromoteSteer = async (steerId) => {
         }
         item.delivery = 'inject';
     } catch (e) {
+        if (isRequestCanceled(e)) return;
         console.error('[Steer] Failed to promote queued message:', e);
         if (session_id.value !== requestSessionId) return;
         if (!findSteerQueueItem(steerId)) return;
@@ -1460,6 +1504,7 @@ const handleRemoveSteer = async (steerId) => {
         discardSteerPreview(messagesList, steerId);
         dropSteerQueueItem(steerId);
     } catch (e) {
+        if (isRequestCanceled(e)) return;
         console.error('[Steer] Failed to remove queued message:', e);
         MessagePlugin.error(e?.message || t('input.messages.steerRemoveFailed'));
     } finally {
@@ -1494,7 +1539,9 @@ const attachSteerFollowUp = async (completedAssistantId) => {
     loading.value = true;
     let attached = false;
     let attachedAssistantId = '';
-    const sessionChanged = () => session_id.value !== sessionId;
+    const version = chatLoadVersion;
+    const sessionChanged = () => version !== chatLoadVersion || session_id.value !== sessionId;
+    let canceled = false;
     try {
         for (let attempt = 0; attempt < 40; attempt++) {
             if (sessionChanged()) return;
@@ -1554,7 +1601,8 @@ const attachSteerFollowUp = async (completedAssistantId) => {
             await new Promise((r) => setTimeout(r, 200));
         }
     } catch (e) {
-        console.error('[Steer] Failed to attach follow-up run:', e);
+        canceled = isRequestCanceled(e);
+        if (!canceled) console.error('[Steer] Failed to attach follow-up run:', e);
     } finally {
         attachingSteerFollowUp = false;
         if (sessionChanged()) {
@@ -1563,7 +1611,7 @@ const attachSteerFollowUp = async (completedAssistantId) => {
         } else if (!attached) {
             loading.value = false;
             isReplying.value = false;
-            MessagePlugin.error(t('input.messages.steerFollowUpTimeout'));
+            if (!canceled) MessagePlugin.error(t('input.messages.steerFollowUpTimeout'));
         } else if (steerQueue.value.some(item => !item.failed)) {
             // startStream awaits the whole SSE. The follow-up's onTurnComplete
             // therefore runs while attachingSteerFollowUp is still true and
@@ -1574,8 +1622,8 @@ const attachSteerFollowUp = async (completedAssistantId) => {
 };
 
 const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = [], attachmentFiles = [], options = {}) => {
+    const version = chatLoadVersion;
     if (!props.embeddedMode && !currentSession.value) {
-        const version = chatLoadVersion;
         await loadSessionAndHydrate(session_id.value);
         if (version !== chatLoadVersion || !currentSession.value) return;
     }
@@ -1604,7 +1652,9 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
             let dataURI;
             try {
                 dataURI = await fileToBase64(file);
+                if (version !== chatLoadVersion) return;
             } catch (e) {
+                if (version !== chatLoadVersion) return;
                 console.error('[Image] Failed to read images:', e);
                 loading.value = false;
                 isReplying.value = false;
@@ -1619,8 +1669,15 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
                 const upload = await uploadTemporaryAttachment(
                     session_id.value, file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
                 );
+                if (version !== chatLoadVersion) return;
                 imageAttachmentIds.push(upload.data.id);
             } catch (e) {
+                if (version !== chatLoadVersion) return;
+                if (isRequestCanceled(e)) {
+                    loading.value = false;
+                    isReplying.value = false;
+                    return;
+                }
                 console.error('[Image] Temporary image upload failed, falling back to inline:', e);
                 imageAttachments.push({ data: dataURI });
             }
@@ -1644,11 +1701,20 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
                 attachment.status = upload.data.status;
             }));
         } catch (error) {
-            console.error('[Attachment] Temporary document upload failed:', error);
-            await Promise.all(localAttachments
-                .filter(attachment => attachment.documentId)
-                .map(attachment => deleteTemporaryAttachment(session_id.value, attachment.documentId).catch(() => undefined)));
-            MessagePlugin.error(error?.message || t('chat.attachmentParseFailed'));
+            if (version !== chatLoadVersion) return;
+            if (!isRequestCanceled(error)) {
+                console.error('[Attachment] Temporary document upload failed:', error);
+                await Promise.all(
+                    localAttachments
+                        .filter(attachment => attachment.documentId)
+                        .map(attachment =>
+                            deleteTemporaryAttachment(session_id.value, attachment.documentId)
+                                .catch(() => undefined)
+                        )
+                );
+                if (version !== chatLoadVersion) return;
+                MessagePlugin.error(error?.message || t('chat.attachmentParseFailed'));
+            }
             loading.value = false;
             isReplying.value = false;
             return;
@@ -1696,6 +1762,7 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
         }
     }
 
+    if (version !== chatLoadVersion) return;
     // 将@提及的知识库和文件信息存入用户消息
     messagesList.push({ content: value, role: 'user', mentioned_items: mentionedItems, images: userImages, attachments: attachmentFiles.map(a => ({ id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase() })), channel: 'web', created_at: new Date().toISOString() });
     userHasScrolledUp.value = false;
@@ -1778,6 +1845,7 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
 const RECOVER_POLL_INTERVAL = 2500;
 const RECOVER_POLL_MAX_ATTEMPTS = 48; // ~2 min
 const recoverIncompleteMessage = () => {
+    const version = chatLoadVersion;
     const targetSession = session_id.value;
     const targetMessageId = currentAssistantMessageId.value;
     if (recoverPollTimer) { clearTimeout(recoverPollTimer); recoverPollTimer = null; }
@@ -1785,11 +1853,13 @@ const recoverIncompleteMessage = () => {
     isImRecovering.value = true; // show the "generating" indicator while we poll
     let attempts = 0;
     const poll = async () => {
+        if (version !== chatLoadVersion) return;
         recoverPollTimer = null;
         if (session_id.value !== targetSession) { isReplying.value = false; isImRecovering.value = false; return; } // navigated away
         attempts++;
         try {
             const res = await getMessageList({ session_id: targetSession, limit: limit.value, created_at: '' });
+            if (version !== chatLoadVersion) return;
             const target = (res?.data || []).find((m) => m.id === targetMessageId);
             if (target && target.is_completed) {
                 created_at.value = '';
@@ -1801,6 +1871,7 @@ const recoverIncompleteMessage = () => {
                 return;
             }
         } catch (e) {
+            if (version !== chatLoadVersion || isRequestCanceled(e)) return;
             console.warn('[Continue Stream] recovery poll failed:', e);
         }
         if (attempts >= RECOVER_POLL_MAX_ATTEMPTS) {
@@ -1823,6 +1894,7 @@ const recoverIncompleteMessage = () => {
 // answer returns, so attaching retries briefly.
 let attachingResumedRun = false;
 const resumeSuspendedRun = async (pendingId) => {
+    const version = chatLoadVersion;
     const sessionId = session_id.value;
     const message = findLastMessage((m) => m.role === 'assistant' && (m.agentEventStream || []).some(
         (e) => isPromptCard(e) && e.pending_id === pendingId,
@@ -1836,7 +1908,7 @@ const resumeSuspendedRun = async (pendingId) => {
     try {
         for (let attempt = 0; attempt < 60; attempt++) {
             await new Promise((resolve) => setTimeout(resolve, 500));
-            if (session_id.value !== sessionId) return;
+            if (version !== chatLoadVersion || session_id.value !== sessionId) return;
             await startStream({
                 session_id: sessionId,
                 query: resumeId,
@@ -1849,7 +1921,7 @@ const resumeSuspendedRun = async (pendingId) => {
     } finally {
         attachingResumedRun = false;
     }
-    if (error.value && session_id.value === sessionId) {
+    if (version === chatLoadVersion && error.value && session_id.value === sessionId) {
         MessagePlugin.error(error.value);
         isReplying.value = false;
         loading.value = false;
@@ -1897,18 +1969,10 @@ watch(error, (newError) => {
 
 onChunk((data) => {
     if (data.response_type === 'session_title') {
-        const title = data.content || data.data?.title;
-        if (title && data.data?.session_id) {
-            console.log('[Session Title Update]', {
-                session_id: data.data.session_id,
-                title: title,
-            });
-            usemenuStore.updatasessionTitle(data.data.session_id, title);
+        // 单轮流没有版本，迟到的模型标题只能触发授权回查。
+        if (!props.embeddedMode && data.data?.session_id === session_id.value) {
             usemenuStore.changeIsFirstSession(false);
-            notifySessionMutation({
-                sessionId: data.data.session_id,
-                patch: { title },
-            });
+            notifySessionMutation({ sessionId: data.data.session_id });
         }
         return;
     }
@@ -1919,9 +1983,25 @@ const handleSessionMutation = (event) => {
     const detail = event.detail;
     if (detail?.sessionId !== session_id.value) return;
 
-    if (detail.patch) {
+    if (detail.remoteDeleted && !props.embeddedMode) {
+        deletedSessionId.value = detail.sessionId;
+        clearData();
+        backgroundPoller.stop();
+        historyLoading.value = false;
+        loading.value = false;
+        MessagePlugin.info(t('chatHeader.deleteSuccess'));
+        return;
+    }
+    if (
+        detail.patch &&
+        currentSession.value &&
+        (
+            !detail.patch.version ||
+            resourceVersion(detail.patch) > resourceVersion(currentSession.value)
+        )
+    ) {
         currentSession.value = {
-            ...(currentSession.value || { id: session_id.value }),
+            ...currentSession.value,
             ...detail.patch,
         };
     }

@@ -78,20 +78,23 @@ func TestSessionManagementScope(t *testing.T) {
 					}
 					require.NoError(t, db.Create(foreign).Error)
 
-					manage := func(id string) error {
+					manage := func(target *types.Session) error {
 						switch operation {
 						case "update":
-							return svc.UpdateSession(ctx, &types.Session{
-								ID: id, TenantID: 1, Title: "updated", Description: row.Description,
+							_, err := svc.UpdateSession(ctx, types.SessionUpdate{
+								ID:       target.ID,
+								TenantID: 1,
+								Title:    &types.Change[string]{Old: target.Title, New: "updated"},
 							})
+							return err
 						case "delete":
-							return svc.DeleteSession(ctx, id)
+							return svc.DeleteSession(ctx, target.ID)
 						default:
-							return svc.BatchDeleteSessions(ctx, []string{id})
+							return svc.BatchDeleteSessions(ctx, []string{target.ID})
 						}
 					}
-					require.ErrorIs(t, manage(foreign.ID), apperrors.ErrSessionNotFound)
-					err := manage(row.ID)
+					require.ErrorIs(t, manage(foreign), apperrors.ErrSessionNotFound)
+					err := manage(row)
 					if caller.allowed {
 						require.NoError(t, err)
 					} else {
@@ -120,7 +123,7 @@ func TestSessionManagementScope(t *testing.T) {
 					require.Equal(t, "foreign", foreignStored.Title)
 					own := &types.Session{TenantID: 1, UserID: types.SessionOwnerIDFromContext(ctx), Title: "own"}
 					require.NoError(t, db.Create(own).Error)
-					require.NoError(t, manage(own.ID), "callers must still be able to manage their own sessions")
+					require.NoError(t, manage(own), "callers must still be able to manage their own sessions")
 				})
 			}
 		}
@@ -177,9 +180,11 @@ func TestSessionManagementRejectsOtherUsersWebSessions(t *testing.T) {
 				var err error
 				switch operation {
 				case "update":
-					err = svc.UpdateSession(ctx, &types.Session{
-						ID: row.ID, TenantID: 1, Title: "updated",
-						Description: types.EmbedSessionMarkerPrefix + "planted",
+					_, err = svc.UpdateSession(ctx, types.SessionUpdate{
+						ID:          row.ID,
+						TenantID:    1,
+						Title:       &types.Change[string]{Old: row.Title, New: "updated"},
+						Description: &types.Change[string]{New: types.EmbedSessionMarkerPrefix + "planted"},
 					})
 				case "delete":
 					err = svc.DeleteSession(ctx, row.ID)
@@ -232,7 +237,11 @@ func TestSessionManagementPropagatesStorageErrorsBeforeCleanup(t *testing.T) {
 				var err error
 				switch operation {
 				case "update":
-					err = svc.UpdateSession(ctx, &types.Session{ID: rows[1].ID, TenantID: 1, Title: "updated"})
+					_, err = svc.UpdateSession(ctx, types.SessionUpdate{
+						ID:       rows[1].ID,
+						TenantID: 1,
+						Title:    &types.Change[string]{Old: rows[1].Title, New: "updated"},
+					})
 				case "delete":
 					err = svc.DeleteSession(ctx, rows[1].ID)
 				case "batch_delete":

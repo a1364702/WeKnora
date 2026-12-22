@@ -11,6 +11,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // sessionRepository implements the SessionRepository interface
@@ -35,6 +36,7 @@ func NewSessionRepository(db *gorm.DB) interfaces.SessionRepository {
 // insert cannot land between account deletion's session list and the user
 // row's soft-delete. A deleted owner returns errWebUserDeleted.
 func (r *sessionRepository) Create(ctx context.Context, session *types.Session) (*types.Session, error) {
+	session.Version = 1
 	session.CreatedAt = time.Now()
 	session.UpdatedAt = time.Now()
 	if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -297,7 +299,7 @@ func (r *sessionRepository) QueryPaged(
 			ics.user_id        AS im_user_id,
 			ics.agent_id       AS im_agent_id,
 			ics.im_channel_id  AS im_channel_id`).
-		Order(orderClause).
+		Order(orderClause + ", s.id DESC").
 		Offset((page - 1) * size).
 		Limit(size)
 	if err := rowsQ.Find(&items).Error; err != nil {
@@ -312,44 +314,76 @@ func (r *sessionRepository) QueryPaged(
 // other users' sessions. Legacy rows with user_id NULL/” remain mutable
 // at the tenant level (same visibility rule as QueryPaged).
 //
-// Returns the number of rows affected so callers can distinguish "session
-// doesn't exist / not visible to this user" (0) from a real DB error.
+// 只有真正改变置顶状态时才返回更新后的会话。
 func (r *sessionRepository) SetPinned(
 	ctx context.Context, tenantID uint64, userID string, id string, pinned bool,
-) (int64, error) {
-	now := time.Now()
-	updates := map[string]interface{}{
-		"is_pinned":  pinned,
-		"updated_at": now,
-	}
+) (*types.Session, error) {
+	var pinnedAt *time.Time
 	if pinned {
-		updates["pinned_at"] = now
-	} else {
-		updates["pinned_at"] = nil
+		now := time.Now()
+		pinnedAt = &now
 	}
-
-	q := r.db.WithContext(ctx).
-		Model(&types.Session{}).
-		Where("tenant_id = ? AND id = ?", tenantID, id)
-	if userID != "" {
-		q = q.Where("(user_id = ? OR user_id IS NULL OR user_id = '')", userID)
+	q := applySessionUserScope(
+		r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id),
+		userID,
+	)
+	row, err := updateSessionReturning(q.Where("COALESCE(is_pinned, false) <> ?", pinned), map[string]any{
+		"is_pinned": pinned,
+		"pinned_at": pinnedAt,
+	})
+	if err == nil && row == nil {
+		// 同一状态重复提交时保持原时间，仍区分无权访问与成功。
+		_, err = r.Get(ctx, tenantID, userID, id)
 	}
-	res := q.Updates(updates)
-	return res.RowsAffected, res.Error
+	return row, err
 }
 
-// Update updates a session
-func (r *sessionRepository) Update(ctx context.Context, session *types.Session, userID string) (int64, error) {
-	session.UpdatedAt = time.Now()
-	res := applySessionUserScope(r.db.WithContext(ctx).
-		Model(&types.Session{}).
-		Where("tenant_id = ? AND id = ?", session.TenantID, session.ID), userID).
-		Updates(map[string]interface{}{
-			"title":       session.Title,
-			"description": session.Description,
-			"updated_at":  session.UpdatedAt,
-		})
-	return res.RowsAffected, res.Error
+// UPDATE RETURNING 同时取得归属与本次提交的版本，避免二次查询读到后一次修改。
+func updateSessionReturning(q *gorm.DB, values map[string]any) (*types.Session, error) {
+	var row types.Session
+	values["updated_at"] = time.Now()
+	res := q.Model(&row).Clauses(clause.Returning{}).Updates(values)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return nil, res.Error
+	}
+	return &row, nil
+}
+
+func (r *sessionRepository) Update(
+	ctx context.Context, current *types.Session, update types.SessionUpdate,
+) (*types.Session, []string, error) {
+	q := r.db.WithContext(ctx).Where(
+		"tenant_id = ? AND id = ? AND COALESCE(user_id, '') = ?",
+		current.TenantID, current.ID, current.UserID,
+	)
+	patch := newFieldUpdate(q)
+	compareField(patch, "title", current.Title, update.Title)
+	compareField(patch, "description", current.Description, update.Description)
+	if len(patch.conflicts) > 0 {
+		return nil, nil, patch.conflicts
+	}
+	if len(patch.fields) == 0 {
+		return current, nil, nil
+	}
+	if _, renamed := patch.values["title"]; renamed {
+		patch.values["title_manual"] = true
+	}
+	patch.values["version"] = gorm.Expr("version + 1")
+	row, err := updateSessionReturning(patch.query, patch.values)
+	return row, patch.fields, err
+}
+
+func (r *sessionRepository) SetGeneratedTitle(
+	ctx context.Context, session *types.Session, title string,
+) (*types.Session, error) {
+	q := r.db.WithContext(ctx).Where(
+		"tenant_id = ? AND id = ? AND COALESCE(user_id, '') = ?",
+		session.TenantID, session.ID, session.UserID,
+	).Where("COALESCE(title, '') = '' AND title_manual = false")
+	return updateSessionReturning(q, map[string]any{
+		"title":   title,
+		"version": gorm.Expr("version + 1"),
+	})
 }
 
 // SetOwnerID assigns sessions.user_id for a tenant-scoped row.
@@ -406,24 +440,20 @@ func (r *sessionRepository) ListByExactOwnerAndDescription(
 func (r *sessionRepository) UpdateLastRequestState(
 	ctx context.Context, tenantID uint64, userID string, sessionID string,
 	state *types.SessionLastRequestState,
-) (int64, error) {
-	now := time.Now()
+) (*types.Session, error) {
 	var stateValue interface{}
 	if state != nil {
 		v, err := state.Value()
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		stateValue = v
 	}
-	res := applySessionUserScope(r.db.WithContext(ctx).
-		Model(&types.Session{}).
-		Where("tenant_id = ? AND id = ?", tenantID, sessionID), userID).
-		Updates(map[string]interface{}{
-			"agent_config": stateValue,
-			"updated_at":   now,
-		})
-	return res.RowsAffected, res.Error
+	q := applySessionUserScope(
+		r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, sessionID),
+		userID,
+	)
+	return updateSessionReturning(q, map[string]any{"agent_config": stateValue})
 }
 
 // Delete deletes a session
@@ -484,6 +514,7 @@ func (r *sessionRepository) CreateForkedWithAssignment(
 		now := time.Now()
 		session.CreatedAt = now
 		session.UpdatedAt = now
+		session.Version = 1
 		// Session.BeforeCreate would overwrite the ID the fork service already
 		// assigned (the copied messages point at it), so write the row with
 		// the hook skipped.
@@ -520,7 +551,7 @@ func (r *sessionRepository) UpdateForkBootstrap(
 ) error {
 	return r.db.WithContext(ctx).Unscoped().Model(&types.Session{}).
 		Where("id = ?", sessionID).
-		Update("fork_bootstrap", b).Error
+		UpdateColumn("fork_bootstrap", b).Error
 }
 
 // ListUnconsumedForks returns fork bootstraps the snapshot reaper should

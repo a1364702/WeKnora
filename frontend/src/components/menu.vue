@@ -175,16 +175,21 @@
                                 }">
                                 <div class="session-list-row session-list-row--flat">
                                     <div class="session-list-row__body">
-                                        <SessionSidebarRow :item="subitem" :batch-mode="batchMode"
+                                        <SessionSidebarRow
+                                            :item="subitem"
+                                            :batch-mode="batchMode"
                                             :running="Boolean(sessionActivityEntries[subitem.id])"
                                             :unread="Boolean(sessionUnread[subitem.id])"
-                                            :active-path="currentSecondpath" :selected-ids="batchSelectedIds"
+                                            :active-path="currentSecondpath"
+                                            :selected-ids="batchSelectedIds"
                                             :menu-options="buildSessionMenuOptions(subitem)"
+                                            v-model:draft="titleDrafts[subitem.id]"
                                             @navigate="gotopage(subitem.path)"
                                             @toggle-select="toggleBatchSelect(subitem.id)"
                                             @menu-click="handleSessionMenuClick($event, subitem)"
-                                            @rename-submit="renameSessionTitle(subitem, $event.title)"
-                                            @hover-in="mouseenteBotDownr(subitem.id)" @hover-out="mouseleaveBotDown" />
+                                            @rename-submit="renameSessionTitle(subitem.id, $event)"
+                                            @hover-in="mouseenteBotDownr(subitem.id)"
+                                            @hover-out="mouseleaveBotDown" />
                                     </div>
                                 </div>
                             </div>
@@ -229,9 +234,14 @@
 
 <script setup lang="ts">
 import { storeToRefs } from 'pinia';
-import { onMounted, onUnmounted, watch, computed, ref, h, nextTick } from 'vue';
+import { effectScope, onMounted, onUnmounted, watch, computed, ref, h, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { getSessionsList, batchDelSessions, deleteAllSessions, getSession } from "@/api/chat/index";
+import { isRequestCanceled, type WorkspaceContext } from '@/utils/requestContext';
+import { resourceVersion } from '@/realtime/version';
+import { useWebSessionList } from './useWebSessionList';
+import type { Change } from '@/types/change';
+import { sessionTitleConflict, type SessionTitleDraft } from './sessionTitleEdit';
 import { useChatResourcesStore } from '@/stores/chatResources';
 import { listAllIMChannels } from '@/api/agent/index';
 import SessionSidebarRow from './SessionSidebarRow.vue';
@@ -239,11 +249,13 @@ import PanelResizeHandle from './PanelResizeHandle.vue';
 import { SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH } from '@/utils/sidebarWidth';
 import {
     clearSession,
+    notifySessionMutation,
     removeSession,
     renameSession,
     SESSION_MUTATION_EVENT,
     setSessionPinned,
     type SessionMutationDetail,
+    type SessionMutationPatch,
 } from './sessionMutations';
 import SessionSourceFilter from './SessionSourceFilter.vue';
 import {
@@ -257,11 +269,9 @@ import {
     isChannelBucket,
     isChannelBucketKey,
     mergeBucketPage,
-    prependSessionToWebBucket,
     removeSessionFromBuckets,
     type SidebarSessionBucket,
 } from './sessionSidebarBuckets';
-import type { SessionForGrouping } from './sessionGrouping';
 import { listAllEmbedChannels } from '@/api/embed/index';
 import {
     classifyDateBucket,
@@ -361,10 +371,9 @@ const cmdModKeyLabel = isMacLike ? '⌘' : 'Ctrl';
 const route = useRoute();
 const router = useRouter();
 const currentpath = ref('');
-const total = ref(0);
 const sessionBuckets = ref<Record<string, SidebarSessionBucket>>({});
 const bucketOrder = ref<string[]>([]);
-let bucketRequestToken = 0;
+const titleDrafts = ref<Record<string, SessionTitleDraft | undefined>>({});
 const sessionListBooting = ref(false);
 const currentSecondpath = ref('');
 const scrollContainer = ref<HTMLElement | null>(null);
@@ -372,6 +381,10 @@ const imPlatforms = ref<string[]>([]);
 const embedChannelNames = ref<Record<string, string>>({});
 const activeSessionBucketKey = ref(DEFAULT_SESSION_BUCKET_KEY);
 const sessionListCanScroll = ref(false);
+
+let bucketRequestToken = 0;
+let webSessions: ReturnType<typeof useWebSessionList> | undefined;
+
 const visibleChannelBuckets = computed(() =>
     bucketOrder.value
         .map((key) => sessionBuckets.value[key])
@@ -415,7 +428,8 @@ const allSessionIds = computed(() => {
 })
 
 const isAllBatchSelected = computed(() =>
-    allSessionIds.value.length > 0 && batchSelectedIds.value.length === allSessionIds.value.length
+    allSessionIds.value.length > 0 &&
+    allSessionIds.value.every(id => batchSelectedIds.value.includes(id))
 )
 
 const isBatchIndeterminate = computed(() =>
@@ -423,7 +437,9 @@ const isBatchIndeterminate = computed(() =>
 )
 
 const batchDisplayCount = computed(() =>
-    isAllBatchSelected.value ? total.value : batchSelectedIds.value.length
+    isAllBatchSelected.value
+        ? Object.values(sessionBuckets.value).reduce((sum, bucket) => sum + bucket.total, 0)
+        : batchSelectedIds.value.length
 )
 
 // 是否可以访问所有空间
@@ -552,11 +568,6 @@ const filteredGroupedSessions = computed(() => {
 const pendingForkRevealId = ref('');
 const revealedSessionId = ref('');
 let forkRevealTimer: ReturnType<typeof setTimeout> | undefined;
-usemenuStore.$onAction(({ name, args, after }) => {
-    if (name !== 'updataMenuChildren' || !args[0]?.parent_session_id) return;
-    const sessionId = String(args[0].id);
-    after(() => { pendingForkRevealId.value = sessionId; });
-});
 
 watch(
     () => {
@@ -600,6 +611,7 @@ const ensureBucketFillsViewport = async (key: string) => {
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         const container = scrollContainer.value;
         const bucket = sessionBuckets.value[key];
+        if (uiStore.sidebarCollapsed || key !== activeSessionBucketKey.value) break;
         if (!container || !bucket || !bucketHasMore(bucket) || bucket.loading) break;
 
         const hasOverflow = container.scrollHeight > container.clientHeight + 1;
@@ -646,7 +658,8 @@ const toggleBatchSelectAll = (checked: boolean) => {
 }
 
 const handleInlineBatchDelete = () => {
-    if (batchDeleting.value || batchSelectedIds.value.length === 0) return;
+    const context = authStore.workspaceContext;
+    if (!context || batchDeleting.value || batchSelectedIds.value.length === 0) return;
     const selectedIds = [...batchSelectedIds.value];
     const isDeleteAll = isAllBatchSelected.value;
     const displayCount = batchDisplayCount.value;
@@ -664,6 +677,7 @@ const handleInlineBatchDelete = () => {
             if (!batchDeleting.value) confirmDialog.destroy();
         },
         onConfirm: async () => {
+            if (context.signal.aborted) return confirmDialog.destroy();
             if (submitted || batchDeleting.value) return;
             submitted = true;
             batchDeleting.value = true;
@@ -678,17 +692,21 @@ const handleInlineBatchDelete = () => {
                 const res = isDeleteAll
                     ? await deleteAllSessions()
                     : await batchDelSessions(selectedIds);
+                if (context.signal.aborted) return;
                 if (res && res.success === true) {
                     if (isDeleteAll) {
-                        usemenuStore.clearMenuArr();
-                        total.value = 0;
-                        await getMessageList();
+                        activeSessionBucketKey.value = DEFAULT_SESSION_BUCKET_KEY;
+                        for (const bucket of Object.values(sessionBuckets.value)) {
+                            sessionBuckets.value[bucket.key] = createEmptyBucket(bucket);
+                        }
+                        void probeChannelBucketCounts(bucketOrder.value, bucketRequestToken);
                     } else {
                         let next = sessionBuckets.value;
                         for (const id of selectedIds) next = removeSessionFromBuckets(next, id);
                         sessionBuckets.value = next;
-                        syncMenuStoreFromBuckets();
                     }
+                    syncMenuStoreFromBuckets();
+                    void webSessions?.refresh();
                     const currentChatId = route.params.chatid as string;
                     if (currentChatId && (isDeleteAll || selectedIds.includes(currentChatId)))
                         router.push('/platform/creatChat');
@@ -698,10 +716,12 @@ const handleInlineBatchDelete = () => {
                 } else {
                     MessagePlugin.error(t('batchManage.deleteFailed'));
                 }
-            } catch {
-                MessagePlugin.error(t('batchManage.deleteFailed'));
+            } catch (error) {
+                if (!context.signal.aborted && !isRequestCanceled(error)) {
+                    MessagePlugin.error(t('batchManage.deleteFailed'));
+                }
             } finally {
-                batchDeleting.value = false;
+                if (!context.signal.aborted) batchDeleting.value = false;
                 confirmDialog.destroy();
             }
         },
@@ -746,27 +766,30 @@ const buildSessionMenuOptions = (item: any) => {
     return options;
 };
 
-const updateSessionInBuckets = (
-    sessionId: string,
-    patch: Partial<{ is_pinned: boolean; pinned_at: string | null; title: string; isNoTitle?: boolean }>,
-) => {
-    const next: Record<string, SidebarSessionBucket> = {};
-    for (const [key, bucket] of Object.entries(sessionBuckets.value)) {
-        next[key] = {
-            ...bucket,
-            items: bucket.items.map((row) => (row.id === sessionId ? { ...row, ...patch } : row)),
-        };
-    }
-    sessionBuckets.value = next;
+const applySessionPatch = (key: string, sessionId: string, patch: SessionMutationPatch) => {
+    const bucket = sessionBuckets.value[key];
+    const row = bucket.items.find(item => item.id === sessionId);
+    if (!row || (key === 'web' && resourceVersion(patch) <= resourceVersion(row))) return;
+    Object.assign(row, patch, patch.title ? { isNoTitle: false } : {});
     syncMenuStoreFromBuckets();
 };
 
-const renameSessionTitle = async (item: any, title: string) => {
+const renameSessionTitle = async (id: string, change: Change<string>) => {
+    const token = bucketRequestToken;
+    const draft = titleDrafts.value[id];
+    if (!draft) return;
     try {
-        await renameSession(item.id, title, item.description || '');
+        await renameSession(id, change);
+        if (token !== bucketRequestToken || titleDrafts.value[id] !== draft) return;
+        delete titleDrafts.value[id];
         MessagePlugin.success(t('menu.renameSessionSuccess'));
-    } catch {
-        MessagePlugin.error(t('menu.renameSessionFailed'));
+    } catch (error) {
+        if (token !== bucketRequestToken || titleDrafts.value[id] !== draft) return;
+        draft.saving = false;
+        if (isRequestCanceled(error)) return;
+        const current = sessionTitleConflict(error);
+        if (current !== undefined) draft.conflict = current;
+        else MessagePlugin.error(t('menu.renameSessionFailed'));
     }
 };
 
@@ -774,8 +797,10 @@ const togglePin = (item: any, pin: boolean) => {
     if (pinningIds.value.has(item.id)) return;
     pinningIds.value.add(item.id);
 
-    setSessionPinned(item.id, pin).catch(() => {
-        MessagePlugin.error(pin ? t('menu.pinFailed') : t('menu.unpinFailed'));
+    setSessionPinned(item.id, pin).catch((error) => {
+        if (!isRequestCanceled(error)) {
+            MessagePlugin.error(pin ? t('menu.pinFailed') : t('menu.unpinFailed'));
+        }
     }).finally(() => {
         pinningIds.value.delete(item.id);
     });
@@ -784,15 +809,16 @@ const togglePin = (item: any, pin: boolean) => {
 const clearMessages = (item: any) => {
     clearSession(item.id).then(() => {
         MessagePlugin.success(t('menu.clearMessagesSuccess'));
-    }).catch(() => {
-        MessagePlugin.error(t('menu.clearMessagesFailed'));
+    }).catch((error) => {
+        if (!isRequestCanceled(error)) MessagePlugin.error(t('menu.clearMessagesFailed'));
     });
 };
 
 const delCard = (item: any) => {
-    removeSession(item.id).catch(() => MessagePlugin.error(t('chat.deleteSessionFailed')))
-}
-
+    removeSession(item.id).catch((error) => {
+        if (!isRequestCanceled(error)) MessagePlugin.error(t('chat.deleteSessionFailed'));
+    });
+};
 
 const debounce = (fn: (...args: any[]) => void, delay: number) => {
     let timer: ReturnType<typeof setTimeout>
@@ -801,10 +827,14 @@ const debounce = (fn: (...args: any[]) => void, delay: number) => {
         timer = setTimeout(() => fn(...args), delay)
     }
 }
+
 const mapSessionRow = (item: any) => ({
     title: item.title ? item.title : t('menu.newSession'),
     path: `chat/${item.id}`,
     id: item.id,
+    version: item.version,
+    tenant_id: item.tenant_id,
+    kind: item.kind,
     isMore: false,
     isNoTitle: item.title ? false : true,
     created_at: item.created_at,
@@ -818,48 +848,59 @@ const mapSessionRow = (item: any) => ({
 });
 
 const syncMenuStoreFromBuckets = () => {
-    usemenuStore.clearMenuArr();
-    const flat = flattenBucketItems(sessionBuckets.value, bucketOrder.value);
-    flat.forEach((item) => usemenuStore.updatemenuArr(item));
-    total.value = flat.length;
+    usemenuStore.replaceSessions(flattenBucketItems(sessionBuckets.value, bucketOrder.value));
 };
 
-const menuChildToSessionRow = (item: Record<string, unknown>): SessionForGrouping & { path: string } => {
-    const id = String(item.id);
-    return {
-        id,
-        path: typeof item.path === 'string' ? item.path : `chat/${id}`,
-        title: typeof item.title === 'string' ? item.title : undefined,
-        is_pinned: !!item.is_pinned,
-        created_at: typeof item.created_at === 'string' ? item.created_at : undefined,
-        updated_at: typeof item.updated_at === 'string' ? item.updated_at : undefined,
-        im_platform: typeof item.im_platform === 'string' ? item.im_platform : '',
-        description: typeof item.description === 'string' ? item.description : '',
-        user_id: typeof item.user_id === 'string' ? item.user_id : '',
-        parent_session_id: typeof item.parent_session_id === 'string' ? item.parent_session_id : '',
-    };
+const installWebBucket = (bucket: SidebarSessionBucket) => {
+    const token = bucketRequestToken;
+    const container = scrollContainer.value;
+    const anchor = container && container.scrollTop > 0 && activeSessionBucketKey.value === 'web'
+        ? findScrollAnchor(container, bucket)
+        : undefined;
+    const offset = anchor?.getBoundingClientRect().top;
+    sessionBuckets.value.web = bucket;
+    syncMenuStoreFromBuckets();
+    if (!container || !anchor || offset === undefined) return;
+    void nextTick(() => {
+        if (
+            token !== bucketRequestToken ||
+            activeSessionBucketKey.value !== 'web' ||
+            container !== scrollContainer.value ||
+            revealedSessionId.value
+        ) {
+            return;
+        }
+        const row = Array.from(container.querySelectorAll<HTMLElement>('[data-session-id]'))
+            .find(item => item.dataset.sessionId === anchor.dataset.sessionId);
+        if (row) container.scrollTop += row.getBoundingClientRect().top - offset;
+    });
 };
 
-const sessionExistsInBuckets = (sessionId: string) =>
-    Object.values(sessionBuckets.value).some((bucket) => bucket.items.some((row) => row.id === sessionId));
+const findScrollAnchor = (container: HTMLElement, bucket: SidebarSessionBucket) => {
+    const bounds = container.getBoundingClientRect();
+    for (const row of container.querySelectorAll<HTMLElement>('[data-session-id]')) {
+        const rect = row.getBoundingClientRect();
+        if (rect.top >= bounds.bottom) break;
+        if (
+            rect.bottom > bounds.top &&
+            bucket.items.some(item => item.id === row.dataset.sessionId)
+        ) {
+            return row;
+        }
+    }
+};
 
-/** 创建会话后 menuStore 已乐观写入，但列表实际渲染自 sessionBuckets，需补齐。 */
-const ensureSessionInSidebar = (sessionId: string) => {
-    if (!sessionId || sessionExistsInBuckets(sessionId)) return;
-
+const handleWebDeletion = (sessionId: string) => {
+    sessionActivity.dismiss(sessionId);
+    delete titleDrafts.value[sessionId];
+    batchSelectedIds.value = batchSelectedIds.value.filter(id => id !== sessionId);
     const web = sessionBuckets.value.web;
-    if (!web) return;
-
-    const chatMenu = (menuArr.value as unknown as MenuItem[]).find((item) => item.path === 'creatChat');
-    const fromStore = (chatMenu?.children as Record<string, unknown>[] | undefined)
-        ?.find((item) => item.id === sessionId);
-    if (!fromStore) return;
-
-    sessionBuckets.value = {
-        ...sessionBuckets.value,
-        web: prependSessionToWebBucket(web, menuChildToSessionRow(fromStore)),
-    };
-    total.value = flattenBucketItems(sessionBuckets.value, bucketOrder.value).length;
+    if (web.items.some(row => row.id === sessionId)) {
+        installWebBucket(removeSessionFromBuckets({ web }, sessionId).web);
+    }
+    if (sessionId === route.params.chatid) {
+        notifySessionMutation({ sessionId, remoteDeleted: true });
+    }
 };
 
 const rebuildBucketDefinitions = () => buildBucketDefinitions(
@@ -888,8 +929,8 @@ const probeChannelBucketCounts = async (keys: string[], token: number) => {
                     ...sessionBuckets.value,
                     [key]: applyBucketCountProbe(bucket, res?.total ?? 0),
                 };
-            } catch {
-                if (token !== bucketRequestToken) return;
+            } catch (error) {
+                if (token !== bucketRequestToken || isRequestCanceled(error)) return;
                 sessionBuckets.value = {
                     ...sessionBuckets.value,
                     [key]: applyBucketCountProbe(bucket, 0),
@@ -899,10 +940,23 @@ const probeChannelBucketCounts = async (keys: string[], token: number) => {
     );
 };
 
-const loadBucketPage = async (key: string, page?: number, token?: number) => {
-    const activeToken = token ?? bucketRequestToken;
+const queryBucketPage = async (source: string, page: number, signal?: AbortSignal) => {
+    const res = await getSessionsList(page, SIDEBAR_BUCKET_PAGE_SIZE, source, undefined, signal);
+    const rows = (res.data || []).map(mapSessionRow);
+    return { rows, total: res.total ?? rows.length };
+};
+
+const queryWebPage = (page: number, signal: AbortSignal) => {
+    return queryBucketPage(DEFAULT_SESSION_BUCKET_KEY, page, signal);
+};
+
+const loadBucketPage = async (key: string, page?: number) => {
+    const activeToken = bucketRequestToken;
     const bucket = sessionBuckets.value[key];
     if (!bucket || bucket.loading) return;
+    if (key === 'web') {
+        return page === 1 ? webSessions?.refresh() : webSessions?.loadMore();
+    }
 
     const nextPage = page ?? bucket.page + 1;
     sessionBuckets.value = {
@@ -911,13 +965,12 @@ const loadBucketPage = async (key: string, page?: number, token?: number) => {
     };
 
     try {
-        const res: any = await getSessionsList(nextPage, SIDEBAR_BUCKET_PAGE_SIZE, bucket.apiSource);
+        const { rows, total } = await queryBucketPage(bucket.apiSource, nextPage);
         if (activeToken !== bucketRequestToken) return;
-        const rows = (res?.data || []).map((item: any) => mapSessionRow(item));
         const current = sessionBuckets.value[key];
         sessionBuckets.value = {
             ...sessionBuckets.value,
-            [key]: mergeBucketPage(current, rows, res?.total ?? rows.length, nextPage),
+            [key]: mergeBucketPage(current, rows, total, nextPage),
         };
         syncMenuStoreFromBuckets();
         await refreshSessionListScrollability();
@@ -943,17 +996,10 @@ const switchSessionBucket = async (key: string) => {
 };
 
 const syncActiveBucketFromChat = async (sessionId: string | undefined) => {
-    if (!sessionId) return;
+    const token = bucketRequestToken;
+    if (!sessionId || !webSessions) return;
 
     let bucketKey = findSessionBucketKey(sessionBuckets.value, sessionId);
-    if (!bucketKey) {
-        const chatMenu = (menuArr.value as unknown as MenuItem[]).find((item) => item.path === 'creatChat');
-        const fromStore = (chatMenu?.children as Record<string, unknown>[] | undefined)
-            ?.find((item) => item.id === sessionId);
-        if (fromStore) {
-            bucketKey = originGroupKey(resolveSessionOrigin(menuChildToSessionRow(fromStore)));
-        }
-    }
     // On a hard refresh only the web bucket is loaded, so a session opened from
     // any other folder (IM, embed, or the admin-only API folder) isn't in any
     // bucket or the menu store. Fetch its detail and classify its origin folder
@@ -962,6 +1008,7 @@ const syncActiveBucketFromChat = async (sessionId: string | undefined) => {
     if (!bucketKey) {
         try {
             const res: any = await getSession(sessionId);
+            if (token !== bucketRequestToken || route.params.chatid !== sessionId) return;
             const candidate = originGroupKey(resolveSessionOrigin({
                 id: sessionId,
                 im_platform: res?.data?.im_platform || '',
@@ -984,35 +1031,57 @@ const syncActiveBucketFromChat = async (sessionId: string | undefined) => {
     }
 };
 
-const initSessionBuckets = async () => {
-    const token = ++bucketRequestToken;
-    sessionListBooting.value = true;
-
+const initChannelBuckets = async (token: number) => {
+    if (!authStore.hasRole('admin')) return;
+    await loadSessionOriginMeta(token);
+    if (token !== bucketRequestToken) return;
     const defs = rebuildBucketDefinitions();
     bucketOrder.value = defs.map((def) => def.key);
-    const buckets: Record<string, SidebarSessionBucket> = {};
     for (const def of defs) {
-        buckets[def.key] = createEmptyBucket(def);
+        if (def.kind !== 'web') sessionBuckets.value[def.key] = createEmptyBucket(def);
     }
-    sessionBuckets.value = buckets;
-
-    // 首屏：拉 web 会话 + 轻量探测各渠道 count（不拉完整列表）；有会话的渠道才展示文件夹
-    const channelKeys = defs.map((def) => def.key).filter((key) => isChannelBucketKey(key));
-    await Promise.all([
-        loadBucketPage('web', 1, token),
-        probeChannelBucketCounts(channelKeys, token),
-    ]);
-
-    if (token === bucketRequestToken) {
-        sessionListBooting.value = false;
-        syncMenuStoreFromBuckets();
-        await ensureBucketFillsViewport('web');
-        await refreshSessionListScrollability();
-    }
+    await probeChannelBucketCounts(bucketOrder.value, token);
 };
 
-const getMessageList = async () => {
-    await initSessionBuckets();
+const initSessionBuckets = async (
+    context: WorkspaceContext | undefined,
+    _: unknown,
+    onCleanup: (fn: () => void) => void,
+) => {
+    const token = ++bucketRequestToken;
+    const lifetime = effectScope();
+    onCleanup(() => {
+        ++bucketRequestToken;
+        lifetime.stop();
+        webSessions = undefined;
+    });
+
+    sessionBuckets.value = {};
+    bucketOrder.value = [];
+    activeSessionBucketKey.value = DEFAULT_SESSION_BUCKET_KEY;
+    batchDeleting.value = false;
+    exitBatchMode();
+    pendingForkRevealId.value = '';
+    titleDrafts.value = {};
+    sessionListBooting.value = !!context;
+    if (!context) return;
+
+    const web = rebuildBucketDefinitions().find(def => def.kind === 'web')!;
+    sessionBuckets.value.web = createEmptyBucket(web);
+    bucketOrder.value = [web.key];
+    webSessions = lifetime.run(() => useWebSessionList(context, {
+        bucket: () => sessionBuckets.value.web,
+        query: queryWebPage,
+        install: installWebBucket,
+        onDeleted: handleWebDeletion,
+    }));
+    await Promise.all([webSessions?.initial, initChannelBuckets(token)]);
+    if (token !== bucketRequestToken) return;
+    sessionListBooting.value = false;
+    await syncActiveBucketFromChat(route.params.chatid as string | undefined);
+    if (token !== bucketRequestToken) return;
+    await ensureBucketFillsViewport(activeSessionBucketKey.value);
+    await refreshSessionListScrollability();
 };
 
 // 滚动到底时为当前筛选来源加载下一页
@@ -1052,35 +1121,31 @@ async function loadCurrentKbInfo(kbId: string) {
     }
 }
 
-const loadSessionOriginMeta = async () => {
-    try {
-        const res: any = await listAllIMChannels();
-        imPlatforms.value = configuredPlatforms(res?.data || []);
-    } catch {
-        imPlatforms.value = [];
+const loadSessionOriginMeta = async (token: number) => {
+    const [im, embed] = await Promise.all([
+        listAllIMChannels().catch(() => null),
+        listAllEmbedChannels().catch(() => null),
+    ]);
+    if (token !== bucketRequestToken) return;
+    imPlatforms.value = configuredPlatforms(im?.data || []);
+    const names: Record<string, string> = {};
+    for (const ch of embed?.data || []) {
+        if (ch?.id && ch?.name) names[ch.id] = ch.name;
     }
-    try {
-        const res: any = await listAllEmbedChannels();
-        const names: Record<string, string> = {};
-        for (const ch of res?.data || []) {
-            if (ch?.id && ch?.name) names[ch.id] = ch.name;
-        }
-        embedChannelNames.value = names;
-    } catch {
-        embedChannelNames.value = {};
-    }
+    embedChannelNames.value = names;
 };
 
 const handleSessionMutation = (event: Event) => {
     const detail = (event as CustomEvent<SessionMutationDetail>).detail;
-    if (!detail?.sessionId) return;
-    if (detail.removed || detail.messagesCleared) sessionActivity.dismiss(detail.sessionId);
-    if (detail.patch) {
-        updateSessionInBuckets(detail.sessionId, {
-            ...detail.patch,
-            ...(detail.patch.title ? { isNoTitle: false } : {}),
-        });
+    if (!detail?.sessionId || !webSessions || detail.remoteDeleted) return;
+    if (detail.created) {
+        void webSessions.createdLocally(mapSessionRow(detail.created));
+        return;
     }
+    if (detail.forked) pendingForkRevealId.value = detail.sessionId;
+    const key = findSessionBucketKey(sessionBuckets.value, detail.sessionId);
+    if (detail.removed || detail.messagesCleared) sessionActivity.dismiss(detail.sessionId);
+    if (key && detail.patch) applySessionPatch(key, detail.sessionId, detail.patch);
     if (detail.removed) {
         sessionBuckets.value = removeSessionFromBuckets(sessionBuckets.value, detail.sessionId);
         syncMenuStoreFromBuckets();
@@ -1088,7 +1153,34 @@ const handleSessionMutation = (event: Event) => {
             router.push('/platform/creatChat');
         }
     }
+    if (detail.messagesCleared) return;
+    if (!key || key === 'web') {
+        void webSessions.refresh();
+    } else if (!detail.patch && !detail.removed) {
+        void refreshChannelSession(key, detail.sessionId);
+    }
 };
+
+const refreshChannelSession = async (key: string, id: string) => {
+    const token = bucketRequestToken;
+    try {
+        const { data } = await getSession(id);
+        if (token !== bucketRequestToken || !data) return;
+        const row = sessionBuckets.value[key]?.items.find(item => item.id === id);
+        if (!row || resourceVersion(data) < resourceVersion(row)) return;
+        Object.assign(row, mapSessionRow(data));
+        syncMenuStoreFromBuckets();
+    } catch (error) {
+        if (token !== bucketRequestToken || isRequestCanceled(error)) return;
+        console.warn('刷新渠道会话失败', error);
+    }
+};
+
+watch(() => authStore.workspaceContext, initSessionBuckets, { immediate: true, flush: 'sync' });
+
+watch(() => uiStore.sidebarCollapsed, (collapsed) => {
+    if (!collapsed) void ensureBucketFillsViewport(activeSessionBucketKey.value);
+});
 
 onMounted(async () => {
     sessionActivity.restore();
@@ -1112,13 +1204,6 @@ onMounted(async () => {
 
     await loadCurrentKbInfo((route.params as any)?.kbId as string)
 
-    await loadSessionOriginMeta();
-    await getMessageList();
-    const initialChatId = route.params.chatid as string | undefined;
-    if (initialChatId) {
-        ensureSessionInSidebar(initialChatId);
-        await syncActiveBucketFromChat(initialChatId);
-    }
     // 若组织列表未加载则拉取一次，用于侧栏「待审批」角标
     if (deploymentCapabilities.isSupported('organizations') && orgStore.organizations.length === 0) {
         orgStore.fetchOrganizations();
@@ -1141,11 +1226,8 @@ watch([() => route.name, () => route.params], (newvalue, oldvalue) => {
         currentSecondpath.value = "";
     }
 
-    // 创建新会话时 creatChat 会先 updataMenuChildren，再跳转 chat/:id。
-    // 侧栏实际渲染 sessionBuckets，需按 buckets 判断是否缺失，不能把 menuStore 当真相来源。
     const newChatId = (newvalue[1] as any)?.chatid as string | undefined;
     if (nameStr === 'chat' && newChatId) {
-        ensureSessionInSidebar(newChatId);
         void syncActiveBucketFromChat(newChatId);
     }
 

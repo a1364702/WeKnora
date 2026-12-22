@@ -2,8 +2,31 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { galleryImageRequest } from './galleryImageSrc.ts'
+import { setRequestIdentity } from '../../../utils/requestContext.ts'
 
 const KB_PROXY = '/api/v1/knowledge-bases/kb-1/files?file_path='
+
+const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+
+test.before(() => {
+  const storage = new Map([
+    ['weknora_user', '{"id":"user"}'],
+    ['weknora_token', 'jwt'],
+  ])
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+    },
+  })
+  setRequestIdentity('user', 10001)
+})
+
+test.after(() => {
+  setRequestIdentity('', null)
+  if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+  else Reflect.deleteProperty(globalThis, 'localStorage')
+})
 
 // The default local storage writes local:// handles; they, and every other
 // storage scheme, must reach the knowledge-base proxy instead of <img src>.

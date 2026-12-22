@@ -1,5 +1,6 @@
 // src/utils/request.js
-import axios from "axios";
+import axios, { type InternalAxiosRequestConfig } from "axios";
+import { isRequestCanceled, readRequestCredentials, requestIdentity } from './requestContext';
 import { generateRandomString, MAX_FILE_SIZE_MB, MAX_SKILL_BUNDLE_SIZE_MB } from "./index";
 import i18n from '@/i18n'
 import { getApiBaseUrl } from './api-base';
@@ -20,44 +21,63 @@ const BASE_URL = getApiBaseUrl();
 
 declare module 'axios' {
   interface AxiosRequestConfig {
-    /** 发起操作时的账号与可选空间；仅依赖当前空间的请求同时指定两者。 */
+    /** 普通请求自动绑定当前访问身份。仅指定账号时，允许同一账号切换空间。 */
     expectedUserId?: string
     expectedTenantId?: number
   }
 }
 
-/**
- * 拦截器发送请求时才从 localStorage 读取凭据，其他标签页可能已切换账号或空间。
- * 对显式绑定作用域的请求，在发送和处理 401 时校验，避免旧操作使用新的登录状态。
- */
-function matchesAuthScope(config: {
-  expectedUserId?: string;
-  expectedTenantId?: number;
-  signal?: { aborted: boolean };
-}) {
+function checkRequestIdentity(config: InternalAxiosRequestConfig) {
   const { expectedUserId, expectedTenantId, signal } = config;
-
-  if (expectedUserId === undefined && expectedTenantId === undefined) {
-    return true;
-  }
-  if (signal?.aborted) {
-    return false;
-  }
-
-  try {
-    const userId = JSON.parse(localStorage.getItem('weknora_user') || 'null')?.id;
-    if (!localStorage.getItem('weknora_token') || !userId || expectedUserId !== userId) {
-      return false;
+  if (signal?.aborted) throw new axios.CanceledError();
+  if (expectedUserId === undefined) {
+    if (
+      config.url === '/api/v1/auth/me' &&
+      config.headers.Authorization !== `Bearer ${localStorage.getItem('weknora_token')}`
+    ) {
+      throw new axios.CanceledError('Login changed during initialization');
     }
+    return;
+  }
 
-    if (expectedTenantId === undefined) {
-      return true;
+  const credentials = readRequestCredentials();
+  if (
+    !credentials ||
+    requestIdentity()?.userId !== expectedUserId ||
+    (expectedTenantId !== undefined && String(expectedTenantId) !== credentials.tenantId)
+  ) {
+    throw new axios.CanceledError('Active account or workspace changed');
+  }
+  return credentials;
+}
+
+function bindRequestIdentity(config: InternalAxiosRequestConfig) {
+  const accountOnly = config.expectedUserId !== undefined && config.expectedTenantId === undefined;
+  const identity = requestIdentity(accountOnly);
+  if (!identity) {
+    // 首次恢复登录时可能只有令牌，需先通过 /auth/me 获取账号。
+    if (config.url === '/api/v1/auth/me' && config.expectedUserId === undefined) {
+      const token = localStorage.getItem('weknora_token');
+      if (token) {
+        config.headers.set('Authorization', `Bearer ${token}`);
+        return;
+      }
     }
-    const tenantId = localStorage.getItem('weknora_selected_tenant_id')
-      || JSON.parse(localStorage.getItem('weknora_tenant') || 'null')?.id;
-    return String(tenantId) === String(expectedTenantId);
-  } catch {
-    return false;
+    throw new axios.CanceledError('No active account');
+  }
+  config.expectedUserId ??= identity.userId;
+  config.expectedTenantId ??= identity.tenantId;
+  const signal = config.signal as AbortSignal | undefined;
+  config.signal = signal && signal !== identity.signal
+    ? AbortSignal.any([signal, identity.signal])
+    : identity.signal;
+  const credentials = checkRequestIdentity(config);
+  if (!credentials) return;
+  config.headers.set('Authorization', `Bearer ${credentials.token}`);
+  if (credentials.tenantId) {
+    config.headers.set('X-Tenant-ID', credentials.tenantId, true);
+  } else {
+    config.headers.delete('X-Tenant-ID');
   }
 }
 
@@ -114,67 +134,47 @@ export function getCurrentLanguage(): string {
 
 instance.interceptors.request.use(
   (config) => {
-    if (!matchesAuthScope(config)) {
-      throw new axios.CanceledError('Active account or workspace changed');
-    }
     const existingAuth = config.headers?.Authorization ?? config.headers?.authorization;
     const isEmbedAuth = typeof existingAuth === 'string' && existingAuth.startsWith('Embed ');
-    const isEmbedPath = typeof config.url === 'string' && config.url.includes('/api/v1/embed/');
-
-    // 嵌入渠道使用 Embed token；勿用本地 JWT 覆盖（否则调试页会 401）
-    if (!isEmbedAuth) {
-      const token = localStorage.getItem('weknora_token');
-      if (token) {
-        config.headers["Authorization"] = `Bearer ${token}`;
-      }
+    if (
+      !isEmbedAuth &&
+      !isPublicAuthRequest(config.url) &&
+      config.url !== '/api/v1/auth/refresh'
+    ) {
+      bindRequestIdentity(config);
     }
-    
-    // 添加用户语言偏好
     config.headers["Accept-Language"] = getCurrentLanguage();
-    
-    // 添加跨空间访问请求头：只要 setSelectedTenant 写过激活空间，
-    // 每个请求都要附 X-Tenant-ID。早期版本会 short-circuit
-    // "selectedTenantId === defaultTenantId 时不附"以减少 header 体积，
-    // 但这条优化会被任何把 weknora_tenant 写成激活空间的代码（OIDC
-    // 回调、UserMenu loadUserInfo、router hydrate）触发，导致后续请求
-    // 静默丢失 header，前端"切换了"但实际仍跑在 home 空间里——把"切
-    // 换之后只有第一批请求带 X-Tenant-ID"调成永久状态。
-    // 后端 IsTenantAccessible 已经允许 header 指向 home 空间（自家），
-    // 所以无脑附不会引入新风险。
-    if (!isEmbedAuth && !isEmbedPath) {
-      const tenantId = config.expectedTenantId !== undefined
-        ? String(config.expectedTenantId)
-        : localStorage.getItem('weknora_selected_tenant_id');
-      if (tenantId) {
-        config.headers.set('X-Tenant-ID', tenantId, true);
-      } else if (config.expectedUserId !== undefined) {
-        // 重试可能复用旧配置；切回主空间时不能沿用旧空间请求头。
-        config.headers.delete('X-Tenant-ID');
-      }
-    }
-    
     config.headers["X-Request-ID"] = `${generateRandomString(12)}`;
     return config;
   },
   (error) => {
-    return Promise.reject(error);
-  }
+    throw error;
+  },
+  // 在调用 API 的同一轮绑定身份，避免等待微任务时切换账号或空间。
+  { synchronous: true },
 );
 
-// Share-link endpoints (/auth/invitations/lookup, /auth/register-by-invite)
-// are reachable by anonymous users opening an invite link. A 401 from these
-// must surface to the page (e.g. expired token), not trigger the
-// refresh-then-redirect-to-login flow (issue #1617). '/auth/register' already
-// covers '/auth/register-by-invite' via substring match.
-const PUBLIC_AUTH_PATHS = ['/auth/auto-setup', '/auth/login', '/auth/register', '/auth/oidc/', '/auth/invitations/lookup', '/api/v1/embed/'];
+// 公开认证与嵌入接口独立于网页登录，401 直接交给调用方。
+const PUBLIC_AUTH_PATHS = new Set([
+  'auto-setup',
+  'login',
+  'register',
+  'register-by-invite',
+  'config',
+  'invitations/lookup',
+]);
 
 function isPublicAuthRequest(url?: string): boolean {
-  if (!url) return false;
-  return PUBLIC_AUTH_PATHS.some(p => url.includes(p));
+  const path = url?.split('?')[0];
+  if (!path) return false;
+  if (path.startsWith('/api/v1/embed/') || path.startsWith('/api/v1/auth/oidc/')) return true;
+  return path.startsWith('/api/v1/auth/')
+    && PUBLIC_AUTH_PATHS.has(path.slice('/api/v1/auth/'.length));
 }
 
 instance.interceptors.response.use(
   (response) => {
+    checkRequestIdentity(response.config);
     // 根据业务状态码处理逻辑
     const { status, data } = response;
     if (status >= 200 && status < 300) {
@@ -185,6 +185,8 @@ instance.interceptors.response.use(
   },
   async (error: any) => {
     const originalRequest = error.config;
+    if (isRequestCanceled(error)) throw error;
+    if (originalRequest) checkRequestIdentity(originalRequest);
     
     if (!error.response) {
       // A timeout and an unreachable server both arrive without a response, but
@@ -228,23 +230,15 @@ instance.interceptors.response.use(
 
     // 如果是401错误且不是刷新token的请求，尝试刷新token
     if (error.response.status === 401 && !originalRequest._retry && !originalRequest.url?.includes('/auth/refresh')) {
-      if (!matchesAuthScope(originalRequest)) {
-        return Promise.reject(new axios.CanceledError('Active account or workspace changed'));
-      }
       originalRequest._retry = true;
-      try {
-        const token = await refreshAccessTokenShared({
-          messages: {
-            pleaseRelogin: t('error.pleaseRelogin'),
-            tokenRefreshFailed: t('error.tokenRefreshFailed'),
-          },
-        });
-        originalRequest.headers['Authorization'] = 'Bearer ' + token;
-        return instance(originalRequest);
-      } catch (refreshError) {
-        // refreshAccessTokenShared already cleared credentials and redirected.
-        return Promise.reject(refreshError);
-      }
+      await refreshAccessTokenShared({
+        messages: {
+          pleaseRelogin: t('error.pleaseRelogin'),
+          tokenRefreshFailed: t('error.tokenRefreshFailed'),
+        },
+      });
+      if (originalRequest.expectedUserId !== undefined) checkRequestIdentity(originalRequest);
+      return instance(originalRequest);
     }
     
     // 处理 Nginx 413 Request Entity Too Large

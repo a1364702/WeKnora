@@ -207,7 +207,7 @@ test('local IM reminder creation never dispatches or retries in a different work
   })
   let changeWorkspaceWhileRefreshing = true
   const refreshAccessTokenShared = context.mock.fn(async () => {
-    if (changeWorkspaceWhileRefreshing) identity.set('weknora_selected_tenant_id', '8')
+    if (changeWorkspaceWhileRefreshing) access.setRequestIdentity(userId, 8)
     identity.set('weknora_token', 'renewed-token')
     return 'renewed-token'
   })
@@ -216,7 +216,13 @@ test('local IM reminder creation never dispatches or retries in a different work
     setItem: (key, value) => { identity.set(key, value) },
     removeItem: key => { identity.delete(key) },
   })
+  const access = harness.evaluate(
+    readFileSync(new URL('../../utils/requestContext.ts', import.meta.url), 'utf8'),
+    {},
+  )
+  access.setRequestIdentity(userId, tenantId)
   const request = harness.evaluate(readFileSync(new URL('../../utils/request.ts', import.meta.url), 'utf8'), {
+    './requestContext': access,
     axios: { create: () => axios.create({ adapter }), CanceledError: axios.CanceledError },
     './index': { generateRandomString: () => 'nonce' },
     '@/i18n': { global: { t: String } },
@@ -235,7 +241,7 @@ test('local IM reminder creation never dispatches or retries in a different work
   assert.equal(refreshAccessTokenShared.mock.callCount(), 1)
   await assert.rejects(create)
   assert.equal(adapter.mock.callCount(), 1)
-  identity.set('weknora_selected_tenant_id', '7')
+  access.setRequestIdentity(userId, tenantId)
   identity.set('weknora_user', '{"id":"other"}')
   await assert.rejects(create)
   assert.equal(adapter.mock.callCount(), 1)

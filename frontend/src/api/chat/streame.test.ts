@@ -8,13 +8,14 @@ import { renderToString } from 'vue/server-renderer'
 let server: ViteDevServer
 let useStream: typeof import('./streame').useStream
 let transport: { requests: Array<{ url: string; options: { body: string } }> }
-const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+
 before(async () => {
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: (key: string) => key === 'weknora_token' ? 'test-token' : null,
-  } })
   const mocks: Record<string, string> = {
     '@microsoft/fetch-event-source': `export const requests = []; export async function fetchEventSource(url, options) { requests.push({url, options}); }`,
+    '@/utils/requestContext': `export const readRequestCredentials = () => ({
+      token: 'test-token',
+      tenantId: '',
+    });`,
     '@/utils/index': `export const generateRandomString = () => 'test-request';`,
     '@/i18n': `export default { global: { t: key => key, locale: { value: 'zh-CN' } } };`,
   }
@@ -34,10 +35,9 @@ before(async () => {
   ;({ useStream } = await server.ssrLoadModule('/src/api/chat/streame.ts'))
   transport = await server.ssrLoadModule('\0mock:@microsoft/fetch-event-source') as typeof transport
 })
+
 after(async () => {
   await server?.close()
-  if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
-  else Reflect.deleteProperty(globalThis, 'localStorage')
 })
 
 test('approval reattach identifies the resumed segment without changing ordinary replay', async () => {

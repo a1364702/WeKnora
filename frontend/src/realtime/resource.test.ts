@@ -11,10 +11,10 @@ import { EventSchema } from '../gen/weknora/realtime/v1/event_pb'
 import { realtime } from './dispatcher'
 import { useResourceSync } from './resource'
 
-function send(eventId: string, action: ResourceAction, resourceType = 'session') {
+function send(eventId: string, action: ResourceAction, resourceType = 'session', version = 9007199254740993n) {
   const change = create(ResourceChangedSchema, {
     resourceType, action,
-    resource: { id: 's7', version: 9007199254740993n },
+    resource: { id: 's7', version },
     changedFields: action === ResourceAction.UPDATED ? ['title'] : [],
   })
   realtime.dispatch(toBinary(EventSchema, create(EventSchema, {
@@ -52,6 +52,22 @@ test('资源监听按类型和动作分发，首次加载期间的变化在快�
   send('c5', ResourceAction.DELETED)
   await setImmediate()
   assert.deepEqual(received, ['snapshot', 'create:s7', 'update:9007199254740993:title', 'delete:s7'])
+})
+
+test('无版本通知逐条分发，负版本通知丢弃', async t => {
+  const scope = effectScope()
+  t.after(() => { scope.stop(); realtime.setReady(false) })
+  const received: bigint[] = []
+  scope.run(() => useResourceSync('session', {
+    updated(ref) { received.push(ref.version) },
+  }))
+
+  realtime.setReady(true)
+  send('v1', ResourceAction.UPDATED, 'session', 0n)
+  send('v2', ResourceAction.UPDATED, 'session', -1n)
+  send('v3', ResourceAction.UPDATED, 'session', 0n)
+  await setImmediate()
+  assert.deepEqual(received, [0n, 0n])
 })
 
 test('断线丢弃上次初始化期间的变化，重连重新初始化，销毁解除监听', async t => {

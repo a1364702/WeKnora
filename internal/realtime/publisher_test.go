@@ -17,7 +17,7 @@ import (
 
 func TestPublishAccountEvents(t *testing.T) {
 	cleaner := &realtimeCleaner{}
-	node, err := NewNode(realtimeUsers{}, cleaner)
+	node, err := NewNode(realtimeUsers{}, nil, cleaner)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, cleaner.shutdown()) })
 	ws := httptest.NewServer(centrifuge.NewWebsocketHandler(node, centrifuge.WebsocketConfig{}))
@@ -32,7 +32,7 @@ func TestPublishAccountEvents(t *testing.T) {
 
 	publisher := NewPublisher(node)
 	ctx := t.Context()
-	resource := Resource{OwnerID: "alice", Type: "session", ID: "s7", Version: 1}
+	resource := Resource{OwnerID: "alice", Type: "session", ID: "s7"}
 	// 先发给其他账号，两个当前连接收到的第一帧都应是自己的创建通知。
 	require.NoError(t, publisher.Publish(ctx, Target{AccountID: "bob"}, &realtimev1.AccessChanged{}))
 	require.NoError(t, publisher.Created(ctx, resource))
@@ -56,12 +56,17 @@ func TestPublishAccountEvents(t *testing.T) {
 
 func readAccountEvent(t *testing.T, conn *websocket.Conn) *realtimev1.Event {
 	t.Helper()
+	return readChannelEvent(t, conn, "account:alice")
+}
+
+func readChannelEvent(t *testing.T, conn *websocket.Conn, channel string) *realtimev1.Event {
+	t.Helper()
 	kind, data, err := conn.ReadMessage()
 	require.NoError(t, err)
 	require.Equal(t, websocket.BinaryMessage, kind)
 	reply, err := protocol.NewProtobufReplyDecoder(data).Decode()
 	require.NoError(t, err)
-	require.Equal(t, "account:alice", reply.GetPush().GetChannel())
+	require.Equal(t, channel, reply.GetPush().GetChannel())
 	event := new(realtimev1.Event)
 	require.NoError(t, proto.Unmarshal(reply.GetPush().GetPub().GetData(), event))
 	require.NotEmpty(t, event.EventId)
@@ -88,7 +93,7 @@ func TestRejectInvalidPublication(t *testing.T) {
 	require.Error(t, p.Publish(ctx, Target{}, &realtimev1.AccessChanged{}))
 	require.Error(t, p.Publish(ctx, target, nil))
 	require.Error(t, p.Publish(ctx, target, (*realtimev1.AccessChanged)(nil)))
-	require.Error(t, p.Updated(ctx, Resource{OwnerID: "alice", Type: "session", ID: "s7"}))
+	require.Error(t, p.Updated(ctx, Resource{OwnerID: "alice", Type: "session", ID: "s7", Version: -1}))
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	require.ErrorIs(t, p.Publish(cancelled, target, &realtimev1.AccessChanged{}), context.Canceled)

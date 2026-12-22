@@ -61,7 +61,7 @@ func (c *realtimeCleaner) RegisterWithName(_ string, fn types.CleanupFunc) { c.s
 
 func TestAccountConnection(t *testing.T) {
 	cleaner := &realtimeCleaner{}
-	node, err := NewNode(realtimeUsers{}, cleaner)
+	node, err := NewNode(realtimeUsers{}, nil, cleaner)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, cleaner.shutdown()) })
 	ws := httptest.NewServer(centrifuge.NewWebsocketHandler(node, centrifuge.WebsocketConfig{}))
@@ -85,6 +85,11 @@ func TestAccountConnection(t *testing.T) {
 
 func dialAccount(t *testing.T, url, token string) *websocket.Conn {
 	t.Helper()
+	return dialAccountTenant(t, url, token, "")
+}
+
+func dialAccountTenant(t *testing.T, url, token, tenant string) *websocket.Conn {
+	t.Helper()
 	dialer := websocket.Dialer{Subprotocols: []string{"centrifuge-protobuf"}}
 	conn, _, err := dialer.Dial("ws"+url[4:], nil)
 	require.NoError(t, err)
@@ -95,6 +100,7 @@ func dialAccount(t *testing.T, url, token string) *websocket.Conn {
 		Id: 1,
 		Connect: &protocol.ConnectRequest{
 			Token: token,
+			Data:  []byte(tenant),
 			Subs:  map[string]*protocol.SubscribeRequest{"account:bob": {}},
 		},
 	})

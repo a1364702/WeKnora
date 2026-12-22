@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { computed, ref } from 'vue'
+import { CanceledError } from 'axios'
+import { computed, ref, shallowReactive, watch } from 'vue'
+import { resourceVersion } from '../../realtime/version'
+import { isRequestCanceled } from '../../utils/requestContext'
 import { historyHasMoreAfterAttempt } from '../../utils/historyPagination'
 
 // Exercise the page's actual load and route handlers with deferred transports.
 const source = readFileSync(new URL('./index.vue', import.meta.url), 'utf8')
+  .replaceAll('\r\n', '\n')
+
 function block(from: string, to: string) {
   const start = source.indexOf(from)
   const end = source.indexOf(to, start)
@@ -29,6 +34,7 @@ function fixture(
     queue?: (id: string) => Promise<any>
     embedded?: boolean
     stream?: () => Promise<void>
+    upload?: () => Promise<any>
   } = {},
 ) {
   let change!: (value: { chatid: string }[]) => Promise<void>
@@ -44,7 +50,10 @@ function fixture(
   const context: Record<string, any> = {
     ref,
     computed,
+    authStore: shallowReactive({ workspaceContext: {} }),
     historyHasMoreAfterAttempt,
+    resourceVersion,
+    isRequestCanceled,
     session_id: ref('A'),
     route: {},
     props: { embeddedMode: options.embedded ?? false },
@@ -66,8 +75,9 @@ function fixture(
     fetchSuggestedQuestionsIfNeeded() {},
     clearCitationChunkCache() {},
     console: { error: (...args: any[]) => errors.push(args), warn() {}, log() {} },
-    watch: (_value: any, callback: typeof change) => {
-      change = callback
+    watch: (source: any, callback: typeof change, options: any) => {
+      if (Array.isArray(source)) change = callback
+      else watch(source, callback, options)
     },
     onUnmounted: (callback: () => void) => {
       dispose = callback
@@ -87,7 +97,9 @@ function fixture(
     isImRecovering: ref(false),
     window: { removeEventListener() {} },
     SESSION_MUTATION_EVENT: 'mutation',
-    backgroundPoller: { dispose() {} },
+    backgroundPoller: { dispose() {}, stop: () => calls.push('stop') },
+    MessagePlugin: { info: (message: string) => calls.push(message) },
+    t: (key: string) => key,
     clearComposerApproval() {},
     loadFollowUpSuggestions() {},
     findLastMessage: (predicate: (row: any) => boolean) => [...rows].reverse().find(predicate),
@@ -100,6 +112,9 @@ function fixture(
     error: ref(null),
     isAttachingImStream: ref(false),
     composerLocked: ref(false),
+    prepareForNewOutgoingMessage() {},
+    fileToBase64: async () => 'data:image/png;base64,AA==',
+    uploadTemporaryAttachment: options.upload,
     recordSend: (value: string) => sent.push(value),
   }
   for (const name of [
@@ -128,11 +143,11 @@ function fixture(
     block('const currentSession = ref(null);', 'const isAutomationSession = ') +
     block('const loadSessionAndHydrate = ', 'const inputFieldRef = ref();') +
     block('const hydrateSteerQueue = ', 'const {\n    findLastMessage,') +
-    block('watch([() => route.params]', 'const scrollFollow = ') +
+    block('watch(() => authStore.workspaceContext', 'const scrollFollow = ') +
     block('const getmsgList = ', '// 发送消息') +
     after +
     block('const handleSessionMutation = ', 'onBeforeMount(') +
-    block('const sendMsg = ', '    const reasoningEffort = ') +
+    block('const sendMsg = ', '    // 将@提及的知识库和文件信息存入用户消息') +
     'recordSend(value); };\n' +
     block('const clearData = ', '</script>') +
     '\nreturn { currentSession, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue, handleSessionMutation, sendMsg, clearData };'
@@ -153,6 +168,91 @@ function fixture(
     update: () => update({}, {}, () => {}),
   }
 }
+
+test('工作区切换时原路由不变，待发首问也不能继续发送', async () => {
+  const held = deferred()
+  const f = fixture({ session: () => held.promise })
+  const pending = f.page.sendMsg('上一轮首问')
+  f.context.authStore.workspaceContext = {}
+  held.resolve({ data: { id: 'A' } })
+  await pending
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.hydrated, [])
+  assert.equal(f.page.currentSession.value, null)
+})
+
+test('详情和历史请求取消时不报告加载失败', async () => {
+  const canceled = async () => {
+    throw new CanceledError()
+  }
+  const f = fixture({ session: canceled, messages: canceled })
+  await f.page.loadSessionAndHydrate('A')
+  await f.page.getmsgList({ session_id: 'A' })
+  assert.deepEqual(f.errors, [])
+  assert.deepEqual(f.rows, [])
+})
+
+test('首问上传图片或文档时取消，不继续发送并释放发送状态', async () => {
+  const f = fixture({
+    upload: async () => {
+      throw new CanceledError()
+    },
+  })
+  for (const image of [true, false]) {
+    await f.page.sendMsg('首问', '', [], image ? [{}] : [], image ? [] : [{ file: {} }])
+    assert.equal(f.context.loading.value, false)
+    assert.equal(f.context.isReplying.value, false)
+  }
+  assert.deepEqual(f.errors, [])
+  assert.deepEqual(f.sent, [])
+})
+
+test('远端删除只停止当前会话，保留消息和输入草稿', async () => {
+  const f = fixture()
+  f.context.firstQuery.value = '未发送'
+  f.rows.push({ id: 'message' })
+  f.page.handleSessionMutation({ detail: { sessionId: 'B', remoteDeleted: true } })
+  assert.deepEqual(f.calls, [])
+  f.page.handleSessionMutation({ detail: { sessionId: 'A', remoteDeleted: true } })
+  assert.deepEqual(f.calls, ['stop', 'chatHeader.deleteSuccess'])
+  assert.equal(f.context.session_id.value, 'A')
+  assert.equal(f.context.firstQuery.value, '未发送')
+  assert.deepEqual(f.rows, [{ id: 'message' }])
+})
+
+test('迟到的单轮标题只通知列表回查，旧版本回执不覆盖手动标题', () => {
+  const f = fixture()
+  const events: any[] = []
+  const chunk = new Function(
+    'onChunk',
+    'props',
+    'session_id',
+    'usemenuStore',
+    'notifySessionMutation',
+    block('onChunk((data) => {', 'const handleSessionMutation = '),
+  )
+  chunk(
+    (receive: Function) => receive({
+      response_type: 'session_title',
+      content: '自动标题',
+      data: { session_id: 'A' },
+    }),
+    f.context.props,
+    f.context.session_id,
+    { changeIsFirstSession() {} },
+    (event: any) => events.push(event),
+  )
+  assert.deepEqual(events, [{ sessionId: 'A' }])
+
+  f.page.currentSession.value = { id: 'A', version: '9007199254740993', title: '手动标题' }
+  f.page.handleSessionMutation({
+    detail: {
+      sessionId: 'A',
+      patch: { title: '旧标题', version: '9007199254740992' },
+    },
+  })
+  assert.equal(f.page.currentSession.value.title, '手动标题')
+})
 
 test('returning to A ignores detail and composer settings from its previous visit', async () => {
   const held = deferred()

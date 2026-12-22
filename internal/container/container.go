@@ -827,6 +827,14 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	logger.Debugf(ctx, "[Container] Registering router and starting task server...")
 	must(container.Provide(realtime.NewNode))
 	must(container.Provide(realtime.NewPublisher))
+	must(container.Invoke(func(
+		bus *event.EventBus,
+		publisher *realtime.Publisher,
+		members interfaces.TenantMemberService,
+		sessions interfaces.SessionRepository,
+	) {
+		realtime.RegisterResourceObserver(bus, publisher, members, service.SessionResourceSource(sessions))
+	}))
 	must(container.Provide(router.NewRouter))
 	if redisAvailable {
 		must(container.Invoke(router.RunAsynqServer))

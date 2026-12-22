@@ -3,6 +3,7 @@ import test from 'node:test'
 import { DOMParser } from '@xmldom/xmldom'
 import { vStableHtml } from './stableHtml.ts'
 import { clearProtectedFileFailureCache, hydrateProtectedFileImages } from '../utils/security.ts'
+import { setRequestIdentity } from '../utils/requestContext.ts'
 
 // Use real parsed trees and the complete directive. Adapt the small browser
 // surface absent from xmldom rather than extracting the morph implementation.
@@ -44,6 +45,24 @@ function parse(html: string): any {
 }
 
 test('missing image and paragraph stay hidden across streaming morphs, then recover without new HTML', async t => {
+  const oldStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storage = new Map([
+    ['weknora_user', '{"id":"user"}'],
+    ['weknora_token', 'jwt'],
+  ])
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+    },
+  })
+  setRequestIdentity('user', 2)
+  t.after(() => {
+    setRequestIdentity('', null)
+    if (oldStorage) Object.defineProperty(globalThis, 'localStorage', oldStorage)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  })
+
   const previous = {
     Node: (globalThis as any).Node, HTMLImageElement: (globalThis as any).HTMLImageElement,
     document: (globalThis as any).document, window: (globalThis as any).window, fetch: globalThis.fetch,

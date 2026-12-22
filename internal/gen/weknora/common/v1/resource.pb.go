@@ -78,7 +78,7 @@ type ResourceRef struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 原件的稳定标识。
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	// 原件提交后的业务版本，仅在同一资源内比较。
+	// 省略或为 0 时通知客户端回查。正数供业务按同一资源的版本去重，负数无效。
 	Version       int64 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -133,7 +133,7 @@ type ResourceChanged struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 业务模块约定的资源类型，例如 session。
 	ResourceType string `protobuf:"bytes,1,opt,name=resource_type,json=resourceType,proto3" json:"resource_type,omitempty"`
-	// 原件标识和本次提交的版本，删除时携带删除版本。
+	// 原件标识和可选的提交版本，删除时可携带删除版本。
 	Resource *ResourceRef `protobuf:"bytes,2,opt,name=resource,proto3" json:"resource,omitempty"`
 	// 本次操作类型。
 	Action ResourceAction `protobuf:"varint,3,opt,name=action,proto3,enum=weknora.common.v1.ResourceAction" json:"action,omitempty"`

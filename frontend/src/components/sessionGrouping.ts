@@ -16,9 +16,12 @@ export const API_EXTERNAL_USER_SESSION_OWNER_PREFIX = 'api_external_user:'
 
 export interface SessionForGrouping {
   id: string
+  version?: string
+  tenant_id?: number
   kind?: '' | 'assistant'
   title?: string
   is_pinned?: boolean
+  pinned_at?: string | null
   created_at?: string
   updated_at?: string
   im_platform?: string

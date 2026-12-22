@@ -1,9 +1,12 @@
 import { get, post, put, del, postChat, getDown, postUpload } from "../../utils/request";
+import type { Change } from "@/types/change";
 
 export type SessionKind = '' | 'assistant';
 
 export interface SessionSummary {
   id: string;
+  version: string;
+  tenant_id: number;
   kind: SessionKind;
   title: string;
   created_at: string;
@@ -44,13 +47,19 @@ export async function transcribeVoice(
   return postUpload("/api/v1/sessions/transcriptions", form, undefined, { timeout: 120000 });
 }
 
-export async function getSessionsList(page: number, page_size: number, source?: string, kind?: SessionKind) {
+export async function getSessionsList(
+  page: number,
+  page_size: number,
+  source?: string,
+  kind?: SessionKind,
+  signal?: AbortSignal,
+) {
   const params = new URLSearchParams({ page: String(page), page_size: String(page_size) });
   if (source) {
     params.set("source", source);
   }
   if (kind) params.set("kind", kind);
-  return get(`/api/v1/sessions?${params.toString()}`);
+  return get(`/api/v1/sessions?${params.toString()}`, signal ? { signal } : undefined);
 }
 
 export async function pinSession(session_id: string) {
@@ -65,8 +74,14 @@ export async function generateSessionsTitle(session_id: string, data: any) {
   return post(`/api/v1/sessions/${session_id}/generate_title`, data);
 }
 
-export async function updateSession(session_id: string, data: { title: string; description?: string }) {
-  return put(`/api/v1/sessions/${session_id}`, data);
+export async function updateSession(
+  session_id: string,
+  { title, description }: { title?: Change<string>; description?: Change<string> },
+) {
+  return put(`/api/v1/sessions/${session_id}`, {
+    ...(title && title.old !== title.new && { title }),
+    ...(description && description.old !== description.new && { description }),
+  });
 }
 
 export async function forkSession(

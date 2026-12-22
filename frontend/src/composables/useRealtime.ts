@@ -6,7 +6,7 @@ import { realtime } from '@/realtime/dispatcher'
 import { useAuthStore } from '@/stores/auth'
 import { getApiBaseUrl } from '@/utils/api-base'
 import { authStorageRevision, isEmbedPage } from '@/utils/authRefresh'
-import { readUserId, safeGetItem } from './preferenceStorage'
+import { readRequestCredentials } from '@/utils/requestContext'
 
 /** 随当前 Vue 作用域解除监听，也可提前手动解除。 */
 export function useRealtimeEvent<S extends DescMessage>(schema: S, handler: (message: MessageShape<S>) => void) {
@@ -29,8 +29,7 @@ export function useRealtime() {
     const eligible = auth.isLoggedIn
       && route.meta.requiresAuth === true
       && !route.hash.includes('oidc_result=')
-      && auth.currentUserId === readUserId()
-    token.value = eligible ? safeGetItem('weknora_token') : null
+    token.value = eligible ? readRequestCredentials()?.token ?? null : null
   }
 
   const onStorage = ({ key }: StorageEvent) => {
@@ -40,6 +39,7 @@ export function useRealtime() {
   const connect: WatchEffect = async (onCleanup) => {
     const jwt = token.value
     const userId = auth.currentUserId
+    const tenantId = auth.workspaceContext?.tenantId
     if (!jwt || !userId) return
 
     let cancelled = false
@@ -53,14 +53,19 @@ export function useRealtime() {
     const isCurrent = () => {
       if (cancelled) return false
       syncToken()
-      return token.value === jwt && auth.currentUserId === userId
+      return token.value === jwt
+        && auth.currentUserId === userId
+        && auth.workspaceContext?.tenantId === tenantId
     }
 
     const { Centrifuge } = await import('centrifuge/build/protobuf')
     if (!isCurrent()) return
 
+    const accountChannel = `account:${userId}`
+    const tenantChannel = tenantId ? `${accountChannel}:tenant:${tenantId}` : undefined
     const onPublication = ({ channel, data }: ServerPublicationContext) => {
-      if (channel !== `account:${userId}` || !(data instanceof Uint8Array) || !isCurrent()) return
+      if (channel !== accountChannel && channel !== tenantChannel) return
+      if (!(data instanceof Uint8Array) || !isCurrent()) return
       realtime.dispatch(data)
     }
     const onConnected = () => {
@@ -73,6 +78,7 @@ export function useRealtime() {
     const client = new Centrifuge(endpoint)
     // 在首帧前设置 JWT，避免 SDK 调试日志输出带凭据的构造参数。
     client.setToken(jwt)
+    if (tenantId) client.setData(new TextEncoder().encode(String(tenantId)))
     client.on('publication', onPublication)
     client.on('connected', onConnected)
     client.on('connecting', onOffline)
@@ -88,7 +94,13 @@ export function useRealtime() {
   }
 
   watch(
-    [() => auth.token, () => auth.currentUserId, () => route.fullPath, authStorageRevision],
+    [
+      () => auth.token,
+      () => auth.currentUserId,
+      () => auth.workspaceContext,
+      () => route.fullPath,
+      authStorageRevision,
+    ],
     syncToken,
     { immediate: true },
   )

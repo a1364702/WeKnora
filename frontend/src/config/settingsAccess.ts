@@ -55,3 +55,25 @@ export const SYSTEM_ADMIN_SETTINGS_SECTIONS = new Set([
   'platform-api-keys',
   'system-audit-log',
 ])
+
+export interface SettingsAccess {
+  canAccessAllTenants: boolean
+  isSystemAdmin?: boolean
+  hasRole: (role: SettingsRoleKey) => boolean
+}
+
+/** 系统管理和租户管理各自授权。页面可读不代表能使用管理入口。 */
+export function canViewSettings(access: SettingsAccess, section: string): boolean {
+  if (SYSTEM_ADMIN_SETTINGS_SECTIONS.has(section)) return access.isSystemAdmin === true
+  return access.canAccessAllTenants
+    || access.hasRole(SETTINGS_SECTION_MIN_ROLE[section] ?? 'viewer')
+}
+
+export function canManageSettings(
+  access: SettingsAccess,
+  section: keyof typeof SETTINGS_MANAGEMENT_SHORTCUT_MIN_ROLE,
+): boolean {
+  return access.canAccessAllTenants
+    || (section === 'models' && access.isSystemAdmin === true)
+    || access.hasRole(SETTINGS_MANAGEMENT_SHORTCUT_MIN_ROLE[section])
+}

@@ -33,8 +33,8 @@ type SessionService interface {
 	GetSessionsByTenant(ctx context.Context) ([]*types.Session, error)
 	// GetPagedSessionsByTenant gets paged sessions of a tenant
 	GetPagedSessionsByTenant(ctx context.Context, page *types.Pagination) (*types.PageResult, error)
-	// UpdateSession updates a session
-	UpdateSession(ctx context.Context, session *types.Session) error
+	// UpdateSession 仅修改用户提交的字段，返回该次写入后的会话。
+	UpdateSession(ctx context.Context, update types.SessionUpdate) (*types.Session, error)
 	// UpdateSessionLastRequestState records the input-bar state used for the
 	// most recent QA request on this session. Best-effort: callers should log
 	// but not surface failures to the user.
@@ -101,8 +101,10 @@ type SessionRepository interface {
 	GetPagedByTenantID(ctx context.Context, tenantID uint64, userID string, page *types.Pagination) ([]*types.Session, int64, error)
 	// QueryPaged lists sessions with filters, user-scoped ownership and pin-aware ordering.
 	QueryPaged(ctx context.Context, q *types.SessionListQuery) ([]*types.SessionListItem, int64, error)
-	// Update updates a session visible to the tenant/user scope.
-	Update(ctx context.Context, session *types.Session, userID string) (int64, error)
+	// Update 按已授权的会话快照比较提交的字段，返回写入结果和变化字段。条件失效时返回空行供重读。
+	Update(ctx context.Context, current *types.Session, update types.SessionUpdate) (*types.Session, []string, error)
+	// SetGeneratedTitle 只命名仍未手动编辑的空标题，返回实际写入的行。
+	SetGeneratedTitle(ctx context.Context, session *types.Session, title string) (*types.Session, error)
 	// SetOwnerID assigns sessions.user_id for a tenant-scoped row.
 	SetOwnerID(ctx context.Context, tenantID uint64, id, ownerID string) (int64, error)
 	// ListByExactOwnerAndDescription returns normal sessions strictly matching
@@ -113,12 +115,20 @@ type SessionRepository interface {
 	// UpdateLastRequestState persists the most recent input-bar state for a
 	// session (agent, model, KB scope, etc.) so the chat UI can restore it
 	// when the session is reopened. Scope rules match Update.
-	UpdateLastRequestState(ctx context.Context, tenantID uint64, userID string, sessionID string, state *types.SessionLastRequestState) (int64, error)
+	UpdateLastRequestState(
+		ctx context.Context, tenantID uint64, userID string, sessionID string,
+		state *types.SessionLastRequestState,
+	) (*types.Session, error)
 	// SetPinned pins or unpins a session row scoped by tenant.
 	// userID, when non-empty, is enforced so users cannot pin sessions they don't own.
-	// Returns the number of rows affected; 0 means the session doesn't exist or is
-	// not visible to this caller.
-	SetPinned(ctx context.Context, tenantID uint64, userID string, id string, pinned bool) (int64, error)
+	// 状态不变时返回 nil 和空错误，未找到可见行时返回 ErrSessionNotFound。
+	SetPinned(
+		ctx context.Context, tenantID uint64, userID string, id string, pinned bool,
+	) (*types.Session, error)
+	// DeleteCommittedSessions 按精确归属批量删除，返回事务实际提交的删除版本。
+	DeleteCommittedSessions(
+		ctx context.Context, tenantID uint64, idsByOwner map[string][]string,
+	) ([]*types.Session, error)
 	// Delete deletes a session visible to the tenant/user scope.
 	Delete(ctx context.Context, tenantID uint64, userID string, id string) (int64, error)
 	// BatchDelete deletes multiple sessions visible to the tenant/user scope.

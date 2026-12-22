@@ -258,13 +258,19 @@ async function loadChunk(version: number) {
           )
           if (request) {
             try {
-              const response = await fetch(request.url, { headers: request.headers, credentials: 'include' })
+              const response = await fetch(request.url, {
+                headers: request.headers,
+                credentials: 'include',
+                signal: request.signal,
+              })
               if (response.ok) {
                 const hash = await sourceImageDigest(await response.arrayBuffer())
-                if (version !== loadVersion) return
+                if (request.signal?.aborted || version !== loadVersion) return
                 imageDigest.value = hash
               }
-            } catch { /* Existing structural locators may still locate the image. */ }
+            } catch {
+              if (request.signal?.aborted) return
+            }
           }
         }
       }

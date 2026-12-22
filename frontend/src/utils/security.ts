@@ -675,7 +675,7 @@ export async function hydrateProtectedFileImages(
       resetFailedProtectedImage(img);
       return;
     }
-    const { url: requestURL, headers } = request;
+    const { url: requestURL, headers, signal } = request;
     const requestKey = JSON.stringify([requestURL, headers]);
     if (img.dataset.authHydrated === '1' && src.startsWith('blob:') && protectedImageRequests.get(img) === requestKey) {
       return;
@@ -712,6 +712,7 @@ export async function hydrateProtectedFileImages(
             const resp = await fetch(requestURL, {
               method: 'GET',
               headers,
+              signal,
               credentials: 'include',
             });
             if (!resp.ok) {
@@ -723,12 +724,14 @@ export async function hydrateProtectedFileImages(
               throw new Error(`HTTP ${resp.status}`);
             }
             const blob = await resp.blob();
+            if (signal?.aborted) return { status: 'failed' };
             const blobURL = URL.createObjectURL(blob);
             const file = { blobURL, blob, fileName: responseFileName(resp.headers.get("Content-Disposition"), sourceURL) };
             protectedFileBlobCache.set(requestKey, file);
             protectedFileFailureCache.delete(requestKey);
             return { status: 'loaded', ...file };
           } catch (error) {
+            if (signal?.aborted) return { status: 'failed' };
             if (attempt === 0 && generation !== protectedFileCacheState.retryGeneration) continue;
             console.warn('[security] hydrateProtectedFileImages failed:', error);
             protectedFileFailureCache.set(requestKey, Date.now());
@@ -742,7 +745,7 @@ export async function hydrateProtectedFileImages(
     const result = await loadTask;
     // A late response for an old message ID must not remove or overwrite an
     // image that has since been reauthorized under its persisted message ID.
-    if (protectedImageRequests.get(img) !== requestKey) return;
+    if (signal?.aborted || protectedImageRequests.get(img) !== requestKey) return;
     if (result.status === 'loaded') {
       protectedFileBySource.set(sourceURL, result);
       protectedFileMissingRequests.delete(requestKey);

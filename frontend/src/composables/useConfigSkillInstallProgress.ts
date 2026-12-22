@@ -7,6 +7,7 @@ import {
 import i18n from '@/i18n'
 import { generateRandomString } from '@/utils'
 import { getApiBaseUrl } from '@/utils/api-base'
+import { readRequestCredentials } from '@/utils/requestContext'
 import {
   installRunFinished,
   liveInstallPercent,
@@ -49,8 +50,8 @@ export function useConfigSkillInstallProgress(options?: {
   function stop(key: string) {
     const controller = abortByKey.get(key)
     if (!controller) return
-    controller.abort()
     abortByKey.delete(key)
+    controller.abort()
   }
 
   function stopAll() {
@@ -72,9 +73,17 @@ export function useConfigSkillInstallProgress(options?: {
     progressByKey.value = { ...progressByKey.value, [progressKey(configId, skillId)]: event }
   }
 
-  function follow(configId: string, skillId: string) {
+  function follow(configId: string, skillId: string, credentials = readRequestCredentials()) {
     const key = progressKey(configId, skillId)
-    if (!configId || !skillId || abortByKey.has(key)) return
+    if (
+      !configId ||
+      !skillId ||
+      abortByKey.has(key) ||
+      !credentials ||
+      credentials.signal?.aborted
+    ) {
+      return
+    }
     // abortByKey is the in-flight guard. A finished event for this key is
     // either status lag or a new run of the same skill id (retry); skipping
     // reconnect would leave the drawer showing the previous 100%.
@@ -82,16 +91,18 @@ export function useConfigSkillInstallProgress(options?: {
     const controller = new AbortController()
     abortByKey.set(key, controller)
     const isCurrent = () => abortByKey.get(key) === controller
-    const stopCurrent = () => { if (isCurrent()) stop(key) }
+    const stopCurrent = () => {
+      if (isCurrent()) stop(key)
+    }
 
-    const token = localStorage.getItem('weknora_token')
-    const tenantId = localStorage.getItem('weknora_selected_tenant_id')
+    const { token, tenantId, signal } = credentials
+    signal?.addEventListener('abort', stopCurrent, { once: true, signal: controller.signal })
     const url = `${getApiBaseUrl()}${configSkillInstallEventsUrl(configId, skillId)}`
 
     void fetchEventSource(url, {
       method: 'GET',
       headers: {
-        Authorization: token ? `Bearer ${token}` : '',
+        Authorization: `Bearer ${token}`,
         'Accept-Language': i18n.global.locale?.value || localStorage.getItem('locale') || 'zh-CN',
         'X-Request-ID': generateRandomString(12),
         ...(tenantId ? { 'X-Tenant-ID': tenantId } : {}),
@@ -118,7 +129,7 @@ export function useConfigSkillInstallProgress(options?: {
           } else if (parsed.stage === 'detached') {
             // The server stopped following at its cap while the run goes on.
             // Keep following; the cap bounds how often this reconnects.
-            follow(configId, skillId)
+            follow(configId, skillId, credentials)
           }
         }
       },

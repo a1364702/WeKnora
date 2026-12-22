@@ -13,6 +13,7 @@ import {
   protectProviderImageSrcInHTML,
 } from '../utils/security.ts'
 import { resolveProtectedFileAccess, setDefaultProtectedFileAccess } from '../utils/protectedFileAccess.ts'
+import { setRequestIdentity } from '../utils/requestContext.ts'
 
 const require = createRequire(import.meta.url)
 
@@ -117,16 +118,18 @@ function installBrowserEnv(onFetch: (url: string, init?: RequestInit) => Promise
     value: {
       getItem(key: string) {
         if (key === 'weknora_token') return 'jwt-token'
-        if (key === 'weknora_selected_tenant_id') return '10006'
+        if (key === 'weknora_user') return '{"id":"user"}'
         return null
       },
     },
   })
+  setRequestIdentity('user', 10006)
   globalThis.fetch = ((input: any, init?: RequestInit) => onFetch(String(input), init)) as typeof fetch
   setDefaultProtectedFileAccess(null)
   clearProtectedFileFailureCache()
 
   return () => {
+    setRequestIdentity('', null)
     setDefaultProtectedFileAccess(null)
     clearProtectedFileFailureCache()
     ;(globalThis as any).window = originalWindow

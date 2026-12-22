@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
+	"github.com/Tencent/WeKnora/internal/types"
 )
 
 type fakeMachineOps struct {
@@ -62,6 +63,32 @@ func pendingCleanups(t *testing.T, e *testEnv, ids ...string) []string {
 		}
 	}
 	return out
+}
+
+func TestWorkspaceCleanerDeleteSessionsOnlyReturnsCommittedRows(t *testing.T) {
+	enableUserMode(t)
+	shared, unplaced, skipped := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	e := newEnv(t, fakeConfigs{"cfg-a": "user"}, webSession(shared), webSession(unplaced), webSession(skipped))
+	e.place(t, shared, "cfg-a")
+	e.place(t, skipped, "cfg-a")
+	// 模拟数据库跳过已选中的一行，确认它的共享目录不会进入清理队列。
+	require.NoError(t, e.db.Exec("UPDATE sessions SET description = 'skip' WHERE id = ?", skipped).Error)
+	require.NoError(t, e.db.Exec(`CREATE TRIGGER skip_delete BEFORE UPDATE OF deleted_at ON sessions
+		WHEN OLD.description = 'skip' BEGIN SELECT RAISE(IGNORE); END`).Error)
+	c := NewWorkspaceCleaner(e.svc, nil)
+	handled, deleted, err := c.DeleteSessions(context.Background(), 7, map[string][]string{
+		"u-1": {shared, shared, unplaced, skipped},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{shared: true}, handled)
+	var ids []string
+	for _, row := range deleted {
+		require.Equal(t, types.AuthSourceWeb, row.OwnerAuthSource)
+		require.Equal(t, int64(2), row.Version)
+		ids = append(ids, row.ID)
+	}
+	require.ElementsMatch(t, []string{shared, unplaced}, ids)
+	require.Equal(t, []string{shared}, pendingCleanups(t, e, shared, unplaced, skipped))
 }
 
 func TestReleaseSessionsPersistsIntentAndSkipsSessionMode(t *testing.T) {

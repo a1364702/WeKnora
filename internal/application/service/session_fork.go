@@ -18,6 +18,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
@@ -165,6 +166,7 @@ type forkWithAssignmentStore interface {
 
 // SessionForkService implements the fork decision chain.
 type SessionForkService struct {
+	events      sessionEvents // 分支事务提交后与普通新建共用通知。
 	sessions    forkSessionStore
 	messages    forkMessageStore
 	sandbox     SessionForkSandboxPort
@@ -189,8 +191,10 @@ func NewSessionForkServiceFromRepos(
 	messages interfaces.MessageRepository,
 	sandboxPort SessionForkSandboxPort,
 	activity interfaces.ActivityRegistry,
+	bus *event.EventBus,
 ) *SessionForkService {
 	s := NewSessionForkService(sessions, messages, sandboxPort)
+	s.events = sessionEvents{bus: bus}
 	s.activity = activity
 	return s
 }
@@ -322,6 +326,7 @@ func (s *SessionForkService) Fork(
 		}
 		return nil, fmt.Errorf("session fork: persist forked session: %w", err)
 	}
+	s.events.Created(ctx, newSession)
 	if createdSnapshot {
 		s.clearSnapshotLease(workCtx, bootstrap.SnapshotID)
 	}
@@ -429,12 +434,18 @@ func (s *SessionForkService) forkOnSharedMachine(
 		}
 	}
 	newSession := &types.Session{
-		ID: newID, TenantID: source.TenantID, UserID: source.UserID,
-		OwnerAuthSource: source.OwnerAuthSource,
-		Title:           forkTitle(title, source.Title), Description: source.Description,
-		LastRequestState: source.LastRequestState,
-		SandboxConfigID:  source.SandboxConfigID, SandboxConfigTenantID: source.SandboxConfigTenantID,
-		ParentSessionID: source.ID, ForkedFromMessageID: forkPoint.ID,
+		ID:                    newID,
+		TenantID:              source.TenantID,
+		UserID:                source.UserID,
+		Kind:                  source.Kind,
+		OwnerAuthSource:       source.OwnerAuthSource,
+		Title:                 forkTitle(title, source.Title),
+		Description:           source.Description,
+		LastRequestState:      source.LastRequestState,
+		SandboxConfigID:       source.SandboxConfigID,
+		SandboxConfigTenantID: source.SandboxConfigTenantID,
+		ParentSessionID:       source.ID,
+		ForkedFromMessageID:   forkPoint.ID,
 	}
 	child := s.allocations.ForkAssignment(srcAssign, newID)
 	machine, _ := child.UserMachine()
@@ -459,6 +470,7 @@ func (s *SessionForkService) forkOnSharedMachine(
 		}
 		return nil, fmt.Errorf("session fork: persist forked session: %w", err)
 	}
+	s.events.Created(ctx, newSession)
 	logger.Infof(ctx, "[SessionFork] shared-machine source=%s fork_point=%s new=%s degraded=%v reason=%s",
 		source.ID, forkPoint.ID, newID, reason != "", reason)
 	return &ForkResult{SessionID: newID, Degraded: reason != "", Reason: reason}, nil

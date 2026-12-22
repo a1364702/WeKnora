@@ -26,7 +26,7 @@ export type ResourceRef = Message<"weknora.common.v1.ResourceRef"> & {
   id: string;
 
   /**
-   * 原件提交后的业务版本，仅在同一资源内比较。
+   * 省略或为 0 时通知客户端回查。正数供业务按同一资源的版本去重，负数无效。
    *
    * @generated from field: int64 version = 2;
    */
@@ -54,7 +54,7 @@ export type ResourceChanged = Message<"weknora.common.v1.ResourceChanged"> & {
   resourceType: string;
 
   /**
-   * 原件标识和本次提交的版本，删除时携带删除版本。
+   * 原件标识和可选的提交版本，删除时可携带删除版本。
    *
    * @generated from field: weknora.common.v1.ResourceRef resource = 2;
    */

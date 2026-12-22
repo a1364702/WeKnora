@@ -4,18 +4,23 @@ import {
   pinSession,
   unpinSession,
   updateSession,
+  type SessionSummary,
 } from '@/api/chat'
+import type { Change } from '@/types/change'
 
 export const SESSION_MUTATION_EVENT = 'weknora:session-mutation'
 
 export interface SessionMutationPatch {
+  version?: string
   title?: string
   is_pinned?: boolean
-  pinned_at?: string | null
 }
 
 export interface SessionMutationDetail {
   sessionId: string
+  created?: SessionSummary
+  forked?: boolean
+  remoteDeleted?: boolean
   patch?: SessionMutationPatch
   messagesCleared?: boolean
   removed?: boolean
@@ -35,24 +40,22 @@ function ensureSuccess(response: any): any {
 
 export async function renameSession(
   sessionId: string,
-  title: string,
-  description = '',
+  title: Change<string>,
 ): Promise<any> {
-  const response = ensureSuccess(await updateSession(sessionId, { title, description }))
-  const nextTitle = response.data?.title || title
-  notifySessionMutation({ sessionId, patch: { title: nextTitle } })
-  return response.data
+  try {
+    const { data } = ensureSuccess(await updateSession(sessionId, { title }))
+    notifySessionMutation({ sessionId, patch: { title: data.title, version: data.version } })
+    return data
+  } catch (error: any) {
+    if (error?.status === 409 || error?.$httpStatus === 409) notifySessionMutation({ sessionId })
+    throw error
+  }
 }
 
 export async function setSessionPinned(sessionId: string, pinned: boolean): Promise<void> {
-  const response = ensureSuccess(pinned ? await pinSession(sessionId) : await unpinSession(sessionId))
-  notifySessionMutation({
-    sessionId,
-    patch: {
-      is_pinned: pinned,
-      pinned_at: pinned ? new Date().toISOString() : null,
-    },
-  })
+  const result = ensureSuccess(pinned ? await pinSession(sessionId) : await unpinSession(sessionId))
+  // 置顶时间与排序由列表回查取得，避免本机时钟影响顺序。
+  notifySessionMutation({ sessionId, patch: { is_pinned: result.is_pinned } })
 }
 
 export async function clearSession(sessionId: string): Promise<void> {

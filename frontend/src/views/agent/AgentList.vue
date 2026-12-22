@@ -747,6 +747,8 @@ import { deleteAgent, copyAgent, type CustomAgent } from '@/api/agent'
 import { useChatResourcesStore } from '@/stores/chatResources'
 import { useI18n } from 'vue-i18n'
 import { createSessions } from '@/api/chat/index'
+import { notifySessionMutation } from '@/components/sessionMutations'
+import { isRequestCanceled } from '@/utils/requestContext'
 import { useOrganizationStore } from '@/stores/organization'
 import { setSharedAgentDisabledByMe, listOrganizationSharedAgents } from '@/api/organization'
 import { useSettingsStore } from '@/stores/settings'
@@ -1271,30 +1273,24 @@ async function handleUseSharedAgentInChat(shared: SharedAgentInfo) {
   closeSharedAgentDetail()
   const settingsStore = useSettingsStore()
   const menuStore = useMenuStore()
+  const origin = router.currentRoute.value
   settingsStore.selectAgent(shared.agent.id, String(shared.source_tenant_id))
   try {
     const res = await createSessions({})
     if (res?.data?.id) {
       const sessionId = res.data.id
-      const now = new Date().toISOString()
-      menuStore.updataMenuChildren({
-        title: t('createChat.newSessionTitle'),
-        path: `chat/${sessionId}`,
-        id: sessionId,
-        isMore: false,
-        isNoTitle: true,
-        created_at: now,
-        updated_at: now
-      })
+      notifySessionMutation({ sessionId, created: res.data })
+      if (origin !== router.currentRoute.value) return
       menuStore.changeIsFirstSession(false)
       router.push({
         path: `/platform/chat/${sessionId}`,
         query: { agent_id: shared.agent.id, source_tenant_id: String(shared.source_tenant_id) }
       })
-    } else {
+    } else if (origin === router.currentRoute.value) {
       MessagePlugin.error(t('createChat.messages.createFailed'))
     }
   } catch (e) {
+    if (isRequestCanceled(e) || origin !== router.currentRoute.value) return
     console.error('Create session for shared agent failed', e)
     MessagePlugin.error(t('createChat.messages.createError'))
   }

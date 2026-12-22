@@ -106,6 +106,8 @@ const persistOIDCLoginResponse = async (response: any) => {
     throw new Error(response.message || 'OIDC login failed')
   }
 
+  // OIDC 先取得新令牌，再查询账号；不得沿用上次登录的租户。
+  if (authStore.user) authStore.logout()
   authStore.setToken(response.token)
   if (response.refresh_token) {
     authStore.setRefreshToken(response.refresh_token)

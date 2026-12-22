@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { CanceledError } from 'axios'
+import { isRequestCanceled } from '../utils/requestContext'
 import { computed, ref } from 'vue'
 import { ScriptTarget, transpileModule } from 'typescript'
 import { createEmptyBucket, removeSessionFromBuckets } from './sessionSidebarBuckets'
@@ -40,6 +42,7 @@ function fixture() {
     settle = yes
     reject = no
   })
+  const workspace = new AbortController()
   const context = {
     batchMode: ref(true),
     batchSelectedIds: selected,
@@ -51,7 +54,15 @@ function fixture() {
     total: ref(2),
     route: { params: { chatid: 'A' } },
     router: { push: (path: string) => navigation.push(path) },
-    usemenuStore: { clearMenuArr() {} },
+    authStore: { workspaceContext: { signal: workspace.signal } },
+    isRequestCanceled,
+    activeSessionBucketKey: ref('web'),
+    DEFAULT_SESSION_BUCKET_KEY: 'web',
+    bucketOrder: ref(['web']),
+    bucketRequestToken: 1,
+    createEmptyBucket,
+    probeChannelBucketCounts: async () => {},
+    webSessions: { refresh: async () => {} },
     t: (key: string) => key,
     DialogPlugin: {
       confirm: (options: Confirmation) => {
@@ -76,9 +87,6 @@ function fixture() {
     },
     removeSessionFromBuckets,
     syncMenuStoreFromBuckets() {},
-    getMessageList: async () => {
-      buckets.value.web = { ...buckets.value.web, items: [], total: 0 }
-    },
   }
   const code = transpileModule(
     source.slice(start, end) +
@@ -94,6 +102,7 @@ function fixture() {
   }
   return {
     handlers,
+    workspace,
     batchMode: context.batchMode,
     route: context.route,
     selected,
@@ -110,6 +119,30 @@ function fixture() {
     destroyed: () => destroyed,
   }
 }
+
+test('切换空间后，旧确认框不能提交全部删除', async () => {
+  const f = fixture()
+  f.selected.value = ['A', 'B']
+  f.handlers.handleInlineBatchDelete()
+  f.workspace.abort()
+  await f.confirm().onConfirm()
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.notices, [])
+  assert.equal(f.destroyed(), 1)
+})
+
+test('批量删除被取消时关闭确认框，不提示、不跳转', async () => {
+  const f = fixture()
+  f.handlers.handleInlineBatchDelete()
+  const pending = f.confirm().onConfirm()
+  f.reject(new CanceledError())
+  await pending
+  assert.deepEqual(f.notices, [])
+  assert.deepEqual(f.navigation, [])
+  assert.deepEqual(f.remaining(), ['A', 'B'])
+  assert.equal(f.deleting.value, false)
+  assert.equal(f.destroyed(), 1)
+})
 
 test('batch deletion freezes confirmed IDs and reconciles only those conversations', async () => {
   const f = fixture()

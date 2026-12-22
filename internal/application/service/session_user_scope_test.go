@@ -119,11 +119,11 @@ func TestUpdateSessionIsScopedToCurrentUserAndAllowsNoOp(t *testing.T) {
 	}
 	require.NoError(t, db.Create(aliceSession).Error)
 
-	err := svc.UpdateSession(testSessionScopeContext(1, "bob"), &types.Session{
+	_, err := svc.UpdateSession(testSessionScopeContext(1, "bob"), types.SessionUpdate{
 		ID:          aliceSession.ID,
 		TenantID:    1,
-		Title:       "bob update attempt",
-		Description: "should not be saved",
+		Title:       &types.Change[string]{Old: aliceSession.Title, New: "bob update attempt"},
+		Description: &types.Change[string]{Old: aliceSession.Description, New: "should not be saved"},
 	})
 	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
 
@@ -132,11 +132,11 @@ func TestUpdateSessionIsScopedToCurrentUserAndAllowsNoOp(t *testing.T) {
 	require.Equal(t, aliceSession.Title, unchanged.Title)
 	require.Equal(t, aliceSession.Description, unchanged.Description)
 
-	err = svc.UpdateSession(testSessionScopeContext(1, "alice"), &types.Session{
+	_, err = svc.UpdateSession(testSessionScopeContext(1, "alice"), types.SessionUpdate{
 		ID:          aliceSession.ID,
 		TenantID:    1,
-		Title:       aliceSession.Title,
-		Description: aliceSession.Description,
+		Title:       &types.Change[string]{Old: aliceSession.Title, New: aliceSession.Title},
+		Description: &types.Change[string]{Old: aliceSession.Description, New: aliceSession.Description},
 	})
 	require.NoError(t, err)
 }
@@ -151,11 +151,11 @@ func TestUpdateSessionRejectsPlantedMaintenanceDescription(t *testing.T) {
 	}
 	require.NoError(t, db.Create(aliceSession).Error)
 
-	err := svc.UpdateSession(testSessionScopeContext(1, "alice"), &types.Session{
+	_, err := svc.UpdateSession(testSessionScopeContext(1, "alice"), types.SessionUpdate{
 		ID:          aliceSession.ID,
 		TenantID:    1,
-		Title:       "still mine",
-		Description: types.SkillMaintenanceSessionMarker + "install",
+		Title:       &types.Change[string]{Old: aliceSession.Title, New: "still mine"},
+		Description: &types.Change[string]{Old: "ordinary", New: types.SkillMaintenanceSessionMarker + "install"},
 	})
 	require.NoError(t, err)
 
@@ -177,11 +177,11 @@ func TestUpdateSessionPreservesMaintenanceDescription(t *testing.T) {
 	}
 	require.NoError(t, db.Create(row).Error)
 
-	err := svc.UpdateSession(testSessionScopeContext(1, "alice"), &types.Session{
+	_, err := svc.UpdateSession(testSessionScopeContext(1, "alice"), types.SessionUpdate{
 		ID:          row.ID,
 		TenantID:    1,
-		Title:       "unhide me",
-		Description: "plain chat",
+		Title:       &types.Change[string]{Old: row.Title, New: "unhide me"},
+		Description: &types.Change[string]{Old: marker, New: "plain chat"},
 	})
 	require.NoError(t, err)
 

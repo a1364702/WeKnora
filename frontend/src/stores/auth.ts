@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, onScopeDispose, shallowRef, watch } from 'vue'
 import type { UserInfo, TenantInfo, KnowledgeBaseInfo } from '@/api/auth'
 import { userInfoFromApi } from '@/api/auth'
 import type { TenantInfo as TenantInfoFromAPI } from '@/api/tenant'
@@ -13,7 +13,12 @@ import { useChatResourcesStore } from '@/stores/chatResources'
 import { useEditorResourcesStore } from '@/stores/editorResources'
 import { useOrganizationStore } from '@/stores/organization'
 import { createSequencedRefresh } from '@/stores/sequencedRefresh'
-import { invalidateAuthRefresh } from '@/utils/authRefresh'
+import { authStorageRevision, invalidateAuthRefresh, redirectToLogin } from '@/utils/authRefresh'
+import {
+  readRequestCredentials,
+  setRequestIdentity,
+  type WorkspaceContext,
+} from '@/utils/requestContext'
 import { clearProtectedFileCache } from '@/utils/security'
 
 /** 登出时丢弃 Pinia 内的空间级资源缓存，避免 SPA 重登复用上一账号数据。 */
@@ -43,6 +48,7 @@ export const useAuthStore = defineStore('auth', () => {
   const currentKnowledgeBase = ref<KnowledgeBaseInfo | null>(null)
   const selectedTenantId = ref<number | null>(null)
   const selectedTenantName = ref<string | null>(null)
+  const workspaceContext = shallowRef<WorkspaceContext>()
   const allTenants = ref<TenantInfoFromAPI[]>([])
   // memberships lists every tenant the user can authenticate into,
   // along with their role in each. Populated from /auth/login response.
@@ -190,12 +196,57 @@ export const useAuthStore = defineStore('auth', () => {
     return selectedTenantId.value || (tenant.value?.id ? Number(tenant.value.id) : null)
   })
 
+  const tabTenantKey = 'weknora_tab_tenant'
+
+  // 当前标签页刷新后仍使用原空间。共享存储中的最近选择只供新标签页初始化。
+  const rememberTabTenant = () => {
+    try {
+      if (!isLoggedIn.value || !effectiveTenantId.value) {
+        sessionStorage.removeItem(tabTenantKey)
+        return
+      }
+      sessionStorage.setItem(tabTenantKey, JSON.stringify({
+        userId: currentUserId.value,
+        tenantId: effectiveTenantId.value,
+        name: currentTenantName.value,
+      }))
+    } catch {
+      // 禁用标签页存储时仍保留内存中的选择。
+    }
+  }
+
+  const restoreTabTenant = () => {
+    try {
+      const raw = sessionStorage.getItem(tabTenantKey)
+      if (!raw) return
+      const saved = JSON.parse(raw)
+      if (
+        saved?.userId === currentUserId.value &&
+        Number.isSafeInteger(saved.tenantId) &&
+        saved.tenantId > 0
+      ) {
+        selectedTenantId.value = saved.tenantId
+        selectedTenantName.value = saved.name || null
+        // 共享存储中的租户详情可能由另一页写入，等待本页 /auth/me 校准。
+        if (Number(tenant.value?.id) !== saved.tenantId) tenant.value = null
+      }
+    } catch {
+      // 未保存有效的本页选择，沿用首次登录的空间。
+    }
+  }
+
   // 操作方法
   const setUser = (userData: UserInfo) => {
     const previousId = user.value?.id
-    user.value = userData
+    if (previousId && previousId !== userData.id) {
+      token.value = ''
+      selectedTenantId.value = null
+      selectedTenantName.value = null
+      tenant.value = null
+    }
     // 保存到localStorage
     localStorage.setItem('weknora_user', JSON.stringify(userData))
+    user.value = userData
     if (previousId !== userData.id) {
       reloadUserPreferences()
     }
@@ -212,8 +263,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   const setToken = (tokenValue: string) => {
-    token.value = tokenValue
     localStorage.setItem('weknora_token', tokenValue)
+    token.value = tokenValue
   }
 
   const setRefreshToken = (refreshTokenValue: string) => {
@@ -286,6 +337,8 @@ export const useAuthStore = defineStore('auth', () => {
       localStorage.setItem('weknora_selected_tenant_id', String(tenantId))
       if (tenantName) {
         localStorage.setItem('weknora_selected_tenant_name', tenantName)
+      } else {
+        localStorage.removeItem('weknora_selected_tenant_name')
       }
     } else {
       localStorage.removeItem('weknora_selected_tenant_id')
@@ -575,10 +628,48 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     isLiteMode.value = localStorage.getItem('weknora_lite_mode') === 'true'
+    restoreTabTenant()
   }
 
-  // 初始化时从localStorage恢复状态
+  // 其他标签页换号或退出时，只停止本页的访问，不能清除新账号的凭据。
+  const stopObsoleteLogin = (removed = false) => {
+    if (!isLoggedIn.value || (!removed && readRequestCredentials())) return
+    invalidateAuthRefresh()
+    authMeRequest.invalidate()
+    token.value = ''
+    clearSessionResourceCaches()
+    redirectToLogin()
+  }
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea !== localStorage) return
+    if (!event.key || event.key === 'weknora_user' || event.key === 'weknora_token') {
+      stopObsoleteLogin(!event.newValue)
+    }
+  }
+
+  // 先恢复本页状态，再监听身份变化。
   initFromStorage()
+
+  watch(
+    [isLoggedIn, currentUserId, effectiveTenantId],
+    ([loggedIn, userId, tenantId]) => {
+      workspaceContext.value = setRequestIdentity(loggedIn ? userId : '', tenantId)
+    },
+    { immediate: true, flush: 'sync' },
+  )
+  watch(
+    [isLoggedIn, currentUserId, effectiveTenantId, currentTenantName],
+    rememberTabTenant,
+    { immediate: true, flush: 'sync' },
+  )
+  watch(authStorageRevision, () => stopObsoleteLogin(), { flush: 'sync' })
+
+  if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)
+  onScopeDispose(() => {
+    if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
+    setRequestIdentity('', null)
+  })
 
   return {
     // 状态
@@ -590,6 +681,7 @@ export const useAuthStore = defineStore('auth', () => {
     currentKnowledgeBase,
     selectedTenantId,
     selectedTenantName,
+    workspaceContext,
     allTenants,
     memberships,
     pendingInvitationCount,

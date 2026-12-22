@@ -2,10 +2,30 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  canViewSettings,
+  canManageSettings,
   SETTINGS_MANAGEMENT_SHORTCUT_MIN_ROLE,
   SETTINGS_SECTION_MIN_ROLE,
   SYSTEM_ADMIN_SETTINGS_SECTIONS,
 } from './settingsAccess'
+
+test('成员名册、模型管理和系统管理分别按原角色限制展示', () => {
+  const viewer = {
+    canAccessAllTenants: false,
+    hasRole: (role: string) => role === 'viewer',
+  }
+  const platform = { ...viewer, isSystemAdmin: true }
+  const crossTenant = { ...viewer, canAccessAllTenants: true }
+
+  assert.equal(canViewSettings(viewer, 'members'), true)
+  assert.equal(canManageSettings(viewer, 'members'), false)
+  assert.equal(canManageSettings(platform, 'members'), false)
+  assert.equal(canManageSettings(platform, 'models'), true)
+  assert.equal(canViewSettings(platform, 'system-global'), true)
+  assert.equal(canViewSettings(crossTenant, 'system-global'), false)
+  assert.equal(canManageSettings(crossTenant, 'members'), true)
+  assert.equal(canViewSettings(viewer, 'skills'), false)
+})
 
 test('management shortcuts are stricter than read-only settings pages', () => {
   assert.equal(SETTINGS_SECTION_MIN_ROLE.members, 'viewer')

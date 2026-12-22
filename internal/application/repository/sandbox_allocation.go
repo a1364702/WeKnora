@@ -255,42 +255,26 @@ func (r *sandboxAllocationRepository) RetireSessions(
 func (r *sandboxAllocationRepository) DeleteSessionsRetiring(
 	ctx context.Context, tenantID uint64, idsByOwner map[string][]string, at time.Time,
 ) ([]interfaces.RetiredSession, error) {
-	owners := make(map[string]string)
-	for owner, ids := range idsByOwner {
-		for _, id := range ids {
-			owners[id] = owner
-		}
-	}
-	ids := make([]string, 0, len(owners))
-	for id := range owners {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
 	var retired []interfaces.RetiredSession
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		live := make([]string, 0, len(ids))
-		for _, id := range ids {
-			var found []string
-			q := tx.Model(&types.Session{}).Where("tenant_id = ? AND id = ?", tenantID, id)
-			if owner := owners[id]; owner != "" {
-				q = q.Where("user_id = ?", owner)
-			} else {
-				q = q.Where("user_id IS NULL OR user_id = ''")
-			}
-			if err := forUpdate(q).Pluck("id", &found).Error; err != nil {
-				return err
-			}
-			live = append(live, found...)
+		deleted, err := deleteSessionsTx(tx, tenantID, idsByOwner, at)
+		if err != nil || len(deleted) == 0 {
+			return err
 		}
-		if len(live) == 0 {
-			return nil
+		// RETURNING 不保证顺序；RetireSessionsTx 按传入的非空、唯一 ID 顺序返回。
+		sort.Slice(deleted, func(i, j int) bool { return deleted[i].ID < deleted[j].ID })
+		ids := make([]string, len(deleted))
+		for i, row := range deleted {
+			ids[i] = row.ID
 		}
-		var err error
-		retired, err = RetireSessionsTx(tx, live, at)
+		retired, err = RetireSessionsTx(tx, ids, at)
 		if err != nil {
 			return err
 		}
-		return tx.Where("tenant_id = ? AND id IN ?", tenantID, live).Delete(&types.Session{}).Error
+		for i := range retired {
+			retired[i].Session = deleted[i]
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
