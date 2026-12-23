@@ -16,6 +16,15 @@
 *.swp
 *.swo
 
+# 共享 Windows 联合调试配置，其他 VS Code 文件由本机管理
+!/.vscode/
+/.vscode/*
+!/.vscode/launch.json
+!/.vscode/tasks.json
+!/.vscode/dev.ps1
+!/.vscode/edge.ps1
+!/.vscode/air.windows.toml
+
 # 构建和依赖文件
 node_modules/
 /dist/

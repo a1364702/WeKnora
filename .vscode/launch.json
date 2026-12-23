@@ -1,0 +1,36 @@
+{
+  "version": "0.2.0",
+  "compounds": [
+    {
+      "name": "WeKnora：前后端联合调试",
+      "configurations": ["WeKnora：后端断点", "WeKnora：前端断点"],
+      "preLaunchTask": "WeKnora：后端自动编译",
+      "presentation": { "group": "WeKnora", "order": 1 }
+    }
+  ],
+  "configurations": [
+    {
+      "name": "WeKnora：后端断点",
+      "type": "go",
+      "request": "attach",
+      "mode": "remote",
+      "debugAdapter": "dlv-dap",
+      "host": "127.0.0.1",
+      "port": 23451,
+      "presentation": { "group": "WeKnora", "order": 2 }
+    },
+    {
+      "name": "WeKnora：前端断点",
+      "type": "msedge",
+      "request": "attach",
+      "preLaunchTask": "WeKnora：准备调试浏览器",
+      "address": "127.0.0.1",
+      "port": 9223,
+      "urlFilter": "http://127.0.0.1:5173/*",
+      "timeout": 30000,
+      "webRoot": "${workspaceFolder}/frontend",
+      "sourceMaps": true,
+      "presentation": { "group": "WeKnora", "order": 3 }
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "WeKnora：前端热更新",
+      "type": "process",
+      "command": "pwsh",
+      "args": ["-NoProfile", "-File", "${workspaceFolder}/.vscode/dev.ps1", "web"],
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "reveal": "always" },
+      "problemMatcher": {
+        "pattern": { "regexp": "^(.*):(\\d+):(\\d+): (.+)$", "file": 1, "line": 2, "column": 3, "message": 4 },
+        "background": { "activeOnStart": true, "beginsPattern": "VITE v", "endsPattern": "127\\.0\\.0\\.1:5173" }
+      }
+    },
+    {
+      "label": "WeKnora：后端自动编译",
+      "type": "process",
+      "command": "pwsh",
+      "args": ["-NoProfile", "-File", "${workspaceFolder}/.vscode/dev.ps1", "api"],
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "reveal": "always" },
+      "problemMatcher": {
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": { "regexp": "^(.+\\.go):(\\d+):(\\d+): (.+)$", "file": 1, "line": 2, "column": 3, "message": 4 },
+        "background": { "activeOnStart": true, "beginsPattern": "building\\.\\.\\.", "endsPattern": "Server is running at .*18083" }
+      }
+    },
+    {
+      "label": "WeKnora：准备调试浏览器",
+      "type": "process",
+      "command": "pwsh",
+      "args": ["-NoProfile", "-File", "${workspaceFolder}/.vscode/edge.ps1"],
+      "dependsOn": "WeKnora：前端热更新",
+      "presentation": { "panel": "dedicated", "reveal": "silent" },
+      "problemMatcher": []
+    }
+  ]
+}

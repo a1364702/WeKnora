@@ -1,0 +1,18 @@
+root = "."
+tmp_dir = "tmp/debug"
+
+[build]
+  cmd = "go build -p 6 -tags sqlite_fts5 -gcflags='all=-N -l' -ldflags='-compressdwarf=false -X github.com/Tencent/WeKnora/internal/handler.Edition=lite' -o ./tmp/debug/server.exe ./cmd/server"
+  entrypoint = ["dlv.exe", "exec", "./tmp/debug/server.exe", "--headless", "--listen=127.0.0.1:23451", "--accept-multiclient", "--continue"]
+  include_dir = ["cmd/server", "internal", "config", "migrations"]
+  include_ext = ["go", "yaml", "yml", "sql", "tmpl", "tpl"]
+  exclude_regex = ['_test\.go$']
+  delay = 650
+  stop_on_error = false
+
+[log]
+  main_only = false
+  silent = false
+
+[misc]
+  clean_on_exit = false
