@@ -47,17 +47,29 @@ function Install-GoTools {
     }
 }
 
+# 已停在断点时 HTTP 不会响应，按监听进程和父子关系确认本工作区的调试实例。
+function Test-DebugBackend {
+    $ports = Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort 18083,23451 -ErrorAction SilentlyContinue
+    $api = $ports | Where-Object LocalPort -eq 18083
+    $debug = $ports | Where-Object LocalPort -eq 23451
+    if (!$api -or !$debug) { return $false }
+    $server = Get-Process -Id $api.OwningProcess -ErrorAction SilentlyContinue
+    return $server.Path -eq (Join-Path $root 'tmp\debug\server.exe') -and
+        $server.Parent.Id -eq $debug.OwningProcess -and
+        $server.Parent.Path -eq (Join-Path $root 'tmp\debug\dlv.exe')
+}
+
 # 既可在 VS Code 中启动，也可附加到此工作区已经启动的调试进程。
 $port = if ($Service -eq 'web') { 5173 } else { 18083 }
 $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
 if (!$InstallOnly -and $listeners.Port -contains $port) {
-    $path = if ($Service -eq 'web') { '/@vite/client' } else { '/health' }
-    $reply = Invoke-WebRequest "http://127.0.0.1:${port}$path" -NoProxy -TimeoutSec 5
-    if ($Service -eq 'web' -and $reply.Content -match 'createHotContext') {
-        Write-Host 'Vite ready: http://127.0.0.1:5173/'
-        exit 0
-    }
-    if ($Service -eq 'api' -and $listeners.Port -contains 23451 -and ($reply.Content | ConvertFrom-Json).status -eq 'ok') {
+    if ($Service -eq 'web') {
+        $reply = Invoke-WebRequest 'http://127.0.0.1:5173/@vite/client' -NoProxy -TimeoutSec 5
+        if ($reply.Content -match 'createHotContext') {
+            Write-Host 'Vite ready: http://127.0.0.1:5173/'
+            exit 0
+        }
+    } elseif (Test-DebugBackend) {
         Write-Host 'Server is running at 127.0.0.1:18083'
         exit 0
     }

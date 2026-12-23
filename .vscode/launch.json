@@ -12,6 +12,7 @@
     {
       "name": "WeKnora：后端断点",
       "type": "go",
+      "preLaunchTask": "WeKnora：后端自动编译",
       "request": "attach",
       "mode": "remote",
       "debugAdapter": "dlv-dap",

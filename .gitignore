@@ -22,6 +22,7 @@
 !/.vscode/launch.json
 !/.vscode/tasks.json
 !/.vscode/dev.ps1
+!/.vscode/debug-api.ps1
 !/.vscode/edge.ps1
 !/.vscode/air.windows.toml
 

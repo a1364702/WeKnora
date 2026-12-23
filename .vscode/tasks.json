@@ -23,7 +23,7 @@
       "problemMatcher": {
         "fileLocation": ["relative", "${workspaceFolder}"],
         "pattern": { "regexp": "^(.+\\.go):(\\d+):(\\d+): (.+)$", "file": 1, "line": 2, "column": 3, "message": 4 },
-        "background": { "activeOnStart": true, "beginsPattern": "building\\.\\.\\.", "endsPattern": "Server is running at .*18083" }
+        "background": { "activeOnStart": true, "beginsPattern": "building\\.\\.\\.|重新启动后端", "endsPattern": "Server is running at .*18083" }
       }
     },
     {
