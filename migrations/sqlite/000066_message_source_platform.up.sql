@@ -1,0 +1,1 @@
+ALTER TABLE messages ADD COLUMN source_platform VARCHAR(32) NOT NULL DEFAULT '';

@@ -8,9 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/golang-migrate/migrate/v4"
 	sqlite3migrate "github.com/golang-migrate/migrate/v4/database/sqlite3"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 // versionedSQLiteTables is the set of tables that SQLite migrations must
@@ -72,14 +76,17 @@ var versionedSQLiteColumns = map[string][]string{
 	"users":                 {"is_system_admin"},                                           // 000053
 	"knowledges":            {"pending_subtasks_count", "profile"},                         // 000056, 000101
 	"knowledge_bases":       {"profile_config", "generated_profile"},                       // 000101
-	// 000034/085/097/105/119
-	"messages": {"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state"},
+	"messages": {
+		"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state", // 000034/085/097/105/119
+		"source_platform", // 000151
+	},
 	"sessions": {
 		"kind",
 		"parent_session_id", "forked_from_message_id", "fork_bootstrap", // 000097
-		"sandbox_config_tenant_id", // 000027
-		"host_workspace_dir",       // 000029
-		"owner_auth_source",        // 000046
+		"sandbox_config_tenant_id",              // 000027
+		"host_workspace_dir",                    // 000029
+		"owner_auth_source",                     // 000046
+		"project_id", "version", "title_manual", // 000150
 	},
 	"session_sandbox_assignments": {"released_at", "cleanup_due_at"}, // 000047
 	"tenant_invitations":          {"token", "accepted_count"},       // 000054
@@ -110,7 +117,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 64
+const expectedSQLiteMigrationVersion = 66
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -158,6 +165,32 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 		"SQLite migrations must drop legacy knowledges.tag_id after multi-tag migration")
 }
 
+// 在迁移生成的表上走实际写入路径，确保会话和消息的持久化字段都能落库。
+func TestSQLiteMigrationsPersistSessionMessages(t *testing.T) {
+	chdirAndRestore(t, sqliteRepoRoot(t))
+	path := filepath.Join(t.TempDir(), "chat.db")
+	require.NoError(t, RunMigrationsWithOptions("sqlite3://unused", MigrationOptions{SQLiteDBPath: path}))
+	db, err := gorm.Open(sqlite.New(sqlite.Config{Conn: openSQLiteDB(t, path)}))
+	require.NoError(t, err)
+
+	ctx := t.Context()
+	session, err := repository.NewSessionRepository(db).Create(ctx, &types.Session{TenantID: 1, UserID: "alice"})
+	require.NoError(t, err)
+	messages := repository.NewMessageRepository(db)
+	message, err := messages.CreateMessage(ctx, &types.Message{
+		SessionID:      session.ID,
+		RequestID:      "req-1",
+		Role:           "user",
+		Content:        "你好",
+		SourcePlatform: types.DevicePlatformWeb,
+	})
+	require.NoError(t, err)
+	stored, err := messages.GetMessage(ctx, session.ID, message.ID)
+	require.NoError(t, err)
+	require.Equal(t, types.DevicePlatformWeb, stored.SourcePlatform)
+	require.Equal(t, message.Content, stored.Content)
+}
+
 func TestSQLiteMigrationsUpgradeV4PreservesData(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
 
@@ -175,6 +208,9 @@ func TestSQLiteMigrationsUpgradeV4PreservesData(t *testing.T) {
 	require.Equal(t, 4, versionBefore)
 	require.False(t, dirtyBefore)
 	_, err := db.Exec("INSERT INTO tenants (name, business) VALUES (?, ?)", "upgrade-sentinel", "migration-test")
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO messages (id, request_id, session_id, role, content)
+		VALUES ('msg-1', 'req-1', 'sess-1', 'user', '历史消息')`)
 	require.NoError(t, err)
 	_, err = db.Exec(
 		"INSERT INTO knowledges (id, tenant_id, knowledge_base_id, type, title, source, tag_id) "+
@@ -210,6 +246,12 @@ func TestSQLiteMigrationsUpgradeV4PreservesData(t *testing.T) {
 	var sentinelName string
 	require.NoError(t, db.QueryRow("SELECT name FROM tenants WHERE business = ?", "migration-test").Scan(&sentinelName))
 	require.Equal(t, "upgrade-sentinel", sentinelName)
+
+	var content, platform string
+	require.NoError(t, db.QueryRow("SELECT content, source_platform FROM messages WHERE id = 'msg-1'").
+		Scan(&content, &platform))
+	require.Equal(t, "历史消息", content)
+	require.Empty(t, platform)
 
 	var relationCount int
 	require.NoError(t, db.QueryRow(
