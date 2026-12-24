@@ -65,6 +65,9 @@ func (s *Signal[T]) Emit(ctx context.Context, data T) error {
 
 // EmitAfterCommit 发布数据库提交成功后的业务事件。
 func (s *Signal[T]) EmitAfterCommit(ctx context.Context, data T) {
+	if s == nil {
+		return
+	}
 	e := NewEvent(s.EventType, data)
 	s.bus.EmitAfterCommit(ctx, e)
 }

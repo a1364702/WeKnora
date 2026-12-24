@@ -33,7 +33,7 @@ type messageService struct {
 	modelService   interfaces.ModelService         // Service for model operations (rerank model)
 	suggestionRepo interfaces.MessageSuggestionRepository
 	historyRedis   *redis.Client
-	events         *event.Events
+	events         event.Events
 }
 
 // NewMessageService creates a new message service instance with the required repositories
@@ -45,7 +45,7 @@ func NewMessageService(messageRepo interfaces.MessageRepository,
 	modelService interfaces.ModelService,
 	suggestionRepo interfaces.MessageSuggestionRepository,
 	historyRedis *redis.Client,
-	events *event.Events,
+	events event.Events,
 ) interfaces.MessageService {
 	return &messageService{
 		messageRepo:    messageRepo,
@@ -352,12 +352,15 @@ func (s *messageService) ClearSessionMessages(ctx context.Context, sessionID str
 		return err
 	}
 
-	s.events.Session.Created.Emit(ctx, event.SessionChange{})
 	if s.suggestionRepo != nil {
 		if err := s.suggestionRepo.DeleteBySessionID(ctx, tenantID, sessionID); err != nil {
 			logger.Warnf(ctx, "Failed to delete suggestions for session %s: %v", sessionID, err)
 		}
 	}
+	s.events.Session.MessageCleared.EmitAfterCommit(ctx, event.SessionEventData{
+		SessionId: session.ID,
+		TenantID:  session.TenantID,
+	})
 
 	logger.Infof(ctx, "All messages cleared for session: %s", sessionID)
 	return nil

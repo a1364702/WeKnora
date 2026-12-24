@@ -112,11 +112,15 @@ type Events struct {
 	Session sessionEvents
 }
 
-func NewEvents(bus *EventBus) (*Events, error) {
-	events := &Events{}
+// NewEvents 将事件绑定到同一总线。返回值可直接注入服务，不能用 nil 代替。
+func NewEvents(bus *EventBus) (Events, error) {
+	if bus == nil {
+		return Events{}, fmt.Errorf("event bus is required")
+	}
 
-	if err := bindSignals(bus, events); err != nil {
-		return nil, err
+	var events Events
+	if err := bindSignals(bus, &events); err != nil {
+		return Events{}, err
 	}
 
 	return events, nil

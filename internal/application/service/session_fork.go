@@ -166,7 +166,7 @@ type forkWithAssignmentStore interface {
 
 // SessionForkService implements the fork decision chain.
 type SessionForkService struct {
-	events      sessionEvents // 分支事务提交后与普通新建共用通知。
+	events      event.Events // 分支事务提交后与普通新建共用通知。
 	sessions    forkSessionStore
 	messages    forkMessageStore
 	sandbox     SessionForkSandboxPort
@@ -174,14 +174,15 @@ type SessionForkService struct {
 	activity    interfaces.ActivityRegistry
 }
 
-// NewSessionForkService wires the service. A nil sandbox port makes every fork
-// degrade, which is the correct behaviour for a deployment without sandboxes.
+// NewSessionForkService 使用已绑定的事件发布分支创建通知。
+// 未部署沙箱时可传入 nil sandboxPort，分支仍可降级创建。
 func NewSessionForkService(
 	sessions forkSessionStore,
 	messages forkMessageStore,
 	sandboxPort SessionForkSandboxPort,
+	events event.Events,
 ) *SessionForkService {
-	return &SessionForkService{sessions: sessions, messages: messages, sandbox: sandboxPort}
+	return &SessionForkService{events: events, sessions: sessions, messages: messages, sandbox: sandboxPort}
 }
 
 // NewSessionForkServiceFromRepos is the DI-friendly constructor. The
@@ -191,10 +192,9 @@ func NewSessionForkServiceFromRepos(
 	messages interfaces.MessageRepository,
 	sandboxPort SessionForkSandboxPort,
 	activity interfaces.ActivityRegistry,
-	bus *event.EventBus,
+	events event.Events,
 ) *SessionForkService {
-	s := NewSessionForkService(sessions, messages, sandboxPort)
-	s.events = sessionEvents{bus: bus}
+	s := NewSessionForkService(sessions, messages, sandboxPort, events)
 	s.activity = activity
 	return s
 }
@@ -279,7 +279,14 @@ func (s *SessionForkService) Fork(
 			return nil, fmt.Errorf("session fork: read source allocation: %w", err)
 		}
 		if ok && srcAssign.IsUser() {
-			return s.forkOnSharedMachine(workCtx, source, forkPoint, title, srcAssign)
+			result, err := s.forkOnSharedMachine(workCtx, source, forkPoint, title, srcAssign)
+			if err == nil {
+				s.events.Session.Created.EmitAfterCommit(ctx, event.SessionEventData{
+					SessionId: result.SessionID,
+					TenantID:  source.TenantID,
+				})
+			}
+			return result, err
 		}
 	}
 
@@ -329,6 +336,10 @@ func (s *SessionForkService) Fork(
 	if createdSnapshot {
 		s.clearSnapshotLease(workCtx, bootstrap.SnapshotID)
 	}
+	s.events.Session.Created.EmitAfterCommit(ctx, event.SessionEventData{
+		SessionId: newSession.ID,
+		TenantID:  newSession.TenantID,
+	})
 
 	logger.Infof(ctx,
 		"[SessionFork] source=%s fork_point=%s new=%s messages=%d degraded=%v reason=%s",

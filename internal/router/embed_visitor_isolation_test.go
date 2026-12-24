@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/handler"
 	sessionhandler "github.com/Tencent/WeKnora/internal/handler/session"
 	"github.com/Tencent/WeKnora/internal/mcp"
@@ -145,12 +146,14 @@ func setupEmbedVisitorE2E(t *testing.T) (
 
 	embedSvc := service.NewEmbedChannelService(embedRepo, agentSvc, nil, rdb)
 	webSearchStateSvc := service.NewWebSearchStateService(rdb, nil, nil)
+	events, err := event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
 	sessionSvc := service.NewSessionService(
 		nil, sessionRepo, messageRepo, nil, nil, nil, nil, tenantSvc,
 		nil, nil, webSearchStateSvc, nil, nil, nil, nil, nil, nil, nil,
-		service.HostSandboxManager{}, nil, nil, nil, nil, nil, nil,
+		service.HostSandboxManager{}, nil, nil, nil, nil, nil, events,
 	)
-	messageSvc := service.NewMessageService(messageRepo, sessionRepo, tenantSvc, nil, nil, nil, nil, nil)
+	messageSvc := service.NewMessageService(messageRepo, sessionRepo, tenantSvc, nil, nil, nil, nil, nil, events)
 	mcpSvc := service.NewMCPServiceService(mcpServiceRepo, nil, oauthRepo)
 	oauthMgr := mcp.NewOAuthManager(oauthRepo, mcpServiceRepo, rdb)
 

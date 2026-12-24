@@ -149,7 +149,7 @@ func generateEventID(suffix string) string {
 // (see service.LoadAgentHistory and chat_pipeline history loading) — there is no
 // separate cross-turn cache layer.
 type sessionService struct {
-	events                sessionEvents                          // 会话提交后的应用级通知。
+	events                event.Events                           // 会话提交后的应用级通知。
 	cfg                   *config.Config                         // Application configuration
 	sessionRepo           interfaces.SessionRepository           // Repository for session data
 	messageRepo           interfaces.MessageRepository           // Repository for message data
@@ -217,10 +217,10 @@ func NewSessionService(cfg *config.Config,
 	tenantSkillRepo repository.TenantSkillRepository,
 	busyGate *SessionBusyGate,
 	backgroundWork *BackgroundWork,
-	bus *event.EventBus,
+	events event.Events,
 ) interfaces.SessionService {
 	return &sessionService{
-		events:                sessionEvents{bus: bus},
+		events:                events,
 		cfg:                   cfg,
 		sessionRepo:           sessionRepo,
 		messageRepo:           messageRepo,
@@ -271,7 +271,10 @@ func (s *sessionService) CreateSession(ctx context.Context, session *types.Sessi
 		return nil, err
 	}
 
-	s.events.Created(ctx, createdSession)
+	s.events.Session.Created.EmitAfterCommit(ctx, event.SessionEventData{
+		SessionId: createdSession.ID,
+		TenantID:  createdSession.TenantID,
+	})
 	logger.Infof(ctx, "Session created successfully, ID: %s, tenant ID: %d", createdSession.ID, createdSession.TenantID)
 	return createdSession, nil
 }
@@ -502,7 +505,7 @@ func (s *sessionService) SetSessionPinned(
 		return 0, err
 	}
 	if changed != nil {
-		s.events.Invalidate(ctx, changed, "is_pinned", "pinned_at", "updated_at")
+		s.emitSessionUpdated(ctx, nil, changed, "is_pinned", "pinned_at", "updated_at")
 	}
 	return 1, nil
 }
@@ -533,7 +536,7 @@ func (s *sessionService) UpdateSession(ctx context.Context, update types.Session
 			continue
 		}
 		if len(fields) > 0 {
-			s.events.Updated(ctx, row, append(fields, "updated_at")...)
+			s.emitSessionUpdated(ctx, current, row, append(fields, "updated_at")...)
 		}
 		return row, nil
 	}
@@ -564,7 +567,7 @@ func (s *sessionService) UpdateSessionLastRequestState(
 	if changed == nil {
 		logger.Warnf(ctx, "UpdateSessionLastRequestState: no rows affected for session %s", sessionID)
 	} else {
-		s.events.Invalidate(ctx, changed, "updated_at")
+		s.emitSessionUpdated(ctx, nil, changed, "updated_at")
 	}
 	return nil
 }
@@ -916,7 +919,10 @@ func (s *sessionService) deleteSessionBatch(
 	for _, row := range rows {
 		deleted[row.ID] = true
 		byOwner[row.UserID] = append(byOwner[row.UserID], row.ID)
-		s.events.Deleted(ctx, row)
+		s.events.Session.Deleted.EmitAfterCommit(ctx, event.SessionEventData{
+			SessionId: row.ID,
+			TenantID:  row.TenantID,
+		})
 	}
 	for owner, ids := range byOwner {
 		s.notifyDeletedSessions(ctx, tenantID, owner, ids)
@@ -1199,8 +1205,8 @@ func (s *sessionService) GenerateTitle(ctx context.Context,
 		// 生成期间可能已手动改名或删除，不能把候选标题送入单轮流。
 		return "", nil
 	}
+	s.emitSessionUpdated(ctx, session, updated, "title", "updated_at")
 	session.Title, session.Version, session.UpdatedAt = updated.Title, updated.Version, updated.UpdatedAt
-	s.events.Updated(ctx, updated, "title", "updated_at")
 	return updated.Title, nil
 }
 

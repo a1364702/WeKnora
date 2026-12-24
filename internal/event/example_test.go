@@ -8,6 +8,12 @@ import (
 	"time"
 )
 
+func TestNewEventsRejectsNilBus(t *testing.T) {
+	if _, err := NewEvents(nil); err == nil {
+		t.Fatal("NewEvents accepted a nil bus")
+	}
+}
+
 // Example: Basic usage of event system
 func ExampleEventBus_basic() {
 	ctx := context.Background()

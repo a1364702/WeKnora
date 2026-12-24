@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
 	"github.com/Tencent/WeKnora/internal/sandbox/allocation"
@@ -617,7 +618,9 @@ func newForkFixture(t *testing.T, port SessionForkSandboxPort, messages []*types
 	})
 	msgs := newFakeMessageStore(messages)
 	sessions.origIDsFrom = msgs
-	return NewSessionForkService(sessions, msgs, port), sessions, msgs
+	events, err := event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
+	return NewSessionForkService(sessions, msgs, port, events), sessions, msgs
 }
 
 // hostForkSandboxPort is a fork sandbox that does not version the workspace.
