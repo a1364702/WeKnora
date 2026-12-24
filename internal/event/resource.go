@@ -6,7 +6,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 )
 
-// Resource 记录原件提交后的归属和版本，不能用发起请求的身份代替。
+// Resource 记录原件提交后的归属和版本
 type Resource struct {
 	TenantID uint64
 	OwnerID  string

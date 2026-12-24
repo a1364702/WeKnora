@@ -368,6 +368,8 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// SessionService is passed as parameter to CreateAgentEngine method when creating AgentService
 	logger.Debugf(ctx, "[Container] Registering event bus and agent service...")
 	must(container.Provide(event.NewEventBus))
+	// 强类型业务事件
+	must(container.Provide(event.NewEvents))
 	must(container.Provide(service.NewSessionSandboxPinner))
 	must(container.Provide(func(
 		cfg *config.Config,
@@ -827,14 +829,6 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	logger.Debugf(ctx, "[Container] Registering router and starting task server...")
 	must(container.Provide(realtime.NewNode))
 	must(container.Provide(realtime.NewPublisher))
-	must(container.Invoke(func(
-		bus *event.EventBus,
-		publisher *realtime.Publisher,
-		members interfaces.TenantMemberService,
-		sessions interfaces.SessionRepository,
-	) {
-		realtime.RegisterResourceObserver(bus, publisher, members, service.SessionResourceSource(sessions))
-	}))
 	must(container.Provide(router.NewRouter))
 	if redisAvailable {
 		must(container.Invoke(router.RunAsynqServer))

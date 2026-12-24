@@ -326,7 +326,6 @@ func (s *SessionForkService) Fork(
 		}
 		return nil, fmt.Errorf("session fork: persist forked session: %w", err)
 	}
-	s.events.Created(ctx, newSession)
 	if createdSnapshot {
 		s.clearSnapshotLease(workCtx, bootstrap.SnapshotID)
 	}
@@ -470,7 +469,6 @@ func (s *SessionForkService) forkOnSharedMachine(
 		}
 		return nil, fmt.Errorf("session fork: persist forked session: %w", err)
 	}
-	s.events.Created(ctx, newSession)
 	logger.Infof(ctx, "[SessionFork] shared-machine source=%s fork_point=%s new=%s degraded=%v reason=%s",
 		source.ID, forkPoint.ID, newID, reason != "", reason)
 	return &ForkResult{SessionID: newID, Degraded: reason != "", Reason: reason}, nil

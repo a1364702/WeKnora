@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -32,6 +33,7 @@ type messageService struct {
 	modelService   interfaces.ModelService         // Service for model operations (rerank model)
 	suggestionRepo interfaces.MessageSuggestionRepository
 	historyRedis   *redis.Client
+	events         *event.Events
 }
 
 // NewMessageService creates a new message service instance with the required repositories
@@ -43,6 +45,7 @@ func NewMessageService(messageRepo interfaces.MessageRepository,
 	modelService interfaces.ModelService,
 	suggestionRepo interfaces.MessageSuggestionRepository,
 	historyRedis *redis.Client,
+	events *event.Events,
 ) interfaces.MessageService {
 	return &messageService{
 		messageRepo:    messageRepo,
@@ -53,6 +56,7 @@ func NewMessageService(messageRepo interfaces.MessageRepository,
 		modelService:   modelService,
 		suggestionRepo: suggestionRepo,
 		historyRedis:   historyRedis,
+		events:         events,
 	}
 }
 
@@ -333,7 +337,8 @@ func (s *messageService) ClearSessionMessages(ctx context.Context, sessionID str
 	logger.Infof(ctx, "Start clearing all messages for session: %s", sessionID)
 
 	tenantID := types.MustTenantIDFromContext(ctx)
-	if _, err := s.sessionRepo.Get(ctx, tenantID, sessionUserIDForLookup(ctx), sessionID); err != nil {
+	session, err := s.sessionRepo.Get(ctx, tenantID, sessionUserIDForLookup(ctx), sessionID)
+	if err != nil {
 		logger.Errorf(ctx, "Failed to get session: %v", err)
 		return err
 	}
@@ -346,6 +351,8 @@ func (s *messageService) ClearSessionMessages(ctx context.Context, sessionID str
 		logger.Errorf(ctx, "Failed to delete messages for session %s: %v", sessionID, err)
 		return err
 	}
+
+	s.events.Session.Created.Emit(ctx, event.SessionChange{})
 	if s.suggestionRepo != nil {
 		if err := s.suggestionRepo.DeleteBySessionID(ctx, tenantID, sessionID); err != nil {
 			logger.Warnf(ctx, "Failed to delete suggestions for session %s: %v", sessionID, err)

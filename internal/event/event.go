@@ -108,6 +108,20 @@ type Event struct {
 	RequestID string                 // 请求ID
 }
 
+type Events struct {
+	Session sessionEvents
+}
+
+func NewEvents(bus *EventBus) (*Events, error) {
+	events := &Events{}
+
+	if err := bindSignals(bus, events); err != nil {
+		return nil, err
+	}
+
+	return events, nil
+}
+
 // EventHandler is a function that handles events
 type EventHandler func(ctx context.Context, event Event) error
 
