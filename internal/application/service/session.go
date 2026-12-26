@@ -163,8 +163,7 @@ type sessionService struct {
 	webSearchStateRepo    interfaces.WebSearchStateService       // Service for web search state
 	webSearchProviderRepo interfaces.WebSearchProviderRepository // Repository for web search provider entities
 	kbShareService        interfaces.KBShareService              // Service for KB sharing operations
-	suggestionRepo        interfaces.MessageSuggestionRepository
-	sandboxMgr            sandbox.Manager // Default sandbox backend; used to reclaim per-session MicroVMs on delete
+	sandboxMgr            sandbox.Manager                        // Default sandbox backend; used to reclaim per-session MicroVMs on delete
 	sandboxResolver       sandbox.TenantSandboxResolver
 	sandboxPinner         *SessionSandboxPinner
 	sandboxPolicy         WorkspaceSandboxPolicy
@@ -206,7 +205,6 @@ func NewSessionService(cfg *config.Config,
 	webSearchStateRepo interfaces.WebSearchStateService,
 	webSearchProviderRepo interfaces.WebSearchProviderRepository,
 	kbShareService interfaces.KBShareService,
-	suggestionRepo interfaces.MessageSuggestionRepository,
 	sandboxMgr sandbox.Manager,
 	sandboxResolver sandbox.TenantSandboxResolver,
 	sandboxPinner *SessionSandboxPinner,
@@ -234,7 +232,6 @@ func NewSessionService(cfg *config.Config,
 		webSearchStateRepo:    webSearchStateRepo,
 		webSearchProviderRepo: webSearchProviderRepo,
 		kbShareService:        kbShareService,
-		suggestionRepo:        suggestionRepo,
 		sandboxMgr:            sandboxMgr,
 		sandboxResolver:       sandboxResolver,
 		sandboxPinner:         sandboxPinner,
@@ -271,10 +268,7 @@ func (s *sessionService) CreateSession(ctx context.Context, session *types.Sessi
 		return nil, err
 	}
 
-	s.events.Session.Created.EmitAfterCommit(ctx, event.SessionEventData{
-		SessionId: createdSession.ID,
-		TenantID:  createdSession.TenantID,
-	})
+	s.events.Session.Created.EmitAfterCommit(ctx, sessionEventData(createdSession))
 	logger.Infof(ctx, "Session created successfully, ID: %s, tenant ID: %d", createdSession.ID, createdSession.TenantID)
 	return createdSession, nil
 }
@@ -505,7 +499,7 @@ func (s *sessionService) SetSessionPinned(
 		return 0, err
 	}
 	if changed != nil {
-		s.emitSessionUpdated(ctx, nil, changed, "is_pinned", "pinned_at", "updated_at")
+		s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(changed))
 	}
 	return 1, nil
 }
@@ -536,7 +530,7 @@ func (s *sessionService) UpdateSession(ctx context.Context, update types.Session
 			continue
 		}
 		if len(fields) > 0 {
-			s.emitSessionUpdated(ctx, current, row, append(fields, "updated_at")...)
+			s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(row))
 		}
 		return row, nil
 	}
@@ -567,7 +561,7 @@ func (s *sessionService) UpdateSessionLastRequestState(
 	if changed == nil {
 		logger.Warnf(ctx, "UpdateSessionLastRequestState: no rows affected for session %s", sessionID)
 	} else {
-		s.emitSessionUpdated(ctx, nil, changed, "updated_at")
+		s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(changed))
 	}
 	return nil
 }
@@ -628,12 +622,6 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 	// Cleanup temporary KB stored in Redis for this session
 	if err := s.webSearchStateRepo.DeleteWebSearchTempKBState(ctx, id); err != nil {
 		logger.Warnf(ctx, "Failed to cleanup temporary KB for session %s: %v", id, err)
-	}
-
-	if s.suggestionRepo != nil {
-		if err := s.suggestionRepo.DeleteBySessionID(ctx, tenantID, id); err != nil {
-			logger.Warnf(ctx, "Failed to delete suggestions for session %s: %v", id, err)
-		}
 	}
 
 	if !handled[id] {
@@ -755,13 +743,6 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 	if len(deleted) == 0 {
 		return apperrors.ErrSessionNotFound
 	}
-	if s.suggestionRepo != nil {
-		for id := range deleted {
-			if err := s.suggestionRepo.DeleteBySessionID(ctx, tenantID, id); err != nil {
-				logger.Warnf(ctx, "Failed to delete suggestions for session %s: %v", id, err)
-			}
-		}
-	}
 
 	s.releaseForkSnapshots(ctx, committedSessions(visible, deleted))
 	s.runUserWorkspaceCleanups(ctx, handled)
@@ -842,16 +823,6 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error
 		return err
 	}
 	sessions = committedSessions(sessions, deleted)
-	if s.suggestionRepo != nil {
-		for _, session := range sessions {
-			if session == nil || session.ID == "" {
-				continue
-			}
-			if err := s.suggestionRepo.DeleteBySessionID(ctx, tenantID, session.ID); err != nil {
-				logger.Warnf(ctx, "Failed to delete suggestions for session %s: %v", session.ID, err)
-			}
-		}
-	}
 
 	s.releaseForkSnapshots(ctx, sessions)
 	// One detached goroutine: reclaim empty machines before directory cleanup.
@@ -919,10 +890,7 @@ func (s *sessionService) deleteSessionBatch(
 	for _, row := range rows {
 		deleted[row.ID] = true
 		byOwner[row.UserID] = append(byOwner[row.UserID], row.ID)
-		s.events.Session.Deleted.EmitAfterCommit(ctx, event.SessionEventData{
-			SessionId: row.ID,
-			TenantID:  row.TenantID,
-		})
+		s.events.Session.Deleted.EmitAfterCommit(ctx, sessionEventData(row))
 	}
 	for owner, ids := range byOwner {
 		s.notifyDeletedSessions(ctx, tenantID, owner, ids)
@@ -1205,7 +1173,7 @@ func (s *sessionService) GenerateTitle(ctx context.Context,
 		// 生成期间可能已手动改名或删除，不能把候选标题送入单轮流。
 		return "", nil
 	}
-	s.emitSessionUpdated(ctx, session, updated, "title", "updated_at")
+	s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(updated))
 	session.Title, session.Version, session.UpdatedAt = updated.Title, updated.Version, updated.UpdatedAt
 	return updated.Title, nil
 }

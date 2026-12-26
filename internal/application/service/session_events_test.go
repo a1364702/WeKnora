@@ -49,7 +49,7 @@ func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
 	ctx = context.WithValue(ctx, types.UserIDContextKey, "alice")
 	session, err := svc.CreateSession(ctx, &types.Session{TenantID: 1, UserID: "alice", Title: "Old title", Description: "Unchanged"})
 	require.NoError(t, err)
-	data := event.SessionEventData{SessionId: session.ID, TenantID: session.TenantID}
+	data := event.SessionEventData{SessionID: session.ID, TenantID: session.TenantID, OwnerID: "alice"}
 	require.Len(t, received, 1)
 	require.Equal(t, events.Session.Created.EventType, received[0].Type)
 	require.Equal(t, data, received[0].Data)
@@ -63,11 +63,7 @@ func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, received, 2)
 	require.Equal(t, events.Session.Updated.EventType, received[1].Type)
-	require.Equal(t, event.SessionEventUpdate{
-		SessionEventData: data,
-		ChangedFields:    []string{"title", "updated_at"},
-		UpdateFields:     []types.Change[string]{*update.Title},
-	}, received[1].Data)
+	require.Equal(t, data, received[1].Data)
 	_, err = svc.UpdateSession(ctx, update)
 	require.NoError(t, err)
 	require.Len(t, received, 2)

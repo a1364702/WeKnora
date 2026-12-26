@@ -119,11 +119,13 @@ import (
 // Registers all components, services, repositories and handlers needed by the application
 // Creates a fully configured application container with proper dependency resolution
 // Parameters:
-//   - container: Base dig container to add dependencies to
+//   - base: Base dig container to add dependencies to
 //
 // Returns:
 //   - Configured container with all application dependencies registered
-func BuildContainer(container *dig.Container) *dig.Container {
+func BuildContainer(base *dig.Container) *dig.Container {
+	container := &appContainer{Container: base}
+
 	// Deployment-level model catalog overlay (config/models.json, optional).
 	// Register providers explicitly, then validate and publish one catalog generation.
 	if err := modelruntime.Initialize(config.ConfigDir()); err != nil {
@@ -555,24 +557,28 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		must(container.Invoke(registerLiteModelConcurrencyLimiter))
 	}
 	must(container.Provide(service.NewTemporaryDocumentService))
-	must(container.Invoke(startTemporaryDocumentCleanup))
-
-	// Chat pipeline components for processing chat requests
-	logger.Debugf(ctx, "[Container] Registering chat pipeline plugins...")
-
-	// Data source sync framework
-	logger.Debugf(ctx, "[Container] Registering data source sync framework...")
+	must(container.Provide(chatpipeline.NewEventManager))
 	must(container.Provide(initConnectorRegistry))
 	must(container.Provide(datasource.NewScheduler))
 	must(container.Provide(service.NewDataSourceService))
+	must(container.Provide(service.NewHousekeepingService))
+	must(container.Provide(service.NewDocumentProgressService))
+
+	// 各业务服务就绪后先绑定事件，随后启动后台任务和 HTTP 入口。
+	must(container.bindEvents())
+	must(container.Invoke(startTemporaryDocumentCleanup))
+
+	// Data source sync framework
+	logger.Debugf(ctx, "[Container] Registering data source sync framework...")
 	must(container.Invoke(startDataSourceScheduler))
 	logger.Debugf(ctx, "[Container] Data source sync framework registered")
 	must(container.Invoke(startAuditLogRetention))
 	logger.Debugf(ctx, "[Container] Audit log retention runner registered")
-	must(container.Provide(service.NewHousekeepingService))
 	must(container.Invoke(startHousekeepingService))
 	logger.Debugf(ctx, "[Container] Knowledge housekeeping runner registered")
-	must(container.Provide(chatpipeline.NewEventManager))
+
+	// Chat pipeline components for processing chat requests
+	logger.Debugf(ctx, "[Container] Registering chat pipeline plugins...")
 	must(container.Invoke(chatpipeline.NewPluginSearch))
 	must(container.Invoke(chatpipeline.NewPluginRerank))
 	must(container.Invoke(chatpipeline.NewPluginWebFetch))
@@ -715,7 +721,6 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewEvaluationHandler))
 	must(container.Provide(handler.NewInitializationHandler))
 	must(container.Provide(handler.NewAuthHandler))
-	must(container.Provide(service.NewDocumentProgressService))
 	must(container.Provide(handler.NewSystemHandler))
 	// Dig resolves exact types; adapt the registered service to the handler's
 	// narrower SharedAgentLookup interface at the composition boundary.
@@ -858,7 +863,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	}))
 
 	logger.Infof(ctx, "[Container] Container initialization completed successfully")
-	return container
+	return base
 }
 
 // registerChatLocalImageResolver wires the chat package's LocalImageResolver

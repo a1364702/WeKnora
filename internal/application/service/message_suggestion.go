@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/searchutil"
@@ -50,6 +51,7 @@ type messageSuggestionService struct {
 	messageService     interfaces.MessageService
 	modelService       interfaces.ModelService
 	customAgentService interfaces.CustomAgentService
+	events             event.Events
 }
 
 func NewMessageSuggestionService(
@@ -57,12 +59,14 @@ func NewMessageSuggestionService(
 	messageService interfaces.MessageService,
 	modelService interfaces.ModelService,
 	customAgentService interfaces.CustomAgentService,
+	events event.Events,
 ) interfaces.MessageSuggestionService {
 	return &messageSuggestionService{
 		repo:               repo,
 		messageService:     messageService,
 		modelService:       modelService,
 		customAgentService: customAgentService,
+		events:             events,
 	}
 }
 

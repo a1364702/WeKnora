@@ -281,10 +281,9 @@ func (s *SessionForkService) Fork(
 		if ok && srcAssign.IsUser() {
 			result, err := s.forkOnSharedMachine(workCtx, source, forkPoint, title, srcAssign)
 			if err == nil {
-				s.events.Session.Created.EmitAfterCommit(ctx, event.SessionEventData{
-					SessionId: result.SessionID,
-					TenantID:  source.TenantID,
-				})
+				data := sessionEventData(source)
+				data.SessionID = result.SessionID
+				s.events.Session.Created.EmitAfterCommit(ctx, data)
 			}
 			return result, err
 		}
@@ -336,10 +335,7 @@ func (s *SessionForkService) Fork(
 	if createdSnapshot {
 		s.clearSnapshotLease(workCtx, bootstrap.SnapshotID)
 	}
-	s.events.Session.Created.EmitAfterCommit(ctx, event.SessionEventData{
-		SessionId: newSession.ID,
-		TenantID:  newSession.TenantID,
-	})
+	s.events.Session.Created.EmitAfterCommit(ctx, sessionEventData(newSession))
 
 	logger.Infof(ctx,
 		"[SessionFork] source=%s fork_point=%s new=%s messages=%d degraded=%v reason=%s",

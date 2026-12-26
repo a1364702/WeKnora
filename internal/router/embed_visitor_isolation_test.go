@@ -150,7 +150,7 @@ func setupEmbedVisitorE2E(t *testing.T) (
 	require.NoError(t, err)
 	sessionSvc := service.NewSessionService(
 		nil, sessionRepo, messageRepo, nil, nil, nil, nil, tenantSvc,
-		nil, nil, webSearchStateSvc, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, webSearchStateSvc, nil, nil, nil, nil, nil, nil,
 		service.HostSandboxManager{}, nil, nil, nil, nil, nil, events,
 	)
 	messageSvc := service.NewMessageService(messageRepo, sessionRepo, tenantSvc, nil, nil, nil, nil, nil, events)

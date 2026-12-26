@@ -352,15 +352,7 @@ func (s *messageService) ClearSessionMessages(ctx context.Context, sessionID str
 		return err
 	}
 
-	if s.suggestionRepo != nil {
-		if err := s.suggestionRepo.DeleteBySessionID(ctx, tenantID, sessionID); err != nil {
-			logger.Warnf(ctx, "Failed to delete suggestions for session %s: %v", sessionID, err)
-		}
-	}
-	s.events.Session.MessageCleared.EmitAfterCommit(ctx, event.SessionEventData{
-		SessionId: session.ID,
-		TenantID:  session.TenantID,
-	})
+	s.events.Session.MessageCleared.EmitAfterCommit(ctx, sessionEventData(session))
 
 	logger.Infof(ctx, "All messages cleared for session: %s", sessionID)
 	return nil
