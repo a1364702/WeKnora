@@ -1,95 +1,65 @@
 # 06.S02 同步协议设计
 
-v1.1 · 2026-12-17 · 目标协议，待实现 · [总目录](../../../README.md) · [施工单](../01-multi-platform-sync.md) · [存储](03-storage.md) · [订阅服务](04-server.md) · [客户端](05-client.md)
+v1.2 · 2026-12-26 · 公共连接协议 · [总目录](../../../README.md) · [施工单](../01-multi-platform-sync.md) · [选型依据](../../../../../../.agents/notes/implemented/architecture/2026-12-18-centrifuge-resource-notifications.md) · [服务端](04-server.md) · [客户端](05-client.md)
 
-## 一条公共连接，三个服务端范围
+## 账号连接
 
-每个客户端实例登录后建立账号 SSE。账号变化自动送达；空间页打开时登记关注；高频资源详情按需观察。普通业务模块在本地 `on` 注册，服务端不维护模块清单。1A 只需账号连接和本人普通网页会话。以下接口以 `/api/v1` 为前缀，新增接口均为设计提案。
+当前公共通道是 Centrifuge 的 Protobuf WebSocket，不是账号 SSE。现有单轮聊天 SSE 和 `ContinueStream` 保留。以下路径相对于部署前缀。
 
-```http
-GET /api/v1/sync/events HTTP/1.1
-Authorization: Bearer <token>
-Accept: text/event-stream
+| 环节 | 现行约定 |
+| --- | --- |
+| 入口 | 顶层同源网页连接 `ws(s)://<同源服务>/api/v1/realtime/connect`，反向代理须支持 WebSocket 升级。使用 Centrifuge SDK，不直接发送业务 JSON。 |
+| 身份 | SDK `setToken` 设置首帧 JWT，不能拼到 URL。`Connect.data` 可带当前租户 ID 的十进制 UTF-8 字节，不是用户 ID 或频道列表。 |
+| 频道 | 服务端核实账号和令牌后分配 `account:<userID>`。指定租户时另查有效成员和 Viewer 权限，通过才分配 `account:<userID>:tenant:<tenantID>`；无权则拒绝连接。 |
+| 就绪 | SDK `connected` 触发本地 `setReady(true)`；`connecting`、`disconnected` 令本轮信号失效。不是服务端另发 `ready` 业务帧。切换账号或租户时重建连接。 |
+| 恢复 | 列表可在建连前按权限读取。首次连接及重连成功后再查当前页范围，处理初始化期间到达的通知。不按事件游标补收。 |
 
-HTTP/1.1 200 OK
-Content-Type: text/event-stream
-Cache-Control: no-cache
-X-Accel-Buffering: no
+实现入口：[路由](../../../../../../internal/router/router.go)、[认证](../../../../../../internal/realtime/auth.go)、[网页连接](../../../../../../frontend/src/composables/useRealtime.ts)。
 
-event: ready
-data: {"connection_id":"c7"}
+## 事件信封
 
+Centrifuge `publication.data` 是序列化的 [weknora.realtime.v1.Event](../../../../../../proto/weknora/realtime/v1/event.proto)。`event_id` 由发布器生成，供客户端短期去重；`occurred_at` 是时间戳，不决定新旧；`payload` 是 `google.protobuf.Any`，按 `type_url` 中的完整消息名分发。未知或损坏的消息不阻塞后续投递。
+
+列表监听的是 [weknora.common.v1.ResourceChanged](../../../../../../proto/weknora/common/v1/resource.proto)。以下是解包后的 Protobuf 文本示例，不是 WebSocket 上的文本帧，也不代表生产环境已发出该通知。
+
+```protobuf
+resource_type: "session"
+resource { id: "s7" version: 2 }
+action: RESOURCE_ACTION_UPDATED
+changed_fields: "title"
 ```
 
-服务器从认证上下文取得账号，登记在线连接后发 `ready`。`connection_id` 仅在本次连接内有效，不能凭它取得身份或资源权限。断开释放连接与关注。心跳采用 `: ping` 注释。重连取得新连接编号。
+| 字段 | 语义 |
+| --- | --- |
+| `resource_type`、`resource.id` | 共同定位原件。会话只通知当前租户内有权的本人，不发送标题、正文或内部授权信息。 |
+| `resource.version` | Protobuf `int64`。正数仅在比本地版本新时触发回查；省略或 `0` 表示不比较版本、直接回查；负数无效。HTTP 会话 `version` 为十进制字符串，前端用 `BigInt` 比较。 |
+| `action` | `RESOURCE_ACTION_CREATED`、`RESOURCE_ACTION_UPDATED` 或 `RESOURCE_ACTION_DELETED`。删除后拦截该 ID 的迟到回执和分页行。 |
+| `changed_fields` | 可选的公开字段名，不传新旧值；为空表示完整刷新。当前会话内部信号没有此字段，列表不依赖它做局部补丁。 |
 
 ## 首个模块：本人网页会话
+
+本地 `session.created` 等是[进程内事件](../../../04-framework/02-event.md)，不是前端监听的消息名。以下为 [S04 会话适配](04-server.md)的验收时序，回执与通知到达顺序不固定。
 
 ```mermaid
 sequenceDiagram
     participant B as 浏览器 B
-    participant S as 同步服务
+    participant R as 实时服务
     participant Q as 会话服务
-    B->>B: 注册本地处理函数，开启暂存
-    B->>S: GET /sync/events
-    S-->>B: ready
-    B->>Q: GET /sessions?source=web
-    Q-->>S: 另一端创建会话并提交
-    S-->>B: session.created，先暂存
-    Q-->>B: 返回当前可见首页
-    B->>B: 安装首页，再处理暂存变化
-    B->>Q: 按需读取会话摘要
-    Q-->>B: 已生成标题的最新行
-    B->>B: 按 ID 和版本合并一次
+    B->>B: 注册 useResourceSync
+    B->>R: WebSocket 建连并认证
+    R-->>B: SDK connected
+    B->>Q: GET /api/v1/sessions?source=web&page=1&page_size=30
+    Q->>R: 另一端创建提交，适配并核权（待接入）
+    R-->>B: ResourceChanged，等待初始化结束
+    Q-->>B: 当前可见行与总数
+    B->>B: 判断 ID 和版本
+    B->>Q: 必要时回查已加载页
 ```
 
-复用 `GET /sessions?source=web&page=1&page_size=30` 的分页外形。同步视图明确限定本人、有效访问范围、`kind` 为空的普通网页会话。建议增加可选 `view=mine`，供列表、计数和 `GET /sessions/:id?view=mine` 回查共用严格条件与摘要字段；旧接口原有访问行为保持。示例省略无关字段。
+[创建请求防重](06-create.md)尚待实施。`event_id`、会话 ID、创建请求号分别用于通知去重、列表合并和写入防重，不能互相替代。[修改冲突](07-list.md)比较用户编辑的字段，不以接收通知的顺序决定谁覆盖谁。
 
-```json
-{"success":true,"data":[{"id":"s7","title":"周末计划","version":"2","is_pinned":false,"updated_at":"2026-12-17T08:00:00Z"}],"total":1,"page":1,"page_size":30}
-```
+## 后续范围（未实施）
 
-创建用稳定的 `client_request_id`，同一意图重试返回原结果，见[创建与自动标题](06-create.md)。`version` 和段内序号用十进制字符串，按整数比较。`schema_version` 是格式编号。分页参数只用于查询历史。
-
-```text
-event: session.created
-data: {"event_id":"e1","type":"session.created","schema_version":1,"occurred_at":"2026-12-17T08:00:00Z","subject":{"type":"session","id":"s7","version":"1"},"data":{}}
-
-event: session.updated
-data: {"event_id":"e2","type":"session.updated","schema_version":1,"occurred_at":"2026-12-17T08:00:05Z","subject":{"type":"session","id":"s7","version":"2"},"data":{"changed_fields":["title"]}}
-
-```
-
-业务帧的 `event` 与 `type` 一致。`event_id` 只用于短期去重，`subject.version` 决定新旧。`session.deleted` 使用更高版本和空 `data`。轻量通知不传标题、正文或内部权限信息。客户端以查询结果为准，确认移除时保留必要的删除版本防止旧响应恢复数据。
-
-## 空间与资源登记
-
-共享空间接入时，客户端合并仍在使用的关注，向当前连接提交完整集合。例：正在看 `w2`、`w3`，并观察从 `w2` 打开的 `d1`。同一窗口的多个观察者共用一次登记。
-
-```http
-PUT /api/v1/sync/connections/c7/subscriptions HTTP/1.1
-Authorization: Bearer <token>
-Content-Type: application/json
-
-{"revision":3,"workspaces":["w2","w3"],"resources":[{"type":"document","id":"d1","workspace_id":"w2"}]}
-
-HTTP/1.1 200 OK
-Content-Type: application/json
-
-{"success":true,"data":{"revision":3}}
-```
-
-服务端校验连接归属、成员资格和每项资源的访问依据。整组校验后替换，成功回执表示关注已生效，再初始化新视图。空集合只释放额外关注。`revision` 由客户端在一条连接内递增，同版同参重试返回成功，旧版或同版异参返回 409。多实例部署将控制请求送到持有该连接的实例。1C 会话详情独立开流，见[消息](08-messages.md)，同一高频内容只走一条路径。
-
-## 权限变化与异常
-
-邀请、成员变化和授权失效通过账号范围触达，包含刚失去访问权的在线账号。可用 `event: access.changed` 配合 `data: {}` 提醒重新核对可见范围；这是控制帧，不暴露原件 ID。先停用受影响的缓存，再重查当前权限，仍有其他授权的入口独立恢复。
-
-| 情况 | 客户端动作 |
-| --- | --- |
-| 401、403 | 登录失效按现有流程续期并核对账号；失权立即清理相关关注与缓存，拒绝旧响应。 |
-| 登记返回 404、409 | 连接已失效则重建；关注版本冲突时以当前窗口最新集合重新登记。 |
-| 资源回查 404、错误格式、暂存溢出 | 隐藏不可访问项，按权限重新初始化对应模块。查询失败不伪造删除。 |
-| 断线、重启、页面恢复 | 重新核权，恢复连接与仍需关注的范围，重新获取在用模块当前数据。其他模块下次使用再加载。 |
-
-用同一资源在两个空间共享、同一连接命中多条路径、离线期间创建又删除、撤权后旧查询返回等场景验证。详见[恢复](10-recovery.md)。
+- 旧稿的 `GET /api/v1/sync/events` 和 `PUT /api/v1/sync/connections/:id/subscriptions` 不是现行路由。多空间及资源关注仍需明确登记协议：同一窗口共用观察，校验连接归属与权限，拒绝过期登记，断线后恢复仍需的范围。
+- 权限失效应先隐藏旧内容、取消在途查询，再按剩余授权重查。`AccessChanged` 已有空消息定义，不代表撤权通知已接入。失权提示不得披露原件 ID。
+- 1C 的[消息快照和详情流](08-messages.md)仍为提案。高频内容只走一条观察路径，不把现有列表事件当作消息正文或运行片段。故障验证见 [S10](10-recovery.md)。

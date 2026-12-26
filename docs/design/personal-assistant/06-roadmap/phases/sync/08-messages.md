@@ -2,6 +2,8 @@
 
 v1.1 · 1C 目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [协议](02-protocol.md) · [客户端](05-client.md) · [流式运行](09-streaming.md)
 
+`messages.source_platform` 已有模型和迁移，尚未确认各发送入口完整写入。现有聊天 SSE 与续流不等于跨端消息同步。下文的详情流、快照和运行接口均为 1C 提案，独立于 [S02 账号 WebSocket](02-protocol.md)。
+
 ## 打开会话先观察，再取当前消息
 
 1A、1B 的账号连接只通知会话引用。1C 在 `internal/router/routes_chat.go` 的 `RegisterSessionRoutes` 下增加 `GET /:id/snapshot`、`GET /:id/events` 和 `POST /:session_id/runs`。沿用对应 HTTP 方法现有的 Gin 参数名。读接口检查 Viewer、有效成员资格和本人普通网页会话归属。发送另查写入权限、智能体及附件使用权。消息 ID 必须属于本会话。
@@ -38,7 +40,7 @@ sequenceDiagram
 
 ## 按写入、读取、合并的顺序接入
 
-1. `internal/handler/session/qa.go` 的 `persistTurnMessages` 目前分开创建用户行和助手行。移到会话服务同一事务，和[运行](09-streaming.md)一起提交。成功后按用户、助手顺序发送两帧 `message.created`。沿用[事件信封](02-protocol.md)，`subject` 指向消息和版本，`data.message` 带当前可见的完整行。
+1. `internal/handler/session/qa.go` 的 `persistTurnMessages` 目前分开创建用户行和助手行。移到会话服务同一事务，和[运行](09-streaming.md)一起提交。成功后按用户、助手顺序发送两帧 `message.created`。详情提案中 `subject` 指向消息和版本，`data.message` 带当前可见的完整行；这些不是账号通道 `ResourceChanged` 的字段。
 2. 在 `internal/application/repository/message.go` 复用 `ListMessagesBySessionBeforeCursor` 的查询条件。用同一读事务查消息、产物和会话进度，按 `created_at DESC,id DESC` 取最近 30 条，反转后返回。页令牌仅用于历史翻页，绑定主体、访问范围、会话和最早一行的时间与 ID。
 3. `frontend/src/views/chat/index.vue` 在详情流 `ready` 后查询快照，暂存查询期间的变化。待发送行按会话和请求键匹配正式用户行，回执只补 ID 对应关系。`messagesList` 按消息 ID 合并，更高版本整行替换，最终全文覆盖临时片段。翻页前记住首个可见 ID 和偏移，插入后恢复。
 4. 单删、清空和回退在事务内更新受影响行的版本，提交后发布 `message.updated`，用更高版本及 `data.removed=true` 表示移除，不附正文。收到后清掉对应片段并记删除版本。重连后重读当前快照，旧页失效。会话整体删除走[列表变更](07-list.md)。

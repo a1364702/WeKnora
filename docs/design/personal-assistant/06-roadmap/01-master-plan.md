@@ -1,6 +1,8 @@
 # 06.01 总体开发顺序
 
-v1.0 · 实施计划 · [总目录](../README.md) · [依赖图](02-dependencies.md) · [里程碑](03-milestones.md)
+v1.1 · 2026-12-26 · 实施计划 · [总目录](../README.md) · [依赖图](02-dependencies.md) · [里程碑](03-milestones.md)
+
+当前实施 [P01 多端同步](phases/01-multi-platform-sync.md)。1A、1B 已有并行开发的代码，验收仍从 M0 开始。P02 的开工条件是双端能接续一次回复，断线后能补齐消息；仅完成列表同步还不够。
 
 ## 第一版先解决哪一天的问题
 

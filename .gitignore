@@ -5,6 +5,12 @@
 !.gitignore
 !.github/
 
+# 只共享仓库级决策和工作流程，不收录其他本地 Agent 状态
+!/.agents/
+/.agents/*
+!/.agents/notes/
+!/.agents/skills/
+
 # 敏感文件
 *.pem
 *_key

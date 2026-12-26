@@ -43,6 +43,7 @@ help:
 	@echo "  deps              安装依赖"
 	@echo "  docs              生成 Swagger API 文档"
 	@echo "  docs-check        校验 Swagger API 文档是否与代码注解同步"
+	@echo "  notes-check       校验决策笔记、归档与设计文档链接"
 	@echo "  install-swagger   安装 swag 工具"
 	@echo ""
 	@echo "模型厂商目录:"
@@ -266,6 +267,13 @@ docs:
 
 docs-check:
 	go test ./docs/...
+
+.PHONY: notes-check
+NOTES_PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
+notes-check:
+	$(NOTES_PYTHON) -B scripts/verify_agent_notes.py
+	$(NOTES_PYTHON) -B -m unittest discover -s scripts -p test_verify_agent_notes.py
+	$(NOTES_PYTHON) -B -m unittest discover -s scripts -p test_assistant_kb_links.py
 
 # Install swagger tool
 install-swagger:

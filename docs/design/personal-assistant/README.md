@@ -1,10 +1,10 @@
 # 00.00 个人超级助理设计总目录
 
-v1.1 · 2026-12-17 · 设计与实施指引 · [回到产品总纲](../personal-super-assistant.md)
+v1.2 · 2026-12-26 · 设计与实施指引 · [回到产品总纲](../personal-super-assistant.md)
 
 以 WeKnora 为基础，让人换设备后能继续做同一件事，让日常工作留下有出处、可纠正、能带走的个人积累。所有资料归账号，个人空间展示本人资产，共享空间按权限组织同一份原件。本文是设计目录，实施进度见[里程碑](06-roadmap/03-milestones.md)。
 
-**第一项工程：先设计公共在线同步框架，再接入会话。** 每个客户端登录后自动接收账号变化，打开共享空间时登记关注，高频详情按需观察。普通模块在本地监听事件。重新联网后，当前模块按最新权限重新初始化，其他模块打开时再加载。
+多端同步从[施工进度与下一步](06-roadmap/phases/01-multi-platform-sync.md)开始。区分[进程内业务事件](04-framework/02-event.md)和[发给客户端的在线通知](06-roadmap/phases/sync/02-protocol.md)。
 
 ## 选一条阅读路径
 
@@ -12,7 +12,7 @@ v1.1 · 2026-12-17 · 设计与实施指引 · [回到产品总纲](../personal-
 | --- | --- |
 | 看懂整个系统 | [用户旅程](01-product/02-user-scenarios.md) → [系统架构图](02-architecture/01-overview.md) → [对象关系](02-architecture/02-domain-model.md) → [现有能力与缺口](02-architecture/07-weknora-gap-analysis.md) |
 | 了解谁能修改同一份资料 | [账号与空间](08-decisions/002-workspace-ownership.md) → [资源授权](03-business/03-resource-sharing.md) → [权限判断](04-framework/09-permission.md) |
-| 开始第一笔开发 | [同步决策](08-decisions/004-sync-strategy.md) → [公共框架](04-framework/03-sync.md) → [施工单](06-roadmap/phases/01-multi-platform-sync.md) → [现有链路](06-roadmap/phases/sync/01-current.md) → [协议](06-roadmap/phases/sync/02-protocol.md) → [存储边界](06-roadmap/phases/sync/03-storage.md) |
+| 继续多端同步开发 | [同步决策](08-decisions/004-sync-strategy.md) → [公共框架](04-framework/03-sync.md) → [施工单](06-roadmap/phases/01-multi-platform-sync.md) → [现有链路](06-roadmap/phases/sync/01-current.md) → [协议](06-roadmap/phases/sync/02-protocol.md) → [存储边界](06-roadmap/phases/sync/03-storage.md) |
 | 理解一篇收藏如何产生价值 | [端到端时序](02-architecture/04-data-flow.md) → [自动关联](03-business/09-context.md) → [当时为什么这样选](03-business/13-decision.md) → [新证据如何提醒](03-business/16-watch.md) |
 | 把个人技能给两个团队用 | [资源归属](03-business/03-resource-sharing.md) → [技能发布](03-business/18-skill.md) → [运行与审批](03-business/19-execution.md) → [撤销演练](06-roadmap/phases/10-sharing.md) |
 
@@ -82,6 +82,8 @@ flowchart LR
 [01 WeKnora](07-research/weknora.md) · [02 Home Assistant](07-research/home-assistant.md) · [03 MineContext](07-research/minecontext.md) · [04 OpenJarvis](07-research/openjarvis.md) · [05 Hermes Agent](07-research/hermes-agent.md) · [06 OpenClaw](07-research/06-openclaw.md) · [07 QwenPaw](07-research/07-qwenpaw.md) · [08 Hindsight](07-research/08-hindsight.md) · [09 Graphiti](07-research/09-graphiti.md) · [10 Karakeep](07-research/10-karakeep.md)
 
 ## 08 架构决策
+
+以下四份为初始设计基线。后续决策按 [Agent Notes](../../../.agents/notes/README.md) 增量维护，按主题搜索，不在本目录继续编号。现行接口以对应工程分册、施工单和实现为准。
 
 [01 选择 WeKnora](08-decisions/001-choose-weknora.md) · [02 空间与所有权](08-decisions/002-workspace-ownership.md) · [03 模块化单体](08-decisions/003-modular-monolith.md) · [04 同步策略](08-decisions/004-sync-strategy.md)
 

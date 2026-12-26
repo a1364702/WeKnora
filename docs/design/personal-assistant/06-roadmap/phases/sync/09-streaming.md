@@ -34,7 +34,7 @@ flowchart TD
 
 ## 让两端拼出相同的回答
 
-在 `internal/handler/session/agent_stream_handler.go` 的 `handleFinalAnswer` 和快答输出处，把同段连续文字合成小批，更新运行快照中的内容和末序号后再发送。遇到工具、确认或结束先提交缓冲文字。账号公共连接只发 `run.queued/started/waiting/finished` 摘要。会话详情流就绪后先查快照，重连时按当前状态初始化。以下会话帧的 `data` 使用 `AnswerDelta` 类型。
+在 `internal/handler/session/agent_stream_handler.go` 的 `handleFinalAnswer` 和快答输出处，把同段连续文字合成小批，更新运行快照中的内容和末序号后再发送。遇到工具、确认或结束先提交缓冲文字。账号公共连接拟只发运行状态摘要，具体消息类型待定义。会话详情流就绪后先查快照，重连时按当前状态初始化。以下 `AnswerDelta` 是 1C 独立详情 SSE 的提案示例，不是账号 WebSocket 帧。
 
 ```text
 event: answer.delta

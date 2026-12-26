@@ -1,51 +1,41 @@
 # 06.S07 会话列表变更
 
-v1.0 · 状态：1B 目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [创建与自动标题](06-create.md) · [客户端](05-client.md) · [断线恢复](10-recovery.md)
+v1.1 · 2026-12-26 · 1B 部分实现，双端待验收 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [创建与自动标题](06-create.md) · [客户端](05-client.md) · [断线恢复](10-recovery.md)
 
-## 让各写入口在提交后发布变化
+## 写入冲突与同步版本分开处理
 
-1A 跑通后，沿用 `internal/router/routes_chat.go` 和 `internal/handler/session/handler.go`。服务层从上下文取空间、主体，沿用 `loadSessionForManage` 或对应操作的校验。写入时按实际归属、未删除条件复查，返回事件还须满足普通网页列表权限。下表路径均以 `/api/v1/sessions` 开头。
+网页改名提交 `PUT /api/v1/sessions/s7`，只传本次编辑的字段。详见[字段比较的取舍](../../../../../../.agents/notes/implemented/architecture/2026-12-22-session-field-conflicts.md)。示例：
 
-| 请求 | 写入和通知 |
+```json
+{"title":{"old":"周末计划","new":"周六出行"}}
+```
+
+[字段比较](../../../../../../internal/application/repository/field_update.go)分别处理 `title` 和 `description`。当前值等于 `old` 时可改，等于 `new` 时该字段无需重写，两者都不等则整次修改返回 HTTP 409。冲突字段的当前值在 `error.details.conflicts.<字段>.current`。提交的字段在同一条条件更新中复查，未提交的字段不被覆盖。
+
+例如 A 改标题，B 改描述，两次操作可以分别成功。若 B 改的是同一标题且目标不同，[标题编辑器](../../../../../../frontend/src/components/sessionTitleEdit.ts)保留草稿，用户确认覆盖时以冲突响应中的当前值作为新的 `old`。不要用整行 `version` 或 `If-Match` 代替字段比较。
+
+[HTTP 处理器](../../../../../../internal/handler/session/handler.go)仍接受旧客户端直接提交字符串。此时由服务端读取当前值作为 `old`，无法发现用户开始编辑至服务端读取之间的变化。需要检测这类冲突时必须提交编辑开始时看到的旧值。
+
+## 各写入口的实际行为
+
+以下路径以 `/api/v1/sessions` 为前缀。表中事件均为提交后的**进程内信号**，对外投递还缺 [S04](04-server.md) 的会话适配。
+
+| 入口 | 写入与通知 |
 | --- | --- |
-| `PUT /s7`，正文 `{"title":"出行","version":"2"}` | `UpdateSession` 保留未提交的描述并清洗提交值，仓储 `Update` 按版本更新，标记手动命名。返回最新行并记录 `session.updated`。 |
-| `POST /s7/pin`、`DELETE /s7/pin` | `SetPinned` 同时维护 `is_pinned,pinned_at,updated_at`，取消时清空置顶时间。重复设置同一状态返回成功，不刷新时间或发事件。 |
-| `DELETE /s7`、`DELETE /batch` | 批量正文为 `{"ids":["s7","s8"]}` 或 `{"delete_all":true}`。按权限确定实际删除行，逐条写 `session.deleted`。 |
-| `POST /s7/fork`，正文 `{"message_id":"m3"}` | 校验源会话、分支点及忙碌状态。成功如 `200 {"success":true,"data":{"session_id":"s9","degraded":false}}`，新 ID 从版本 1 发 `session.created`。 |
+| `PUT /:id` | 标题或描述实际改变才递增一次版本并发 `session.updated`；手动改标题置 `title_manual`。自动标题走 `SetGeneratedTitle`。 |
+| `POST /:session_id/pin`、`DELETE /:id/pin` | `SetPinned` 只在状态改变时写置顶标记、置顶时间和更新时间，发 `session.updated`。重复设置不刷新时间。 |
+| `UpdateSessionLastRequestState` | 活跃时间和置顶一样影响排序，不递增内容版本。适配时应使用无版本回查提示，否则相同版本会被客户端忽略。 |
+| `DELETE /:id`、`DELETE /batch` | 批量正文为 `{"ids":["s7","s8"]}` 或 `{"delete_all":true}`。按实际提交的软删除行递增版本，逐条发 `session.deleted`。 |
+| `POST /:session_id/fork` | 校验源会话、分支点和忙碌状态；成功创建新会话后发 `session.created`，复制失败不得通知。 |
 
-改名示例返回 `200 {"success":true,"data":{"id":"s7","title":"出行","version":"3"}}`。置顶与单删可用 `If-Match: "3"` 传预期版本。先核权再比较版本，旧值返回 `409 {"code":"revision_conflict","request_id":"r7"}`，重读后保留未提交的编辑。批量空参数返回 400，无可见目标返回 404。禁止在错误中列出他人 ID。
+[删除仓储](../../../../../../internal/application/repository/session_delete.go)按归属和 ID 确定目标，排序去重、分批锁行，`deleteSessionsTx` 返回真实命中行。普通删除和带沙箱回收登记的路径都要验证。行中保留的来源和版本不会自动进入 `SessionEventData`；不能在删除后仅凭一次普通详情查询决定通知谁。
 
-## 找到真正提交的事务
+## 分页和迟到响应
 
-`internal/application/repository/session.go` 的 `UpdateLastRequestState` 也会改 `updated_at`，影响排序时要递增版本并在提交后通知，载荷不含配置。分支走 `CreateForkedWithAssignment`，跳过了创建钩子。显式设置版本，在复制消息、产物及可选分配提交成功后统一发布，覆盖无分配时提前返回的路径。源会话忙返回 409，无新行和事件。
+`QueryPaged` 在置顶、置顶时间和更新时间之后按 `s.id DESC` 打破并列。[useWebSessionList](../../../../../../frontend/src/components/useWebSessionList.ts) 对新建和修改按版本决定是否刷新；收到有效删除后记录 ID，阻止旧页和迟到的本地创建回执复活该行。删除集合属于当前访问上下文，不是持久化删除日志。
 
-单删、批删和全部删除沿 `internal/application/service/session.go` 查到两条路径。普通仓储使用 `Delete`、`BatchDelete` 等；启用 `sandboxalloc/cleanup.go` 时走 `internal/application/repository/sandbox_allocation.go` 的 `DeleteSessionsRetiring`。建议两边共用事务内方法：
+列表边界可能移动时，从第一页重读至已加载末页，以服务端顺序和总数为准。读取期间的新变化合并为补读，过期响应不得安装。例如删除第 30 行后，原第 31 行应补到首页末尾，不能只从当前页减掉一行。
 
-```go
-// DeleteSessionsTx 在调用方事务内锁定可删行，返回实际删掉的 ID 和删除版本。
-func DeleteSessionsTx(ctx context.Context, tx *gorm.DB, tenantID uint64, ownerID string, ids []string) (map[string]int64, error)
-```
+## 待验收
 
-先去重并按 ID 锁行，记下删除前可见范围。软删、版本加一和已有清理登记一起提交。仅对提交成功的命中行发布删除通知。清理目录失败由原任务重试。离线端恢复后直接重查当前列表。
-
-```mermaid
-flowchart TD
-    A[操作回包或在线变化] --> B{版本高于本地行和删除记录}
-    B -->|否| C[忽略重复或迟到结果]
-    B -->|是| D{已确认删除}
-    D -->|是| E[移除并保存删除版本]
-    D -->|否| F[按 ID 合并最新行]
-    E --> G[刷新受影响页和总数]
-    F --> G
-    G --> H[重排分组并恢复滚动锚点]
-```
-
-## 处理分页位移
-
-`QueryPaged` 在 `is_pinned DESC,pinned_at DESC,updated_at DESC` 后补 `id DESC` 打破同刻并列。PostgreSQL 保留 `NULLS LAST`，SQLite 沿用降序空值靠后。`frontend/src/components/sessionGrouping.ts` 补 `version,pinned_at`，`sessionSidebarBuckets.ts` 合并时按整数比较版本，删除记录挡住晚到旧页。
-
-`menu.vue` 每页 30 行。置顶、删除或新建使边界移动时，从最早受影响页顺序重取到已加载末页，位置不明从首页开始。用请求代次丢弃旧页，按服务端 `total` 校准，保留首个可见 ID 和偏移。当前会话被删时停止该会话订阅并提示，不自动打开别的会话。
-
-例如删除第 30 行后，原第 31 行应补到首页末尾。若只从当前页减掉一行，继续向下翻就会漏掉它。重取期间再有变动，合并成一次待刷新请求。用户正在搜索时，改名可能让会话进入或离开结果集，按原关键词重查，搜索页的总数不能覆盖普通列表总数。
-
-验证加载 61 行后把第 61 行置顶，批删跨页两行，再放行删除前的旧响应。两端应各有 59 行，顺序、分组和总数一致。分别开关工作区清理并模拟分支写入失败，确认失败事务没有可见事件。
+加载 61 行，将末行置顶，跨页删两行，再放行删除前的旧响应。两端应各有 59 行，顺序、分组和总数一致。核对滚动锚点、搜索筛选与普通列表计数、当前会话被删时的提示及其他会话草稿。分别开关工作区清理，模拟分支写入失败，确认失败事务没有可见事件。

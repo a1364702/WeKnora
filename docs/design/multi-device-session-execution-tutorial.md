@@ -4,7 +4,7 @@
 >
 > 文档中的文件链接均使用相对路径。用 VS Code 或 GitHub 打开本文件后可以直接点击；如果在纯文本编辑器中查看，链接可能不可点击。
 >
-> 开发个人超级助理时，按[产品总纲](personal-super-assistant.md)第 11、12 节安排顺序。准备完成后先看阶段 5，设计公共在线框架，用会话列表和创建同步完成首次接入，再做项目和设备执行。
+> 开发个人超级助理时，按[产品总纲](personal-super-assistant.md)第 11、12 节安排顺序。准备完成后先看阶段 5，打通网页会话列表同步，再做项目和设备执行。
 >
 > 当前功能状态：本功能仍是待实现设计稿。仓库历史里存在已回滚的项目/设备改动，那些属于废弃方案，本文不采用，也不作为实现基础。
 
@@ -365,6 +365,7 @@ AgentQA handler
 | Agent 服务 | [session_agent_qa.go](../../internal/application/service/session_agent_qa.go) | 抽出统一准备/收尾，服务端和设备端共用 |
 | Agent 引擎 | [agent/engine.go](../../internal/agent/engine.go) | 桌面端执行时复用同一引擎 |
 | 事件总线 | [`internal/event/`](../../internal/event/) | 进程内事件 → SSE |
+| 公共账号连接 | [`internal/realtime/`](../../internal/realtime/)、[useRealtime.ts](../../frontend/src/composables/useRealtime.ts) | Centrifuge WebSocket 与 Protobuf 事件分发 |
 | 流管理 | [`internal/stream/`](../../internal/stream/) | 实时事件、活跃运行标记 |
 | 本地沙箱 | [`internal/localsandbox/`](../../internal/localsandbox/) | 桌面本机工具执行 |
 | 确认/恢复 | [resume.go](../../internal/handler/session/resume.go)、[steer.go](../../internal/handler/session/steer.go) | HITL、挂起恢复 |
@@ -379,10 +380,9 @@ AgentQA handler
 | `project_workspaces` | 同上，或单独 `project_workspace.go` |
 | `devices` | `internal/device/` |
 | `session_runs` | `internal/types/session_run.go`、`internal/application/repository/session_run.go`、`internal/application/service/session_run.go` |
-| 公共在线框架 | 在 `internal/router/` 和 `internal/handler/` 接入账号 SSE 与关注集更新，复用进程内事件分发 |
 | `run_reports` | `internal/application/repository/run_report.go` |
 | 设备 WebSocket | `internal/device/`、`internal/router/routes_device.go` |
-| 会话 SSE 与快照（1C） | `internal/handler/session/` |
+| 独立会话详情 SSE 与快照（1C 提案） | `internal/handler/session/` |
 | 前端项目 | `frontend/src/api/projects.ts`、[`frontend/src/views/`](../../frontend/src/views/) |
 | 前端设备 | `frontend/src/api/devices.ts`、`frontend/src/composables/useDevices.ts` |
 | 前端运行 | `frontend/src/api/runs.ts`、`frontend/src/composables/useSessionEvents.ts` |
@@ -992,40 +992,25 @@ docker compose exec postgres psql -U postgres -d WeKnora `
 
 ### 阶段 5：事件、订阅、断线恢复
 
-**目标**：先让两个客户端自动同步会话列表，再让打开同一会话的两端实时看到消息和运行进度。
+**目标**：按 [P01 同步协议](personal-assistant/06-roadmap/phases/sync/02-protocol.md)先打通双端网页会话列表。连接成功不代表另一端能收到通知，接入进度见[施工单](personal-assistant/06-roadmap/phases/01-multi-platform-sync.md)。
 
 **改哪里**
 
-1. **公共连接。** 每个客户端为每个登录账号自动建立一条 `GET /api/v1/sync/events` SSE。服务端核对租户和账号，建立个人订阅后发 `ready`。客户端取出 `data.connection_id`。业务模块只用本地 `on` 监听。
-2. **自动关注。** 打开或关闭共享空间、增减高频资源时，客户端自动 `PUT /api/v1/sync/connections/:id/subscriptions`。`:id` 使用本次连接 ID。每次提交完整关注集，例如 `{"revision":3,"workspaces":["w-1"],"resources":[]}`。服务端核对连接归属和权限，按递增的 `revision` 替换集合，旧请求不能覆盖新集合。个人变化无需声明。
-3. **会话列表。** 账号流 `ready` 后查 `GET /api/v1/sessions?source=web`，新增关注范围等声明生效后再查。查询期间缓存变化。列表返回后按会话 ID 和版本合并查询结果、创建回执及通知。缺详情时按 ID 查询，保留删除版本，避免旧响应恢复已删除的会话。
-4. **提交后发布。** 会话服务提交业务数据和版本成功后才发布轻量通知。发送前复核租户、权限和订阅，同一连接命中多个范围按 `event_id` 去重。`subject.version` 用十进制字符串传输，按数值比较。示例：
-
-   ```json
-   {
-     "event_id": "e-17",
-     "type": "session.updated",
-     "schema_version": 1,
-     "occurred_at": "2026-12-17T09:00:00Z",
-     "subject": { "type": "session", "id": "s-3", "version": "12" },
-     "data": {}
-   }
-   ```
-
-5. **会话详情（1C）。** 打开会话时独立连接 `GET /api/v1/sessions/:id/events`。收到该流的 `ready` 后再查 `GET /api/v1/sessions/:id/snapshot`。暂存查询期间的片段，按消息 ID、段 ID 和快照中的段序号跳过重复内容，只追加连续的新片段，发现缺口就重取快照。
-6. **恢复。** 重连先核权，等新连接 `ready` 后重报完整关注集，重新初始化当前模块，后台模块按需加载。回到前台和周期校准时重查现状，修正漏收。
+1. **公共连接。** 网页复用 [useRealtime.ts](../../frontend/src/composables/useRealtime.ts) 持有的 Centrifuge WebSocket `/api/v1/realtime/connect`。业务模块只注册本地监听。
+2. **会话通知。** 补齐生产注册，按租户和账号权限投递。客户端按 `event_id` 去重，从 Protobuf `Event` 的 `Any` 载荷解出 `ResourceChanged`，按 `resource_type=session` 处理创建、更新和删除。
+3. **列表与恢复。** [useWebSessionList.ts](../../frontend/src/components/useWebSessionList.ts) 登录后可先查 `GET /api/v1/sessions?source=web`。首次连接和重连触发 `connected` 后重查已加载的分页，再处理校准期间收到的变化。按会话 ID 和版本合并，避免迟到的旧分页恢复已删除的会话。
+4. **后续目标。** 空间和资源关注尚未实现，不要调用旧方案的 `GET /api/v1/sync/events` 或 `PUT /api/v1/sync/connections/:id/subscriptions`。
+5. **会话详情（1C 提案）。** 打开会话时独立连接 SSE `GET /api/v1/sessions/:id/events`。收到该流的 `ready` 后再查 `GET /api/v1/sessions/:id/snapshot`。暂存查询期间的片段，按消息 ID、段 ID 和快照中的段序号跳过重复内容，只追加连续的新片段，发现缺口就重取快照。
 
 **为什么**
 
-原有单轮 SSE 跟随一次 POST 请求，按消息续流继续可用。公共连接跨轮接收变化，先连再查可以缓存查询期间的更新。恢复直接读业务现状，无需持久同步日志、历史回放、事件游标或 `changes` 接口。
+原有单轮 SSE 跟随一次 POST 请求，按消息续流继续可用。账号连接不阻塞首屏查询，连接后校准可补齐建连期间漏收的变化。恢复直接读业务现状，无需持久同步日志、历史回放、事件游标或 `changes` 接口。
 
 **验证**
 
-1. A、B 登录同一账号。B 的列表查询尚未返回时，A 创建并改名，B 最终只显示一条最新记录。
-2. 两端打开同一会话。A 发送消息，B 无需刷新就能看到消息和回复。重复片段不重显，跳号时重取快照。
-3. B 断网 10 秒再恢复，重新核权、声明关注集并查到当前结果。
-4. 打开和关闭共享空间，确认账号连接仍只有一条，旧修订不覆盖新集合，撤权后收不到相关内容。
-5. 删除会话并模拟通知丢失，另一端回到前台或周期校准后清理本地数据。
+1. A、B 登录同一账号。延迟 B 的建连，确认列表可先加载；A 创建并改名，B 在 `connected` 后校准，只显示一条最新记录。
+2. B 断网期间 A 删除会话，B 重连后重新核权并校准，旧分页不能恢复已删除的会话。
+3. 保持 B 在线，A 创建、改名或删除会话，确认 B 收到通知并更新列表，不靠刷新或重连。验收口径见 [M0](personal-assistant/06-roadmap/03-milestones.md)。
 
 ---
 
@@ -1111,7 +1096,7 @@ docker compose exec postgres psql -U postgres -d WeKnora `
 - 读 [types/session.go](../../internal/types/session.go)、[interfaces/session.go](../../internal/types/interfaces/session.go)。
 - 读 [handler.go:185](../../internal/handler/session/handler.go#L185) 到 `sessionService.CreateSession`。
 - 读 [repository/session.go:35](../../internal/application/repository/session.go#L35)。
-- 追踪会话列表的 handler → service → repository，接入公共账号 SSE，确认 `ready` 后再查列表。
+- 追踪会话列表的 handler → service → repository，确认首屏不等待账号 WebSocket，`connected` 后再校准。
 - 验证：`go test`、Swagger、前端调用。
 
 ### 第 3 天：Vue 基础 + 项目页
@@ -1176,4 +1161,4 @@ docker compose exec postgres psql -U postgres -d WeKnora
 
 ---
 
-**范围建议**：先用公共在线框架跑通双端会话列表和会话详情同步，再用阶段 1 至 4 的 HTTP 轮询版跑通“网页选设备 → 设备执行 → 网页看到结果”，随后补齐设备 WebSocket、确认和产物。
+**范围建议**：先验证双端网页会话列表，再按总纲推进 1C 会话接续与 1D 真实终端。下述设备执行属于总纲第 8 阶段：届时可用本教程阶段 1 至 4 的 HTTP 轮询版跑通“网页选设备 → 设备执行 → 网页看到结果”，随后补齐设备 WebSocket、确认和产物。

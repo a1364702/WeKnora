@@ -1,6 +1,8 @@
 # 08.04 多端同步策略
 
-v1.1 · 2026-12-17 · 已确定设计，待实施 · [总目录](../README.md) · [同步框架](../04-framework/03-sync.md) · [首期施工](../06-roadmap/phases/01-multi-platform-sync.md)
+v1.1 · 2026-12-17 · 设计基线 · [总目录](../README.md) · [同步框架](../04-framework/03-sync.md) · [首期施工](../06-roadmap/phases/01-multi-platform-sync.md)
+
+以下为原始目标。网页列表的首查顺序由[在线回查决策](../../../../.agents/notes/implemented/architecture/2026-12-17-online-state-refresh.md)部分替代，现行连接和消息格式见 [S02](../06-roadmap/phases/sync/02-protocol.md)。
 
 ## 目标与决定
 

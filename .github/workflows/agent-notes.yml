@@ -1,0 +1,29 @@
+name: Agent Notes
+
+on:
+  pull_request:
+    paths:
+      - 'AGENTS.md'
+      - '.agents/**'
+      - 'docs/AGENTS.md'
+      - 'docs/design/**'
+      - 'scripts/*agent_notes.py'
+      - 'scripts/*assistant_kb_links.py'
+      - '.github/workflows/agent-notes.yml'
+      - 'Makefile'
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check notes against the PR base and run documentation tests
+        env:
+          NOTES_BASE: ${{ github.event.pull_request.base.sha }}
+        run: make notes-check

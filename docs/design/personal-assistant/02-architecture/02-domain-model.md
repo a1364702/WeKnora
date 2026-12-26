@@ -64,6 +64,6 @@ flowchart LR
 
 ## 开发时使用的标识
 
-`resource_id` 定位对象，`version` 用于合并快照与在线变化；`client_request_id` 复用同一次用户操作；`run_id` 跟踪一次实际运行。同一个创建请求重发不多建会话，同一个会话以后可以有多个运行。`schema_version` 只描述协议格式。
+`ResourceChanged` 用 `resource_type` 和 `resource.id` 定位对象，`resource.version` 用于同步去重。会话创建拟用 `client_request_id` 防止重试时重复创建，尚未实现。`run_id` 跟踪一次实际运行，同一个会话可以有多个运行。
 
 检查例子：团队同一技能连续调用两次，应该有两条执行记录、同一授权引用、各自的结果。撤销授权后旧调用记录可按审计策略保留，但从记录发起重跑要重新检查授权。

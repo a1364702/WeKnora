@@ -1,8 +1,10 @@
 # 06.S06 会话创建与自动标题
 
-v1.0 · 状态：1A 目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [存储](03-storage.md) · [服务端订阅](04-server.md) · [列表变更](07-list.md)
+v1.1 · 2026-12-26 · 1A 部分实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [存储](03-storage.md) · [服务端订阅](04-server.md) · [列表变更](07-list.md)
 
-## 一次创建只占一行
+当前 `CreateSession` 成功后发出 `session.created` 内部信号，创建端按服务端回执更新本地列表。相同 ID 合并不等于服务端重试防重。以下请求号、回执表和跨端投递均为待完成的目标，不是当前接口保证。
+
+## 一次创建只占一行（防重提案）
 
 `frontend/src/views/creatChat/creatChat.vue` 的 `createNewSession` 在用户第一次提交时生成 `client_request_id`，随这次待创建操作保存。超时重发沿用原键，新建另一段对话才换键。更新 `frontend/src/api/chat/index.ts` 和 `internal/handler/session/types.go` 的 `CreateSessionRequest`。旧调用省略该字段仍走原创建流程，不保证跨请求去重。
 
@@ -30,12 +32,12 @@ sequenceDiagram
     G->>D: 同事务写请求回执、会话和版本
     D-->>G: 提交成功
     G-->>A: 201 和版本 1
-    G-->>B: session.created
-    B->>G: 按 ID 拉取并原位合并
+    G-->>B: ResourceChanged，session / CREATED
+    B->>G: 回查列表并按 ID 合并
     A->>G: 发首问
     G->>D: 标题仍可自动填写时才写入
     D-->>G: 成功变更后提交
-    G-->>B: session.updated
+    G-->>B: ResourceChanged，session / UPDATED
 ```
 
 ## 让重发拿到原结果
@@ -49,15 +51,8 @@ sequenceDiagram
 
 ## 自动标题不能盖掉手动标题
 
-`internal/handler/session/qa.go` 的异步路径和 `title.go` 的显式生成都经过 `internal/application/service/session.go` 的 `GenerateTitle`。保留首条用户消息选择、模型选择及 `sanitizeGeneratedTitle`，在事务外调用模型。取模型可沿用共享智能体上下文，写入必须使用会话实际空间和所属人。建议在 `internal/types/interfaces/session.go` 与仓储增加：
+`GenerateTitle` 在事务外调用模型。[SetGeneratedTitle](../../../../../../internal/application/repository/session.go) 按租户、会话和实际所有者条件更新，要求未删除、标题为空且 `title_manual = false`。写入成功才递增版本并发布 `session.updated`。未命中时不把候选标题发送到原单轮流。手动修改标题会设置 `title_manual`，只改描述不会。
 
-```go
-// SetInitialTitle 仅在会话仍允许自动命名时更新，布尔值表示实际写入。
-func (r *sessionRepository) SetInitialTitle(ctx context.Context, tenantID uint64, ownerID, id, title string) (bool, error)
-```
-
-增加 `sessions.title_manual`，默认假，手动编辑即置真，包括主动清空；未提交标题字段时保持原值。条件更新要求归属精确匹配、未删除、标题为空且未手改。仅写标题、服务端时间与 `version=version+1`。命中一行且提交成功才发布 `session.updated`，`changed_fields` 含 `title`。零行时重读，禁止向原 `EventBus` 发送未落库的候选标题。原单轮 `session_title` 无版本时只触发回查。模型失败保留占位，不妨碍继续聊天。
-
-例如模型开始时版本为 1，用户先置顶，版本变为 2。此时标题仍空且没有手动编辑，自动命名应保留置顶状态并生成版本 3。若用户先把标题改为「周六出行」，迟到的模型结果只读取现值，不能再占一个版本。两次生成同时完成时，由数据库条件决定哪次生效。异步任务启动前复制会话标识与归属，避免和首问处理共用可写对象。
+例如模型开始时版本为 1，用户先置顶，内容版本仍为 1。自动命名成功后保留置顶并变为版本 2。若用户先改名为「周六出行」，迟到的模型结果不会再占一个版本。两次生成同时完成时由数据库条件决定哪次生效。
 
 验证双击、提交后断网重发和两次生成竞争。让 B 先收到版本 2，再送达版本 1，侧栏只保留一个新标题。模型运行中手动改名或删除，确认迟到结果不覆盖、不复活，B 的当前路由和草稿不变。

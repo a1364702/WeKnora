@@ -1,6 +1,6 @@
 # WeKnora 个人超级助理：产品目标、系统设计与实施路线
 
-2026-12-17 · v1.1 · 产品总纲。采用 WeKnora 作为长期开发基础。下文区分现有能力与目标设计，开发顺序见第 11 节，第一项任务见第 12 节。
+2026-12-26 · v1.2 · 产品总纲。采用 WeKnora 作为长期开发基础。下文区分现有能力与目标设计，开发顺序见第 11 节，第一项任务见第 12 节。
 
 **[设计分册总目录](personal-assistant/README.md)** · [系统架构图](personal-assistant/02-architecture/01-overview.md) · [功能地图](personal-assistant/01-product/03-feature-map.md) · [开发依赖图](personal-assistant/06-roadmap/02-dependencies.md) · [开始双端会话同步](personal-assistant/06-roadmap/phases/01-multi-platform-sync.md)
 
@@ -177,7 +177,9 @@
 
 ## 12. 第一项工程：多平台同步
 
-先确定[公共在线同步框架](personal-assistant/04-framework/03-sync.md)及[通信协议](personal-assistant/06-roadmap/phases/sync/02-protocol.md)。登录后客户端自动接收账号变化，打开共享空间时登记关注，查看实时详情时再观察具体资源。业务模块在客户端内部注册处理函数。第一项接入用两个独立浏览器演示本人普通网页会话。
+先用两个独立浏览器验证本人普通网页会话，再扩展消息接续和真实终端。当前进度与缺口见[施工单](personal-assistant/06-roadmap/phases/01-multi-platform-sync.md)。
+
+[公共在线同步框架](personal-assistant/04-framework/03-sync.md)负责通知，当前状态以业务查询为准。账号连接使用 Centrifuge WebSocket 和 Protobuf，原有单轮回复仍用 SSE。共享空间关注和高频详情观察是扩展目标，不是当前账号连接已经具备的能力。
 
 | 顺序 | 交付内容 | 完成标志 |
 | --- | --- | --- |
@@ -186,19 +188,19 @@
 | 1C. 多会话与消息 | 同时跟踪多条会话。打开会话读取消息快照，订阅该会话的新增消息、回复片段、确认、产物和终态。 | A、B 各看不同会话时不串消息；打开同一会话能接着看、接着发，重连不重复追加。 |
 | 1D. 真实平台 | 依次验证电脑网页与手机网页、联网桌面，再验证已绑定且获授权的移动与 IM 入口。 | 手机唤醒后重新获取当前数据。独立 Lite 数据保持本地，绑定 IM 不会自动公开私聊历史。 |
 
-### 1A 的实际开发顺序
+### 1A 的接入与验收
 
-以下为目标方案。先用两端跑一次现有创建流程，确认 A 发出第一条消息，B 手动刷新能看到同一条会话，再按[施工单](personal-assistant/06-roadmap/phases/01-multi-platform-sync.md)接入。
+先确认 A 发出第一条消息后，B 手动刷新能看到同一条会话。再验证同样的操作无需手动刷新也能完成。
 
 1. **定范围。** 查看 `internal/router/routes_chat.go` 的 `RegisterSessionRoutes` 和 `internal/handler/session/handler.go` 的 `CreateSession`。已有 `POST /api/v1/sessions` 创建会话，后端不要求绑定知识库。首步仅同步当前账号普通网页会话，沿用 `kind` 为空、`source=web` 的列表权限；助手、个人 IM、维护和委派会话不能混入。
-2. **建立公共连接。** 每个在线客户端实例登录后开一条 `GET /api/v1/sync/events`。服务端登记本人连接，发出 `ready`。先注册本地监听，再等就绪，随后请求会话列表。读取期间暂存变化，合并后再展示。
-3. **接两处真实写入。** 事务内保存会话版本和创建请求号，实际提交后发布 `session.created`。自动标题仅在标题仍为空且未手动编辑时写入并递增版本，提交后发布 `session.updated`。创建和首问分别确认，失败保留输入。
-4. **按权限路由。** 由资源找到所有账号、直接授权和共享空间中的候选连接。发出前核对当前权限并按连接去重。普通会话默认私有，归属不明的旧行不得扩大投递范围。
+2. **建立公共连接。** 网页连接 `/api/v1/realtime/connect`。登录后可以先查列表，SDK 报告 `connected` 时重新校准，初始化期间收到的变化等查询结束后处理。
+3. **核对两处写入。** 创建和自动标题在写入成功后分别发布 `session.created` 和 `session.updated`。自动标题仅在仍为空且未手改时写入。创建请求号与同事务回执尚待补齐；创建和首问要分别确认，失败保留输入。
+4. **补齐按权限投递。** 将会话事件适配为 `ResourceChanged`，只向当前租户内仍有权的本人连接发送。归属或网页来源无法核实则不发。共享原件的多路径投递另行验证。
 5. **收到 ID 再取最新状态。** 本地处理函数按需取摘要、更新列表或标记缓存过期。回查和列表用相同的权限规则。失权时停观察并清理对应数据，拒绝旧请求回写。
 6. **合并侧栏。** `frontend/src/views/creatChat/creatChat.vue` 的创建响应、`frontend/src/components/menu.vue` 的历史列表与通知拉取结果都进入 `sessionSidebarBuckets.ts` 的同一合并逻辑。按 ID 合并、按版本拒绝旧数据，保留置顶、分组与滚动位置。空标题用占位，生成后原位更新，只有创建端跳转。分页发生位移时重新取受影响的页。
 7. **验证重连。** 断线释放连接与关注。重连先核权，恢复当前关注，再重查在用模块；未打开的模块下次进入时加载。验证初始化中写入、通知重复或遗漏、晚到旧响应、离线删除和撤权。退出后旧连接停止。
 
-1A 完成后扩展列表全部操作。1C 打开会话后先接 `GET /api/v1/sessions/:id/events`，就绪后读 `GET /api/v1/sessions/:id/snapshot`，消息按段和段内序号合并。联网桌面执行控制另用设备连接。在线数据同步、后台任务和给人的提醒有各自的生命周期。
+1A 验收后继续验证 1B 列表操作。1C 的[会话观察与快照](personal-assistant/06-roadmap/phases/sync/08-messages.md)仍为提案。联网桌面执行控制另用设备连接。在线数据同步、后台任务和给人的提醒有各自的生命周期。
 
 ## 13. 与仓库设计的关系
 

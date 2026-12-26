@@ -1,6 +1,6 @@
 # 06.S03 数据库与变化记录
 
-v1.1 · 目标设计，待实现 · [总目录](../../../README.md) · [协议](02-protocol.md) · [会话写入](06-create.md) · [服务端](04-server.md)
+v1.2 · 2026-12-26 · 已有迁移，创建回执待做 · [总目录](../../../README.md) · [协议](02-protocol.md) · [会话写入](06-create.md) · [服务端](04-server.md)
 
 ## 先划清保存范围
 
@@ -15,32 +15,32 @@ v1.1 · 目标设计，待实现 · [总目录](../../../README.md) · [协议](
 
 ## 会话首批迁移
 
-在 `migrations/versioned/` 和 `migrations/sqlite/` 分别取下一可用编号，成对编写 `session_sync.up.sql`、`session_sync.down.sql`。沿用已有会话类型、归属与置顶索引。上线前确认两种数据库的所有写入口都能维护版本。
+PostgreSQL `migrations/versioned/000150_session_changes` 与 SQLite `migrations/sqlite/000065_session_changes` 已添加 `sessions.project_id` 及索引、`version` 和 `title_manual`。后续 `000151`、`000066` 分别添加 `messages.source_platform`，默认空串。列可读写不代表每条消息已记录来源。
 
-| 位置 | 目标约束 |
+| 位置 | 当前状态与约束 |
 | --- | --- |
-| `sessions.version` | `BIGINT NOT NULL DEFAULT 1`，SQLite 使用 64 位 `INTEGER`。旧行从 1 开始。修改可见字段、影响排序以及软删除时递增，值不变不增。Go 用 `int64`，对外用十进制字符串。 |
+| `sessions.version` | 从 1 开始。标题、描述实际变化及软删除递增；置顶和活跃时间不递增，需触发回查。Go 和 Protobuf 用 `int64`，HTTP JSON 用十进制字符串。 |
 | `sessions.title_manual` | 默认假，显式修改或清空标题时置真。省略标题字段时保留原值。 |
-| `session_create_requests` | 以当前租户隔离范围、本人 ID 和 `client_request_id` 唯一定位创建意图，保存规范化参数、正式会话 ID 和创建时间。删除后清理敏感参数并按策略防止旧请求复建。详见[创建](06-create.md)。 |
+| `session_create_requests`（待新增） | 以当前租户隔离范围、本人 ID 和 `client_request_id` 唯一定位创建意图，保存规范化参数、正式会话 ID 和创建时间。删除后清理敏感参数并按策略防止旧请求复建。详见[创建](06-create.md)。 |
 
 现有 `tenant_id` 继续限制物理访问范围，不能据此推断所有账号。本人网页同步条目需要明确归属，继续排除维护、IM、嵌入、API 和委派记录。权限与迁移原则见[数据模型](../../../02-architecture/02-domain-model.md)。
 
-## 事务边界
+## 事务边界（含待补的创建回执与投递）
 
 ```mermaid
 flowchart TD
-    A[开始业务事务] --> B[核对归属、授权与预期版本]
+    A[开始业务事务] --> B[核对归属、授权与写入条件]
     B --> C[写原件、版本和必要回执]
     C --> D{最外层事务提交成功吗}
     D -->|否| E[返回错误，不发通知]
-    D -->|是| F[发布资源变化引用]
-    F --> G[按权限通知在线连接]
+    D -->|是| F[发布进程内业务事件]
+    F -.会话适配待恢复.-> G[按权限通知在线连接]
     F --> H[通知故障由当前状态查询校准]
 ```
 
-复用 `internal/application/repository/session.go` 的 `Create` 和 `lockLiveWebUser`。在同一事务确认请求号、写入会话、回填回执。修改时按当前版本条件写入；手动命名优先于迟到的自动标题。模型调用和网络投递放在事务外。按实际提交的对象生成通知，重复提交原请求只返回原结果。
+标题与描述按[字段旧值](07-list.md)条件更新；手动命名优先于迟到的自动标题。模型调用和网络投递放在事务外。后续在 `Create` 和 `lockLiveWebUser` 所在事务确认请求号、写入会话、回填回执。重复提交原请求应只返回原结果。
 
-列表总数和行使用一致读视图。PostgreSQL 可使用只读 `REPEATABLE READ`，SQLite 在同一连接开启读事务。SQLite 写冲突按有界策略重试整个幂等操作。首次读取和重连都查询业务表。1C 由消息与运行记录提供当前片段、工具和终态，按消息历史单独分页。
+`QueryPaged` 目前分开查总数和行。一致读方案待验证：PostgreSQL 可使用只读 `REPEATABLE READ`，SQLite 在同一连接开启读事务。首次读取和重连都查询业务表。1C 计划由消息与运行记录提供当前片段、工具和终态，按消息历史单独分页。
 
 ## 检查
 

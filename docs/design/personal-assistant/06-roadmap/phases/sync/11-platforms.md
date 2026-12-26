@@ -6,7 +6,7 @@ v1.0 · 状态：1D 目标设计，待实现 · [总目录](../../../README.md) 
 
 电脑网页 A、联网桌面 B 和手机网页 C 在同一服务登录同一账号，打开相同的会话视图。1D 用实际客户端串起 1A 的创建与自动标题、1B 的列表变更和 1C 的消息与 AI 回复。三端都能向服务端发送和观察。选电脑、登记设备和本机执行留到[阶段 8](../08-execution.md)。独立 Lite 继续使用自己的服务、登录凭据和数据目录。
 
-三端共用[客户端同步管理器](05-client.md)。桌面用上游服务地址区分数据，临时监听端口只负责传输。每端登录后自动开 `GET /api/v1/sync/events`，收到 `ready` 再初始化本人网页会话列表。普通模块本地监听，空间页自动登记。打开 `s7` 才观察会话流，就绪后取[消息快照](08-messages.md)。草稿、当前路由、侧栏开关和滚动位置留在本端。
+当前 `useRealtime` 只在符合条件的顶层同源网页建连，明确排除 Wails 原生环境。三端共用[客户端同步管理器](05-client.md)是 1D 目标。账号 WebSocket 使用 `/api/v1/realtime/connect`；可先取列表，SDK `connected` 后重新校准。打开 `s7` 才观察会话详情，就绪后取[消息快照](08-messages.md)。草稿、当前路由、侧栏开关和滚动位置留在本端。
 
 ```mermaid
 sequenceDiagram
@@ -16,10 +16,12 @@ sequenceDiagram
     participant B as 桌面窗口
     participant C as 手机网页
     B->>P: 建立账号公共连接
-    P->>S: 转发认证和当前空间
+    P->>S: 代理 WebSocket 升级和双向帧
+    S-->>P: Centrifuge 建连结果
+    P-->>B: SDK connected，校准列表
     A->>S: 创建 s7
-    S-->>P: 会话引用
-    P-->>B: 立即转发，按 ID 查标题
+    S-->>P: ResourceChanged
+    P-->>B: 立即转发，按需回查列表
     B->>P: 打开 s7
     P->>S: 详情流就绪后取快照
     C->>S: 打开 s7，观察就绪后取快照
@@ -34,6 +36,8 @@ sequenceDiagram
 ```
 
 ## 按平台接入
+
+代理要分别验证账号 WebSocket 的升级与双向通信、单轮 SSE 的逐段转发。只关闭 HTTP 响应缓冲不能证明 WebSocket 可用。桌面用上游服务地址区分数据，临时监听端口只负责传输。
 
 1. 电脑网页先接。`frontend/src/utils/api-base.ts` 的 `getApiBaseUrl()` 保留部署子路径。`frontend/src/utils/request.ts` 和 `frontend/src/api/chat/streame.ts` 使用相同的服务前缀、Bearer 和已选空间头。反向代理对 `text/event-stream` 关闭缓冲。先开两个浏览器，确认一端创建后，另一端无需刷新就能看到标题。
 2. 再接联网桌面。`cmd/desktop/main.go` 现有 `desktopAPIProxy` 把 Wails `AssetServer` 请求交给内嵌服务。联网模式按[多端技术方案](../../../../multi-device-session-execution-technical-plan.md)单独监听 `127.0.0.1:0`，让 WebView 打开本地打包页面。用 `http.Server` 提供页面和同源 API，`httputil.ReverseProxy` 只转到配置的 HTTPS 上游。SSE 走真实 HTTP，设置 `FlushInterval: -1`，窗口取消请求时取消上游读取。

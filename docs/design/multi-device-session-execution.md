@@ -2,7 +2,7 @@
 
 状态：待实现的产品设计稿。本文描述目标使用体验。统一业务协议、交付范围和执行约束见[工作台业务协议与多设备执行技术方案](multi-device-session-execution-technical-plan.md)。
 
-个人超级助理的完整目标与开发顺序见[产品总纲](personal-super-assistant.md)。先设计公共在线框架，用第 12 节的双端会话同步作为首个接入场景，再推进指定设备执行。
+个人超级助理的完整目标与开发顺序见[产品总纲](personal-super-assistant.md)。先按 [P01 同步协议](personal-assistant/06-roadmap/phases/sync/02-protocol.md)打通双端网页会话列表同步，再推进指定设备执行。
 
 ## 1. 最终目标
 
@@ -267,13 +267,13 @@ Agent 执行时，Session 消息流中显示运行卡片：
 手机 / 网页 / 桌面端打开同一会话
 ```
 
-每个客户端为每个登录账号自动建立一条 `GET /api/v1/sync/events` SSE，默认接收个人变化。收到 `ready` 和 `data.connection_id` 后查询当前列表。查询期间暂存变化，按 ID 和版本合并，远端新建会话不打断本端输入。
+网页通过 Centrifuge WebSocket `/api/v1/realtime/connect` 建立公共账号连接。登录后可先查会话列表，首次连接和重连触发 `connected` 后再校准。客户端按会话 ID 和版本合并，远端新建会话不打断本端输入。
 
-打开或关闭共享空间、增减高频资源时，客户端自动通过 `PUT /api/v1/sync/connections/:id/subscriptions` 提交完整关注集，包含递增的 `revision`、已打开的 `workspaces` 和按需关注的 `resources`。关注生效后再查对应列表。业务模块只用本地 `on` 监听。服务端发送前复核权限和订阅，同一连接按 `event_id` 去重。
+账号通知用 Protobuf `Event` 的 `Any` 载荷传递 `ResourceChanged`，详情按权限回查。空间与资源关注仍是目标，投递范围及进度见[施工单](personal-assistant/06-roadmap/phases/01-multi-platform-sync.md)。
 
-1C 打开会话时独立连接 `GET /api/v1/sessions/:id/events`。收到该流的 `ready` 后查 `GET /api/v1/sessions/:id/snapshot`，显示已生成的消息、活跃运行、工具结果和待确认事项。查询期间暂存片段，按消息和段合并，段序号有缺口就重取快照。
+1C 会话详情仍是提案：打开会话时独立连接 SSE `GET /api/v1/sessions/:id/events`。收到该流的 `ready` 后查 `GET /api/v1/sessions/:id/snapshot`，显示已生成的消息、活跃运行、工具结果和待确认事项。查询期间暂存片段，按消息和段合并，段序号有缺口就重取快照。
 
-重连后重新核权，等新连接就绪后恢复关注集并重新初始化当前模块，后台模块按需加载。回到前台和周期校准时重查现状，修正漏收。服务端独立保存业务历史、任务和幂等结果，在线通知不持久化、不回放。
+恢复时重新核权并查询当前数据，后台模块按需加载。服务端独立保存业务历史、任务和幂等结果，在线通知不持久化、不回放。
 
 查看连接与执行连接分开管理：关闭电脑端页面或手机锁屏只影响观察连接；云电脑继续运行，本地电脑步骤依赖对应桌面客户端在线。执行设备离线时显示最后进度、最后更新时间和重连状态。结果未知的写入先在原设备核对，再决定继续操作。
 

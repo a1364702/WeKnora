@@ -1,6 +1,6 @@
 # 06.S01 现有代码分析
 
-v1.0 · 状态：现状已梳理，跨端同步待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [同步协议](02-protocol.md)
+v1.1 · 2026-12-26 · `b3bd7b2` 代码基线 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [同步协议](02-protocol.md)
 
 ## 先用两个浏览器定位断点
 
@@ -46,9 +46,9 @@ sequenceDiagram
 
 ## 顺着一次请求读代码
 
-1. `frontend/src/views/creatChat/creatChat.vue` 的 `createNewSession` 调用 `frontend/src/api/chat/index.ts` 的 `createSessions`。成功后 `navigateToSession` 用本机时间和占位标题更新菜单，保存首问并跳转。另一台设备没有执行这段代码。
+1. `frontend/src/views/creatChat/creatChat.vue` 调用 `frontend/src/api/chat/index.ts` 的 `createSessions`。成功后 `notifySessionMutation` 将服务端回执交给本机侧栏，仍在原路由才由 `navigateToSession` 保存首问并跳转。另一台设备没有执行这段代码。
 2. `internal/router/routes_chat.go` 的 `RegisterSessionRoutes` 注册 Viewer 入口和 API Key 能力检查。`internal/handler/session/handler.go` 的 `CreateSession` 校验 `kind`、目录并清洗描述，从上下文取空间和归属。`types.go` 中的 `CreateSessionRequest` 接受类型、标题、描述和项目目录。前端传来的 `agent_config` 不决定创建权限，创建不要求知识库。
-3. `internal/application/service/session.go` 调用 `internal/application/repository/session.go`。现有 `Create` 已在事务内调用 `lockLiveWebUser` 和 `tx.Create`，可在此保存[业务版本和请求回执](03-storage.md)，提交后通知在线端。`internal/handler/session/qa.go` 触发 `GenerateTitleAsync`，`GenerateTitle` 在模型调用前检查空标题，随后 `Update` 同时写标题和描述。并发改名会被旧副本覆盖，见[创建与自动标题](06-create.md)。
+3. `internal/application/service/session.go` 调用 `internal/application/repository/session.go`。`Create` 在事务内调用 `lockLiveWebUser` 和 `tx.Create`，已有版本，尚无创建请求回执。模型返回后 `SetGeneratedTitle` 仅在标题仍为空且未手改时写入。创建与标题变更成功后发出内部信号，见[创建与自动标题](06-create.md)。
 4. `GetSessionsByTenant` 经 `ListSessions` 调 `QueryPaged`。它分开查总数和分页行。`kind=''`、未删除、同空间和用户条件先收窄范围，再排除维护记录。`webSessionPredicate` 排除嵌入、API 身份及有 IM 映射的行，已软删映射也算。旧空归属行可能可读，不能据此向全空间推送。详情的 `loadSessionForRead` 另有渠道规则，同步回查还须匹配网页列表。
 
 ## 怎么区分权限问题和分页问题
@@ -57,6 +57,6 @@ sequenceDiagram
 
 ## 接入位置和验证
 
-`frontend/src/components/menu.vue` 按来源取历史。`sessionSidebarBuckets.ts` 的 `mergeBucketPage` 跳过已有 ID，`prependSessionToWebBucket` 也不替换旧行。建议将创建回包、分页和通知回查交给同一版本合并函数，验证晚到空标题不会盖住新标题，详见[列表变更](07-list.md)。
+`frontend/src/components/menu.vue` 按来源取历史。`useWebSessionList.ts` 管理本机创建、分页和通知回查，配合 `sessionSidebarBuckets.ts` 按 ID 和版本合并。验证晚到空标题不会盖住新标题，详见[列表变更](07-list.md)。
 
-`internal/handler/session/stream.go` 的 `ContinueStream` 续接已知会话的活跃回复。`internal/eventstore/event.go` 已定义事件。先确定[账号公共连接与权限路由](04-server.md)，再接入会话。让 B 收到 `ready` 后读取列表，在查询期间由 A 创建，确认只出现一次。另用无权账号和无关空间视图检查隔离。记录创建时间、另一端首见时间和最终标题，区分模型耗时与通知延迟。
+`ContinueStream` 只能续接已知会话的活跃回复。排查新会话发现时，依次检查 `internal/event/session.go` 的内部信号、[服务端适配](04-server.md)、WebSocket `publication` 和 B 的列表回查。当前缺少第二步。接回后让 A 在 B 校准列表期间创建，确认只出现一次；用无权账号和无关租户检查隔离。记录创建、另一端首见和标题更新的时间。

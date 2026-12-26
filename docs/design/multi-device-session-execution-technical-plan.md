@@ -6,7 +6,7 @@
 
 **服务端统一定义三件事：可以做什么、现在有什么、刚刚发生了什么。** 客户端提交操作、查询当前数据、订阅所关心的业务事件。网页、桌面和其他接入方可以采用不同布局、文案和交互；同一业务对象的身份、字段、状态和权限由服务端定义。项目、会话、运行只是接入该协议的业务对象，不形成各自独立的传输协议。
 
-先设计公共在线框架，会话第一个接入，再接项目、运行和设备。网页和桌面只登录账号，不登录空间。登录后自动接收个人变化，打开共享空间时自动关注其中有权查看的内容。打开具体会话时还可以读取该会话的执行过程。发送、执行、观察各有独立的生命周期。
+先按 [P01 同步协议](personal-assistant/06-roadmap/phases/sync/02-protocol.md)打通网页会话列表，再验证消息、运行接续与真实终端。项目与指定设备执行分别按[总纲](personal-super-assistant.md)第 2、8 阶段安排。网页和桌面只登录账号，不登录空间。共享空间和资源关注是后续目标。发送、执行、观察各有独立的生命周期。
 
 | 输入区环境 | AgentLoop 运行位置 | 工具执行位置 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@
 | `projects` | `id`、`tenant_id`、`owner_account_id`、`created_by`、`name`、`instructions`、`revision`、归档状态和时间戳。资料、技能和已支持的插件保存资源引用，读取和运行时复查资源权限。 |
 | `project_workspaces` | `project_id`、`device_id`、`directory`，每个项目在每台设备最多绑定一个目录。只在选中这台设备时使用该位置；路径按设备的操作系统解释。 |
 | `devices` | `id`、`tenant_id`、`user_id`、`display_name`、`platform`、`agent_version`、`capabilities`、`last_seen_at`。身份来自服务端登录态；在线状态来自有效连接租约。 |
-| `sessions` | 记录所有者账号、创建人和业务版本。增加可空 `project_id` 供默认选择和项目对话列表使用；`last_request_state` 增加目标类型和设备 ID。输入区选择只用于下一次发送。 |
+| `sessions` | 已有业务版本和 `project_id` 列（非空，默认空串）。项目接入时用于默认选择和项目对话列表；后续记录创建人，在 `last_request_state` 增加目标类型和设备 ID。输入区选择只用于下一次发送。 |
 | `session_runs` | `id`、`session_id`、`assistant_message_id`、`client_request_id`、`target_kind`、`device_id`、`project_id`、`project_revision`、`runtime_spec`、`status`、`attempt`、租约和时间戳。固定本轮执行位置，关联唯一助手消息。 |
 | 消息、工具与确认记录 | 保存业务历史与当前状态，已生成内容与对应的段序号一起更新，供会话快照读取。 |
 | `run_reports` | `run_id`、`attempt`、`source_seq` 为唯一键，记录已确认的执行端回报；相同编号和相同内容重传得到原回执。 |
@@ -78,9 +78,9 @@
 
 | 能力 | 合同 |
 | --- | --- |
-| 操作 | HTTP JSON。服务端按租户、登录账号、对象权限和当前状态执行。创建运行返回 `run_id`、`user_message_id`、`assistant_message_id` 和当前状态；结果表示已接收，不要求发起端持续持有发送请求。重复发送使用同一个 `client_request_id`；更新项目、会话等对象使用版本条件，旧版本提交返回冲突。 |
+| 操作 | HTTP JSON。服务端按租户、登录账号、对象权限和当前状态执行。会话标题和描述按字段 `old`、`new` 检查冲突，创建防重尚未实现。项目更新拟按版本检查。1C 拟用 `client_request_id` 标识同一发送，创建运行返回 `run_id`、`user_message_id`、`assistant_message_id` 和当前状态，不要求发起端持续持有请求。 |
 | 查询 | HTTP JSON。返回当前可见对象或列表及各对象的业务版本。活跃运行可按空间筛选、按会话读取。列表分页使用稳定排序和分页令牌，通知使旧列表页失效时重新拉取。 |
-| 事件 | SSE。业务提交后发布轻量通知，包含 `event_id`、`type`、`schema_version`、`occurred_at`、`subject` 和 `data`。例如 `subject` 为 `{"type":"session","id":"s-3","version":"12"}`，版本以十进制字符串传输、按数值比较。`data` 只带必要信息，不使用界面文案、控件名称或布局表达业务含义。 |
+| 账号事件 | Centrifuge WebSocket 传输 Protobuf `Event`，含 `event_id`、`occurred_at` 和 `google.protobuf.Any payload`。资源变化用 `ResourceChanged`，只带资源类型、引用、操作和变更字段。`resource.version` 为 `int64`，正数用于比较同一资源的新旧，缺省或为 0 时回查。 |
 
 对象状态和错误使用稳定编码。例如 `run.started` 的载荷包含 `run_id`、`session_id`、`assistant_message_id`、实际目标和开始时间。通用错误返回 `code`、`request_id` 和必要的限域详情，例如 `revision_conflict`、`run_already_active`、`target_offline`、`capability_unavailable`。客户端使用编码决定如何处理，中文文案由客户端负责。新增可选字段向后兼容；已有字段和事件类型不得改义。客户端忽略不关心的事件；关注的类型无法识别其版本时重读对象，不能用旧规则解释新载荷。
 
@@ -88,21 +88,21 @@
 
 | 订阅 | 业务事实 | 载荷边界 |
 | --- | --- | --- |
-| 账号公共流 | `project.created/updated/archived`、`session.created/updated/deleted`、`run.queued/started/waiting/finished`、`device.availability_changed`。会话关联、改名、置顶归为会话更新，携带变更字段。 | 每个客户端为每个登录账号自动建立一条 `GET /api/v1/sync/events`，默认接收个人变化。共享空间和高频资源按关注集分发。完整信息按权限查询。 |
-| 会话事件流（1C） | `message.created/updated`、`run.status_changed`、`memory.recalled`、`thinking.delta`、`answer.delta`、`tool.started/progress/finished`、`prompt.raised/resolved`、`artifact.status_changed`。 | 打开会话或明确关注时独立连接，跨轮持续。记忆和思考只发布服务端策略允许展示的内容。子 Agent 的可见进度通过父工具调用标识关联；产物传引用和状态，文件正文走下载接口。 |
+| 公共账号连接 | 网页会话列表监听 `ResourceChanged`（`resource_type=session`）的创建、更新和删除。后续业务事件提案：`project.created/updated/archived`、`run.queued/started/waiting/finished`、`device.availability_changed`。 | 网页应用统一持有连接，业务模块只注册本地监听，完整信息按权限查询。 |
+| 会话事件流（1C 提案） | `message.created/updated`、`run.status_changed`、`memory.recalled`、`thinking.delta`、`answer.delta`、`tool.started/progress/finished`、`prompt.raised/resolved`、`artifact.status_changed`。 | 打开会话或明确关注时独立连接，跨轮持续。记忆和思考只发布服务端策略允许展示的内容。子 Agent 的可见进度通过父工具调用标识关联；产物传引用和状态，文件正文走下载接口。 |
 | 桌面执行连接 | 设备能力、执行派发、回执、取消、运行回报。 | 使用独立鉴权的 WebSocket。面对执行端的内部报文由服务端校验并转换成业务事实，观察端不直接消费。 |
 
-客户端统一管理连接。打开或关闭空间、增减高频资源时，客户端自动向 `PUT /api/v1/sync/connections/:id/subscriptions` 提交完整关注集，例如 `{"revision":3,"workspaces":["w-1"],"resources":[]}`。`:id` 取自本次 `ready` 的 `data.connection_id`。服务端核对租户、账号、连接归属和各项权限，按连接递增的 `revision` 替换集合，旧请求不能覆盖新集合。空数组清空对应关注，个人变化仍自动接收。
+旧方案的 `GET /api/v1/sync/events` 和 `PUT /api/v1/sync/connections/:id/subscriptions` 均未实现。空间与资源关注的目标是按权限分发，关闭空间不影响账号连接。
 
-业务模块只用本地 `on` 监听。例如桌面侧栏收到 `session.created` 后按 ID 查询；网页聊天页从会话流收到 `message.created`、运行状态和后续增量。发起端也按同一会话流确认正式消息，待发送提示只用于本地反馈。侧栏展开、滚动、弹窗、未发送草稿等保持本地。
+按 1C 提案，网页聊天页从会话流收到 `message.created`、运行状态和后续增量。发起端也按同一会话流确认正式消息，待发送提示只用于本地反馈。侧栏展开、滚动、弹窗、未发送草稿等保持本地。
 
 ### 5.3 提交、在线分发与断线恢复
 
-- **提交。** 创建会话及其版本提交成功后才发布 `session.created`。业务历史、任务和幂等结果独立持久化。Redis 可跨实例转发在线通知；发布失败不影响已提交结果。无持久同步日志、历史回放、事件游标或 `changes` 接口。
-- **分发。** 发送前复核租户、当前账号权限和有效订阅。个人、空间和资源范围同时命中时，同一连接按 `event_id` 只发一次。删除通知只向仍有权获知删除的接收者发送对象引用和版本。撤权后停止相关推送，客户端清理失效数据并重查可见范围。
-- **列表。** 服务端建立个人订阅后发 `ready`。客户端取到 `data.connection_id` 后查询当前列表；新增空间或资源等关注集生效后再查对应范围。查询期间缓存变化，按对象 ID 和版本合并列表、操作回执和通知，缺少详情按 ID 查询。保留删除版本，防止迟到的旧值恢复已删除对象。
-- **会话。** 1C 先连 `GET /api/v1/sessions/:id/events`，收到该流 `ready` 后再查 `GET /api/v1/sessions/:id/snapshot`。快照含已生成内容、各段末序号、活跃运行、工具和确认状态。查询期间暂存变化，按消息 ID 和段 ID 跳过已包含的片段，只追加连续的新片段，段序号有缺口就重取快照。文字可小批量保存和下发；工具及确认按各自 ID 更新，无需等待全文输出。
-- **恢复。** 退避重连时重新核权，收到新 `ready` 后向新连接重报完整关注集，重新初始化当前模块，后台模块按需加载。回到前台和周期校准时查询现状，修正漏收。客户端用心跳判断连接，服务端限制订阅数量和慢连接队列。
+- **提交。** 会话变更提交后发布进程内事件，在线投递另需[业务适配](personal-assistant/06-roadmap/phases/sync/04-server.md)。业务历史、任务和幂等结果应独立持久化；通知失败不影响已提交结果。
+- **分发目标。** 发送前复核租户、当前账号权限和有效订阅。多个授权入口投递同一变化时共用 `event_id`，由客户端去重。删除通知只向仍有权获知删除的接收者发送对象引用和版本。撤权后停止相关推送，客户端清理失效数据并重查可见范围。
+- **列表。** 登录后可先查本人网页会话列表。首次连接和重连触发 `connected` 后重新查询已加载的分页，再处理校准期间收到的变化。按会话 ID 和版本合并，拦截已删除会话的迟到回执和旧分页。
+- **会话（1C 提案）。** 先连独立 SSE `GET /api/v1/sessions/:id/events`，收到该流 `ready` 后再查 `GET /api/v1/sessions/:id/snapshot`。快照含已生成内容、各段末序号、活跃运行、工具和确认状态。查询期间暂存变化，按消息 ID 和段 ID 跳过已包含的片段，只追加连续的新片段，段序号有缺口就重取快照。文字可小批量保存和下发；工具及确认按各自 ID 更新，无需等待全文输出。
+- **恢复。** 退避重连时重新核权，按当前业务数据校准，不依赖同步日志、历史回放、事件游标或 `changes` 接口。后台模块按需加载。
 - **执行隔离。** 浏览器切页、桌面 WebView 重载或订阅断开只影响观察；设备执行由运行记录和执行租约管理。SSE 和 WebSocket 分别校验身份及租户，退出、令牌失效或权限撤销时关闭受影响的连接或重新授权。
 
 ### 5.4 网页与桌面传输
@@ -136,12 +136,12 @@ running ↔ reconnecting
 | 接口 | 用途 |
 | --- | --- |
 | `POST /api/v1/sessions/:id/runs`、`GET /api/v1/runs`、`GET /api/v1/runs/:id` | 发起运行、查活跃或历史运行。停止和确认沿用业务操作入口，绑定运行 ID。保留原有快答、Agent 单轮 HTTP 流和按消息续流，复用运行状态写入逻辑。 |
-| `GET/POST /api/v1/sessions`、现有会话更新／删除接口、`GET /api/v1/sessions/:id/snapshot` | 会话管理及当前消息、活跃运行和待确认状态查询。 |
+| `GET/POST /api/v1/sessions`、现有会话更新／删除接口 | 会话管理。 |
 | `GET /api/v1/devices`、`GET /api/v1/devices/connect`（WebSocket） | 返回当前租户内登录账号的电脑及能力；桌面用登录凭据自动建立执行连接。 |
 | `POST /api/v1/session-runs/:id/model-stream` | 桌面以本轮执行凭据发起模型推理；服务端选择模型并转发流式结果。 |
 | `GET/POST /api/v1/projects`、`GET/PATCH/DELETE /api/v1/projects/:id` | 按租户、账号和项目权限校验。项目归档或解绑保留既有对话和运行来源；目录配置按项目和设备保存。 |
-| `GET /api/v1/sync/events`、`PUT /api/v1/sync/connections/:id/subscriptions` | 建立账号公共 SSE，替换该连接的完整关注集。 |
-| `GET /api/v1/sessions/:id/events` | 1C 独立会话 SSE，就绪后查询当前快照。 |
+| `/api/v1/realtime/connect`（Centrifuge WebSocket） | 公共账号连接，`connected` 后校准列表。 |
+| `GET /api/v1/sessions/:id/events`、`GET /api/v1/sessions/:id/snapshot` | 1C 提案：独立会话详情 SSE 就绪后查询当前消息、活跃运行和待确认状态。 |
 | 项目工作目录接口、现有产物详情与下载接口、本轮产物上传接口 | 工作目录按项目和设备读写；产物上传按运行权限校验，提交成功后发布引用。 |
 
 - **服务端。** 在现有仓储、服务、路由中落地领域模型与权限，支持 PostgreSQL／SQLite 的运行、项目和业务版本迁移；会话服务提供统一运行入口，公共在线框架管理连接、关注集和分发。已有会话和消息继续可查。
@@ -154,7 +154,7 @@ running ↔ reconnecting
 | 场景 | 预期 |
 | --- | --- |
 | 任一端创建、改名、置顶或删除会话，并创建或修改项目 | 其他有权订阅的端在不刷新整页的情况下发现同一对象变化；不同界面能依据同一对象状态独立显示。 |
-| 打开共享空间，查询期间发生写入或关注请求乱序 | 关注生效后查询，暂存变化按 ID 和版本合并。旧 `revision` 不覆盖新集合，多范围命中同一通知只收一次。 |
+| 空间关注（后续目标）：查询期间发生写入或关注请求乱序 | 按 ID 和版本合并，旧请求不覆盖最新关注，多范围命中同一通知只处理一次。 |
 | 网页与桌面已打开同一会话，两端分别发起对话 | 另一端无需刷新即可看见新用户消息、逐段回复和完成状态；记录只有一份。 |
 | Windows 桌面观察一轮尚未完成的回复 | 首个可见阶段与回答片段在运行终态之前可达；桌面请求不把服务器 SSE 攒到响应结束。 |
 | 网页选同账号的在线 Mac，指定项目目录执行本机任务 | 桌面执行 AgentLoop，工具作用在目标目录；网页与桌面看到同一设备、进度和结果。切换到「对话」后，下一轮在服务端执行。 |
