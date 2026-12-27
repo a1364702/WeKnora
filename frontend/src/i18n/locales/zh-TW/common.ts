@@ -450,7 +450,7 @@ export default {
     deleteConfirmTitle: '刪除對話',
     deleteConfirmBody: '確定要刪除選中的 {count} 條對話嗎？刪除後無法復原。',
     deleteAllConfirmBody: '確定要刪除所有對話嗎？此操作無法復原。',
-    deleteSuccess: '已刪除',
+    deleteSuccess: '已刪除 {count} 則對話',
     deleteFailed: '刪除失敗，請稍後再試'
   },
   contextualGuide: {

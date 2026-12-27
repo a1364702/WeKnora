@@ -188,6 +188,12 @@ for the chart's database or other components. Object storage is another option
 only after configuring the provider and checking that all paths needed by your
 deployment are accessible to every replica.
 
+**Real-time notifications are currently guaranteed only within a single App
+node.** The WebSocket broker is in memory. With multiple App replicas, a write
+on one replica may not notify clients connected to another. Shared file storage
+does not change this. Keep `app.replicaCount: 1` if you rely on live updates;
+the web session list also reloads on page refresh and reconnection.
+
 ### Mounting Extra Volumes into the App Pod
 
 The chart mounts a single `data-files` volume by default. Use

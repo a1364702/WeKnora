@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/collaboration"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -56,7 +57,13 @@ func TestForgetSessionsDeletesChildConversationsAndRecords(t *testing.T) {
 	createCleanupGroup(t, s, "parent", "m1", "completed", []*collaboration.Member{childMember("child")})
 	createCleanupGroup(t, s, "other", "m2", "completed", []*collaboration.Member{childMember("kept-child")})
 
-	s.forgetSessions(ctx, 7, "u", []string{"parent"})
+	events, err := event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
+	s.events = events
+	RegisterEvents(s)
+	events.Session.Deleted.EmitAfterCommit(ctx, []event.SessionEventData{
+		{TenantID: 7, OwnerID: "u", SessionID: "parent"},
+	})
 
 	var live []string
 	require.NoError(t, s.db.Model(&types.Session{}).Where("kind = ?", types.SessionKindAgentDelegated).

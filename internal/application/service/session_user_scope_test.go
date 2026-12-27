@@ -45,7 +45,7 @@ func newTestSessionService(t *testing.T) (*sessionService, *gorm.DB) {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&types.Session{}))
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &testListSessionsIMChannelSession{}))
 
 	return &sessionService{
 		sessionRepo: repository.NewSessionRepository(db),
@@ -53,8 +53,7 @@ func newTestSessionService(t *testing.T) (*sessionService, *gorm.DB) {
 }
 
 func TestPersonalIMSessionScope(t *testing.T) {
-	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
+	svc, _ := newTestSessionService(t)
 	owner := "personal_im:sender-a"
 	imCtx := types.WithPrincipalAuthSource(types.WithPrincipal(testSessionScopeContext(1, "system-1"),
 		types.Principal{Type: types.PrincipalIMUser, ID: "sender-a"}), types.AuthSourceIM)
@@ -177,7 +176,8 @@ func TestUpdateSessionPreservesMaintenanceDescription(t *testing.T) {
 	}
 	require.NoError(t, db.Create(row).Error)
 
-	_, err := svc.UpdateSession(testSessionScopeContext(1, "alice"), types.SessionUpdate{
+	ctx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, types.TenantRoleAdmin)
+	_, err := svc.UpdateSession(ctx, types.SessionUpdate{
 		ID:          row.ID,
 		TenantID:    1,
 		Title:       &types.Change[string]{Old: row.Title, New: "unhide me"},
@@ -285,7 +285,6 @@ func TestGetOwnedSessionDeniesAdminOnAPIKeySessions(t *testing.T) {
 
 func TestListSessionsAPISourceRequiresAdminAndReturnsAllKeys(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	key1 := &types.Session{TenantID: 1, UserID: types.SessionOwnerAPITenantKeyPrefix + "1:10", Title: "key1"}
 	key2 := &types.Session{TenantID: 1, UserID: types.SessionOwnerAPITenantKeyPrefix + "1:20", Title: "key2"}
@@ -317,7 +316,6 @@ func TestListSessionsAPISourceRequiresAdminAndReturnsAllKeys(t *testing.T) {
 
 func TestGetSessionAllowsAdminToReadAPIExternalUserSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	apiSession := &types.Session{
 		TenantID: 1,
@@ -338,7 +336,6 @@ func TestGetSessionAllowsAdminToReadAPIExternalUserSession(t *testing.T) {
 
 func TestListSessionsIMSourceRequiresAdmin(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	imSession := &types.Session{TenantID: 1, Title: "feishu chat"}
 	require.NoError(t, db.Create(imSession).Error)
@@ -361,7 +358,6 @@ func TestListSessionsIMSourceRequiresAdmin(t *testing.T) {
 
 func TestListSessionsEmbedSourceRequiresAdmin(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	embed := &types.Session{
 		TenantID:    1,
@@ -386,7 +382,6 @@ func TestListSessionsEmbedSourceRequiresAdmin(t *testing.T) {
 
 func TestGetSessionDeniesViewerOnIMSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	imSession := &types.Session{TenantID: 1, Title: "feishu chat"}
 	require.NoError(t, db.Create(imSession).Error)
@@ -422,7 +417,6 @@ func TestGetSessionAllowsAPITenantRuntimeToReadOwnAPIKeySession(t *testing.T) {
 
 func TestGetSessionDeniesAPITenantRuntimeFromReadingIMSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	imSession := &types.Session{TenantID: 1, Title: "feishu chat"}
 	require.NoError(t, db.Create(imSession).Error)
@@ -436,7 +430,6 @@ func TestGetSessionDeniesAPITenantRuntimeFromReadingIMSession(t *testing.T) {
 
 func TestGetSessionDeniesAPIExternalUserRuntimeFromReadingIMSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	imSession := &types.Session{TenantID: 1, Title: "feishu chat"}
 	require.NoError(t, db.Create(imSession).Error)
@@ -450,7 +443,6 @@ func TestGetSessionDeniesAPIExternalUserRuntimeFromReadingIMSession(t *testing.T
 
 func TestGetSessionAllowsIMRuntimeToReadIMSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	imSession := &types.Session{TenantID: 1, Title: "feishu chat"}
 	require.NoError(t, db.Create(imSession).Error)
@@ -473,11 +465,12 @@ func TestGetSessionAllowsIMRuntimeToReadIMSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, imSession.ID, got.ID)
 	require.Equal(t, "feishu", got.IMPlatform)
+	_, err = loadSessionForManage(ctx, svc.sessionRepo, 1, types.SessionOwnerIDFromContext(ctx), imSession.ID)
+	require.NoError(t, err)
 }
 
 func TestGetSessionAllowsEmbedRuntimeToReadOwnEmbedSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	// An embed-widget session: description marks the channel, user_id is the
 	// per-session principal's storage id (see CreateEmbedSession).
@@ -507,7 +500,6 @@ func TestGetSessionAllowsEmbedRuntimeToReadOwnEmbedSession(t *testing.T) {
 
 func TestGetSessionDeniesEmbedRuntimeFromReadingForeignEmbedSession(t *testing.T) {
 	svc, db := newTestSessionService(t)
-	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 
 	// A session owned by a different embed session principal.
 	owner := types.EmbedSessionPrincipal(1, "ch-1", "sess-other")

@@ -43,7 +43,7 @@
                     </div>
                 </transition>
             </div>
-            <div class="create-chat-composer">
+            <div class="create-chat-composer" :inert="creating">
                 <div v-if="hostSandboxEnabled" class="project-dir-bar">
                     <button type="button" class="project-dir-bar__btn"
                         :class="{ 'is-bound': !!selectedProjectDir, 'is-picking': pickingProjectDir }"
@@ -57,7 +57,7 @@
                     <button v-if="selectedProjectDir" type="button" class="project-dir-bar__clear"
                         :aria-label="$t('createChat.clearProject')" @click="clearProjectDir">×</button>
                 </div>
-                <InputField ref="inputFieldRef" @send-msg="sendMsg"></InputField>
+                <InputField :key="composerKey" ref="inputFieldRef" :composer-locked="creating" @send-msg="createNewSession" />
             </div>
         </div>
     </div>
@@ -73,8 +73,10 @@
 import { ref, watch, onMounted, nextTick, computed } from 'vue';
 import ContextualGuide from '@/components/ContextualGuide.vue';
 import InputField from '@/components/Input-field.vue';
+import type { AttachmentFile } from '@/components/AttachmentUpload.vue';
+import type { MentionRequestItem } from '@/types/mention';
 import { createSessions } from "@/api/chat/index";
-import { notifySessionMutation } from '@/components/sessionMutations';
+import { useWebSessionCreate } from '@/components/useWebSessionCreate';
 import { isRequestCanceled } from '@/utils/requestContext';
 import { pickHostProjectDir } from '@/utils/desktopProjectDir';
 import { projectDirBasename, shouldRenderHostProjectSettings, withOptionalProjectDir } from '@/utils/hostWorkspace';
@@ -82,6 +84,7 @@ import { getSuggestedQuestions } from "@/api/agent/index";
 import type { SuggestedQuestion } from "@/api/agent/index";
 import { questionOriginFromSuggestion, type SendMessageOptions } from '@/utils/questionOrigin';
 import { useMenuStore } from '@/stores/menu';
+import { useAuthStore } from '@/stores/auth';
 import { useSettingsStore } from '@/stores/settings';
 import { useUIStore } from '@/stores/ui';
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities';
@@ -94,11 +97,12 @@ import { useKnowledgeBaseCreationNavigation } from '@/hooks/useKnowledgeBaseCrea
 const router = useRouter();
 const route = useRoute();
 const usemenuStore = useMenuStore();
+const authStore = useAuthStore();
 const settingsStore = useSettingsStore();
 onBeforeRouteLeave((to) => {
     // The first send carries the draft into its new session; abandoning the
     // composer must not make this a default for the next conversation.
-    if (!to.path.startsWith('/platform/chat/') || !usemenuStore.isFirstSession) {
+    if (!usemenuStore.firstQuerySessionId || to.params.chatid !== usemenuStore.firstQuerySessionId) {
         settingsStore.reasoningEffortOverride = '';
     }
 });
@@ -112,6 +116,18 @@ const hostSandboxEnabled = computed(() =>
 );
 const selectedProjectDir = ref('');
 const pickingProjectDir = ref(false);
+const { create, creating, reset } = useWebSessionCreate();
+const composerKey = ref(0);
+watch([() => settingsStore.newChatRevision, () => authStore.workspaceContext], () => {
+    // 同页新建也要隔离旧输入框中仍在等待模型校验的提交。
+    reset();
+    if (usemenuStore.firstQuerySessionId) {
+        usemenuStore.changeIsFirstSession(false);
+        usemenuStore.changeFirstQuery('');
+    }
+    composerKey.value++;
+    selectedProjectDir.value = '';
+}, { flush: 'sync' });
 
 const showChatContextualGuide = computed(() => {
     return route.name === 'globalCreatChat' || route.name === 'kbCreatChat';
@@ -240,52 +256,47 @@ const inputFieldRef = ref();
 // The suggestion's source rides with this send to the new session's first
 // request, so the agent searches it before answering.
 const handleSuggestedQuestionClick = (item: SuggestedQuestion) => {
+    if (creating.value) return;
     inputFieldRef.value?.triggerSend(item.question, { questionOrigin: questionOriginFromSuggestion(item) });
 };
 
-const sendMsg = (value: string, modelId: string, mentionedItems: any[], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) => {
-    createNewSession(value, modelId, mentionedItems, imageFiles, attachmentFiles, options);
-}
-
-async function createNewSession(value: string, modelId: string, mentionedItems: any[] = [], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) {
-    const origin = router.currentRoute.value;
-    const selectedKbs = settingsStore.settings.selectedKnowledgeBases || [];
-    const selectedFiles = settingsStore.settings.selectedFiles || [];
-
-    // 构建 session 数据，包含 Agent 配置
-    const sessionData: any = {};
-
-    // 添加 Agent 配置（知识库信息在 agent_config 中）
-    sessionData.agent_config = {
+function createNewSession(
+    value: string, modelId: string, mentionedItems: MentionRequestItem[] = [], imageFiles: File[] = [],
+    attachmentFiles: AttachmentFile[] = [], options: SendMessageOptions = {},
+) {
+    if (creating.value) return;
+    const projectDir = selectedProjectDir.value.trim();
+    const intent = [
+        projectDir, value, modelId, settingsStore.selectedAgentId, settingsStore.selectedAgentSourceTenantId,
+        ...mentionedItems.flatMap(item => [item.type, item.id, item.kb_id, item.service_id, item.skill_name]),
+        ...imageFiles, ...attachmentFiles.map(item => item.file),
+    ];
+    const agent_config = {
         enabled: true,
         max_iterations: settingsStore.agentConfig.maxIterations,
         temperature: settingsStore.agentConfig.temperature,
-        knowledge_bases: selectedKbs,  // 所有选中的知识库
-        knowledge_ids: selectedFiles,  // 所有选中的普通知识/文件
+        knowledge_bases: settingsStore.settings.selectedKnowledgeBases || [],
+        knowledge_ids: settingsStore.settings.selectedFiles || [],
         allowed_tools: settingsStore.agentConfig.allowedTools
     };
 
-    try {
-        const res = await createSessions(withOptionalProjectDir(sessionData, selectedProjectDir.value));
-        if (res.data && res.data.id) {
-            notifySessionMutation({ sessionId: res.data.id, created: res.data });
-            if (origin !== router.currentRoute.value) return;
-            await navigateToSession(res.data.id, value, modelId, mentionedItems, imageFiles, attachmentFiles, options);
-        } else if (origin === router.currentRoute.value) {
-            console.error('[createChat] Failed to create session');
-            MessagePlugin.error(t('createChat.messages.createFailed'));
-        }
-    } catch (error) {
-        if (isRequestCanceled(error) || origin !== router.currentRoute.value) return;
-        console.error('[createChat] Create session error:', error);
-        MessagePlugin.error(t('createChat.messages.createError'));
-    }
-}
-
-const navigateToSession = async (sessionId: string, value: string, modelId: string, mentionedItems: any[], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) => {
-    usemenuStore.changeIsFirstSession(true);
-    usemenuStore.changeFirstQuery(value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null);
-    router.push(`/platform/chat/${sessionId}`);
+    return create(
+        intent,
+        id => createSessions(withOptionalProjectDir({ client_request_id: id, agent_config }, projectDir)),
+        async sessionId => {
+            usemenuStore.changeIsFirstSession(true);
+            usemenuStore.changeFirstQuery(
+                value, mentionedItems, modelId, imageFiles, attachmentFiles, options.questionOrigin ?? null, sessionId);
+            try {
+                return await router.push(`/platform/chat/${sessionId}`);
+            } finally {
+                // 导航被拦截或改道时，草稿仍归创建页；不能清掉后一次创建的首问。
+                if (router.currentRoute.value.params.chatid !== sessionId && usemenuStore.firstQuerySessionId === sessionId) {
+                    usemenuStore.changeIsFirstSession(false);
+                    usemenuStore.changeFirstQuery('');
+                }
+            }
+        });
 }
 
 const handleKBEditorSuccess = (kbId: string) => {
@@ -298,10 +309,11 @@ function clearProjectDir() {
 
 async function openProjectDir() {
     if (pickingProjectDir.value) return;
+    const key = composerKey.value;
     pickingProjectDir.value = true;
     try {
         const picked = await pickHostProjectDir();
-        if (picked) selectedProjectDir.value = picked;
+        if (picked && key === composerKey.value) selectedProjectDir.value = picked;
     } catch (e: any) {
         MessagePlugin.error(e?.message || t('createChat.pickFailed'));
     } finally {

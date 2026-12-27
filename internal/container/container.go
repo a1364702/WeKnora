@@ -563,6 +563,7 @@ func BuildContainer(base *dig.Container) *dig.Container {
 	must(container.Provide(service.NewDataSourceService))
 	must(container.Provide(service.NewHousekeepingService))
 	must(container.Provide(service.NewDocumentProgressService))
+	registerRealtime(container)
 
 	// 各业务服务就绪后先绑定事件，随后启动后台任务和 HTTP 入口。
 	must(container.bindEvents())
@@ -832,8 +833,6 @@ func BuildContainer(base *dig.Container) *dig.Container {
 
 	// Router configuration
 	logger.Debugf(ctx, "[Container] Registering router and starting task server...")
-	must(container.Provide(realtime.NewNode))
-	must(container.Provide(realtime.NewPublisher))
 	must(container.Provide(router.NewRouter))
 	if redisAvailable {
 		must(container.Invoke(router.RunAsynqServer))
@@ -926,6 +925,13 @@ func registerChatLocalImageResolver(
 		}
 		return data, true
 	}
+}
+
+// 实时节点和统一订阅者必须在 bindEvents 前一起注册，不能等到 HTTP 路由初始化。
+func registerRealtime(container *appContainer) {
+	must(container.Provide(realtime.NewNode))
+	must(container.Provide(realtime.NewPublisher))
+	must(container.Provide(service.NewSyncService))
 }
 
 // must is a helper function for error handling

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -129,6 +130,13 @@ func rewindCompletedTurn(userID, assistantID, sandboxID, sha string, offset time
 	return turn
 }
 
+func newRewindEvents(t *testing.T) event.Events {
+	t.Helper()
+	events, err := event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
+	return events
+}
+
 func newRewindFixture(t *testing.T, port SessionRewindSandboxPort, messages []*types.Message) (
 	*SessionRewindService, *fakeMessageStore,
 ) {
@@ -137,7 +145,7 @@ func newRewindFixture(t *testing.T, port SessionRewindSandboxPort, messages []*t
 		ID: "src", TenantID: 1, UserID: "u1", Title: "原会话", SandboxConfigID: "cfg-1",
 	})
 	msgs := newFakeMessageStore(messages)
-	return NewSessionRewindService(sessions, msgs, port, nil, nil), msgs
+	return NewSessionRewindService(sessions, msgs, port, nil, newRewindEvents(t)), msgs
 }
 
 func TestRewindUserPointDeletesItselfAndResetsToPreviousAssistant(t *testing.T) {
@@ -384,7 +392,7 @@ func TestRewindRejectsEmptyOwnerSession(t *testing.T) {
 		ID: "src", TenantID: 1, UserID: "", Title: "租户会话",
 	})
 	msgs := newFakeMessageStore(turn)
-	svc := NewSessionRewindService(sessions, msgs, port, nil, nil)
+	svc := NewSessionRewindService(sessions, msgs, port, nil, newRewindEvents(t))
 
 	got, err := svc.Rewind(context.Background(), 1, "u1", "src", "u-1")
 
@@ -534,14 +542,31 @@ func TestRewindRetriesDeleteAfterWorkspaceReset(t *testing.T) {
 	require.Equal(t, []string{"u-1", "a-1"}, messageIDs(msgs.messages))
 }
 
+type rewindKnowledgeIDs []string
+
+func (ids *rewindKnowledgeIDs) DeleteMessageKnowledge(_ context.Context, id string) {
+	*ids = append(*ids, id)
+}
+
 func TestRewindCleansArtifactsAndStreamsForDeletedMessages(t *testing.T) {
 	turn := rewindCompletedTurn("u-1", "a-1", "sbx-1", rewindSHA1, 0)
 	later := rewindCompletedTurn("u-2", "a-2", "sbx-1", rewindSHA2, 10*time.Second)
 	later[1].Artifacts = types.MessageArtifacts{{URL: "blob://a2", FileName: "out.txt"}}
+	later[1].KnowledgeID = "k2"
 	port := newFakeRewindPort()
 	svc, msgs := newRewindFixture(t, port, append(turn, later...))
 	streams := &fakeRewindStream{}
 	svc.liveRuns = streams
+	var knowledge rewindKnowledgeIDs
+	svc.knowledge = &knowledge
+	var received []event.MessageDeletedData
+	var inOrder bool
+	svc.events.Message.Deleted.On(func(_ context.Context, data event.MessageDeletedData) error {
+		received = append(received, data)
+		inOrder = port.rewindHeld && len(knowledge) == 1 && knowledge[0] == "k2" &&
+			len(streams.dropped) == 0 && len(msgs.tombstoned) == 0
+		return errors.New("suggestion cleanup failed")
+	})
 
 	got, err := svc.Rewind(context.Background(), 1, "u1", "src", "a-1")
 
@@ -549,6 +574,10 @@ func TestRewindCleansArtifactsAndStreamsForDeletedMessages(t *testing.T) {
 	require.Equal(t, 2, got.DeletedMessages)
 	require.Equal(t, []types.ArtifactRef{{MessageID: "a-2", Position: 0}}, msgs.tombstoned)
 	require.Equal(t, []string{"u-2", "a-2"}, streams.dropped)
+	require.True(t, inOrder)
+	require.Equal(t, []event.MessageDeletedData{
+		{TenantID: 1, OwnerID: "u1", SessionID: "src", MessageIDs: []string{"u-2", "a-2"}},
+	}, received)
 }
 
 func TestRewindIncompleteLaterTurnIsBusy(t *testing.T) {
@@ -592,7 +621,7 @@ func newUnopenedForkRewindFixture(
 		SandboxConfigID: "cfg-1", ForkBootstrap: bootstrap,
 	})
 	msgs := newFakeMessageStore(messages)
-	svc := NewSessionRewindService(sessions, msgs, port, nil, nil)
+	svc := NewSessionRewindService(sessions, msgs, port, nil, newRewindEvents(t))
 	return svc, sessions, msgs, port
 }
 
@@ -717,7 +746,7 @@ func TestRewindLiveSandboxDoesNotRewritePendingBootstrap(t *testing.T) {
 		ForkBootstrap: pendingForkBootstrap(rewindSHA2),
 	})
 	msgs := newFakeMessageStore(append(turn1, later...))
-	svc := NewSessionRewindService(sessions, msgs, port, nil, nil)
+	svc := NewSessionRewindService(sessions, msgs, port, nil, newRewindEvents(t))
 
 	got, err := svc.Rewind(context.Background(), 1, "u1", "src", "u-2")
 

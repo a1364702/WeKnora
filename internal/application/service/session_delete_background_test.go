@@ -13,7 +13,13 @@ import (
 )
 
 type recordingDeleteListener struct {
-	deleted []interfaces.SessionRef
+	deleted []interfaces.SessionRef // 尝试关闭后台入口的会话。
+	aborted []interfaces.SessionRef // 未实际提交删除、应恢复后台入口的会话。
+}
+
+func (l *recordingDeleteListener) OnDeleteAborted(_ context.Context, s interfaces.SessionRef) error {
+	l.aborted = append(l.aborted, s)
+	return nil
 }
 
 func (l *recordingDeleteListener) OnStop(context.Context, interfaces.SessionRef) error { return nil }
@@ -61,7 +67,8 @@ func TestDeleteSessionNotifiesBackgroundListeners(t *testing.T) {
 func TestBatchDeleteSessionsNotifiesBackgroundListeners(t *testing.T) {
 	svc, listener := newDeleteBackgroundFixture(t, "s1", "s2")
 
-	require.NoError(t, svc.BatchDeleteSessions(testSessionScopeContext(1, "u1"), []string{"s1", "s2"}))
+	_, err := svc.BatchDeleteSessions(testSessionScopeContext(1, "u1"), []string{"s1", "s2"})
+	require.NoError(t, err)
 
 	require.ElementsMatch(t, []interfaces.SessionRef{
 		{TenantID: 1, SessionID: "s1"}, {TenantID: 1, SessionID: "s2"},
@@ -72,8 +79,21 @@ func TestBatchDeleteSessionsNotifiesBackgroundListeners(t *testing.T) {
 func TestDeleteAllSessionsNotifiesBackgroundListeners(t *testing.T) {
 	svc, listener := newDeleteBackgroundFixture(t, "s1", "s2")
 
-	require.NoError(t, svc.DeleteAllSessions(testSessionScopeContext(1, "u1")))
+	_, err := svc.DeleteAllSessions(testSessionScopeContext(1, "u1"))
+	require.NoError(t, err)
 
 	require.Len(t, listener.deleted, 2)
 	requireNoBackgroundLeft(t, svc, "s1")
+}
+
+func TestBatchDeleteReopensOnlyUncommittedSessions(t *testing.T) {
+	svc, listener := newDeleteBackgroundFixture(t, "a", "b", "c")
+	finish, err := svc.beginBackgroundDelete(t.Context(), []*types.Session{
+		{TenantID: 1, ID: "a"}, {TenantID: 1, ID: "b"}, {TenantID: 1, ID: "c"},
+	})
+	require.NoError(t, err)
+	// 第二个请求先提交 c；第一批即使没有命中 c 也不能重新放行。
+	require.NoError(t, svc.DeleteSession(testSessionScopeContext(1, "u1"), "c"))
+	finish(map[string]bool{"a": true})
+	require.Equal(t, []interfaces.SessionRef{{TenantID: 1, SessionID: "b"}}, listener.aborted)
 }

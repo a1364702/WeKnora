@@ -13,7 +13,6 @@ import (
 type fieldUpdate struct {
 	query     *gorm.DB
 	values    map[string]any
-	fields    []string
 	conflicts apperrors.FieldConflicts
 }
 
@@ -38,6 +37,5 @@ func compareField[T comparable](u *fieldUpdate, column string, current T, change
 	u.query = u.query.Where("COALESCE(?, ?) = ?", clause.Column{Name: column}, zero, current)
 	if current != change.New {
 		u.values[column] = change.New
-		u.fields = append(u.fields, column)
 	}
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
@@ -14,16 +15,62 @@ import (
 )
 
 type sessionEventMessageRepo struct {
-	interfaces.MessageRepository
-	err error
+	interfaces.MessageRepository          // 只模拟清空消息及关联知识查询。
+	ids                          []string // 本次实际清空的消息，空列表表示没有命中。
+	err                          error    // 模拟数据库提交失败，nil 表示成功。
 }
 
-func (*sessionEventMessageRepo) GetKnowledgeIDsBySessionID(context.Context, string) ([]string, error) {
+type sessionSourceRepo struct {
+	interfaces.SessionRepository     // 仅核实批次，不替代业务归属判断。
+	lookups                      int // 统计来源查询轮次，不能随会话逐条增加。
+}
+
+func (r *sessionSourceRepo) GetIMSessionIDs(context.Context, uint64, []string) (map[string]bool, error) {
+	r.lookups++
+	return map[string]bool{"0": true}, nil
+}
+
+func TestSessionEventsGroupCommittedDeletesByOwner(t *testing.T) {
+	events, err := event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
+	repo := &sessionSourceRepo{}
+	svc := sessionService{events: events, sessionRepo: repo}
+	var received [][]event.SessionEventData
+	events.Session.Deleted.On(func(_ context.Context, batch []event.SessionEventData) error {
+		received = append(received, batch)
+		return nil
+	})
+
+	var rows []*types.Session
+	for i := range 401 {
+		rows = append(rows, &types.Session{
+			ID: strconv.Itoa(i), TenantID: 7, UserID: "alice", OwnerAuthSource: types.AuthSourceWeb,
+		})
+	}
+	rows = append(rows, &types.Session{ID: "other", TenantID: 7, UserID: "bob", OwnerAuthSource: types.AuthSourceWeb})
+	svc.emitSessionsDeleted(t.Context(), rows)
+
+	require.Len(t, received, 3)
+	require.Equal(t, 3, repo.lookups)
+	seen := make(map[string]bool)
+	for _, batch := range received {
+		require.LessOrEqual(t, len(batch), 400)
+		for _, data := range batch {
+			require.Equal(t, batch[0].OwnerID, data.OwnerID)
+			require.Equal(t, data.SessionID != "0", data.Source == types.AuthSourceWeb)
+			require.False(t, seen[data.SessionID])
+			seen[data.SessionID] = true
+		}
+	}
+	require.Len(t, seen, len(rows))
+}
+
+func (*sessionEventMessageRepo) GetKnowledgeIDsBySessionIDs(context.Context, []string) ([]string, error) {
 	return nil, nil
 }
 
-func (r *sessionEventMessageRepo) DeleteMessagesBySessionID(context.Context, string) error {
-	return r.err
+func (r *sessionEventMessageRepo) DeleteMessagesBySessionID(context.Context, string) ([]string, []string, error) {
+	return r.ids, nil, r.err
 }
 
 func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
@@ -32,7 +79,7 @@ func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	require.NoError(t, db.AutoMigrate(&types.Session{}))
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &testListSessionsIMChannelSession{}))
 
 	bus := event.NewEventBus()
 	events, err := event.NewEvents(bus)
@@ -47,11 +94,14 @@ func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
 	}
 	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1))
 	ctx = context.WithValue(ctx, types.UserIDContextKey, "alice")
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
 	session, err := svc.CreateSession(ctx, &types.Session{TenantID: 1, UserID: "alice", Title: "Old title", Description: "Unchanged"})
 	require.NoError(t, err)
-	data := event.SessionEventData{SessionID: session.ID, TenantID: session.TenantID, OwnerID: "alice"}
+	data := event.SessionEventData{
+		SessionID: session.ID, TenantID: session.TenantID, OwnerID: "alice", Version: 1, Source: types.AuthSourceWeb,
+	}
 	require.Len(t, received, 1)
-	require.Equal(t, events.Session.Created.EventType, received[0].Type)
+	require.Equal(t, event.EventType("session.created"), received[0].Type)
 	require.Equal(t, data, received[0].Data)
 
 	update := types.SessionUpdate{
@@ -62,7 +112,8 @@ func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
 	_, err = svc.UpdateSession(ctx, update)
 	require.NoError(t, err)
 	require.Len(t, received, 2)
-	require.Equal(t, events.Session.Updated.EventType, received[1].Type)
+	require.Equal(t, event.EventType("session.updated"), received[1].Type)
+	data.Version = 2
 	require.Equal(t, data, received[1].Data)
 	_, err = svc.UpdateSession(ctx, update)
 	require.NoError(t, err)
@@ -74,14 +125,90 @@ func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
 	require.Len(t, received, 2)
 	messageRepo.err = nil
 	require.NoError(t, messages.ClearSessionMessages(ctx, session.ID))
+	require.Len(t, received, 2)
+	messageRepo.ids = []string{"m1", "m2"}
+	require.NoError(t, messages.ClearSessionMessages(ctx, session.ID))
 	require.Len(t, received, 3)
-	require.Equal(t, events.Session.MessageCleared.EventType, received[2].Type)
-	require.Equal(t, data, received[2].Data)
+	require.Equal(t, event.EventType("session.message_cleared"), received[2].Type)
+	require.Equal(t, event.MessageDeletedData{
+		SessionID: session.ID, TenantID: session.TenantID, OwnerID: "alice", MessageIDs: messageRepo.ids,
+	}, received[2].Data)
+
+	_, err = svc.SetSessionPinned(ctx, session.ID, true)
+	require.NoError(t, err)
+	require.Len(t, received, 4)
+	order := data
+	order.OrderOnly = true
+	require.Equal(t, order, received[3].Data)
 
 	_, deleted, err := svc.deleteSessionBatch(ctx, session.TenantID, map[string][]string{session.UserID: {session.ID}})
 	require.NoError(t, err)
 	require.True(t, deleted[session.ID])
-	require.Len(t, received, 4)
-	require.Equal(t, events.Session.Deleted.EventType, received[3].Type)
-	require.Equal(t, data, received[3].Data)
+	require.Len(t, received, 5)
+	require.Equal(t, event.EventType("session.deleted"), received[4].Type)
+	data.Version = 3
+	require.Equal(t, []event.SessionEventData{data}, received[4].Data)
+}
+
+func TestSessionEventWebScope(t *testing.T) {
+	for name, row := range map[string]types.Session{
+		"legacy":      {},
+		"internal":    {OwnerAuthSource: types.AuthSourceInternal},
+		"api":         {OwnerAuthSource: types.AuthSourceAPITenantKey},
+		"embed":       {OwnerAuthSource: types.AuthSourceEmbed},
+		"im":          {OwnerAuthSource: types.AuthSourceIM},
+		"delegated":   {OwnerAuthSource: types.AuthSourceWeb, Kind: types.SessionKindAgentDelegated},
+		"assistant":   {OwnerAuthSource: types.AuthSourceWeb, Kind: types.SessionKindAssistant},
+		"maintenance": {OwnerAuthSource: types.AuthSourceWeb, Description: types.SkillMaintenanceSessionMarker},
+		"embedMarker": {OwnerAuthSource: types.AuthSourceWeb, Description: types.EmbedSessionMarkerPrefix},
+	} {
+		row.ID, row.UserID, row.TenantID = name, "alice", 1
+		data := sessionEventData(&row)
+		require.NotEqual(t, types.SessionSourceWeb, data.Source, name)
+		require.NoError(t, (&syncService{}).onSessionCreated(t.Context(), data), name)
+	}
+}
+
+func TestSessionEventDeletedWithUnverifiedOrigin(t *testing.T) {
+	svc, db := newTestSessionService(t)
+	require.NoError(t, db.Migrator().DropTable(&testListSessionsIMChannelSession{}))
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { pool.Close() })
+	svc.events, err = event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
+	var deleted []event.SessionEventData
+	svc.events.Session.Deleted.On(func(_ context.Context, data []event.SessionEventData) error {
+		deleted = append(deleted, data...)
+		return nil
+	})
+
+	// 第一次缺少映射表，第二次存在 IM 历史映射。两种情况都须保留内部清理事件。
+	for _, origin := range []string{"unavailable", "im"} {
+		row := &types.Session{TenantID: 1, UserID: "alice", OwnerAuthSource: types.AuthSourceWeb}
+		require.NoError(t, db.Create(row).Error)
+		if origin == "im" {
+			require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
+			require.NoError(t, db.Create(&testListSessionsIMChannelSession{SessionID: row.ID, Platform: "feishu"}).Error)
+		}
+		_, _, err := svc.deleteSessionBatch(t.Context(), 1, map[string][]string{"alice": {row.ID}})
+		require.NoError(t, err)
+	}
+	require.Len(t, deleted, 2)
+	for _, data := range deleted {
+		require.Empty(t, data.Source, data.SessionID)
+	}
+}
+
+func TestViewerCannotPinUnownedIMSession(t *testing.T) {
+	svc, db := newTestSessionService(t)
+	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
+	row := &types.Session{TenantID: 1}
+	require.NoError(t, db.Create(row).Error)
+	require.NoError(t, db.Create(&testListSessionsIMChannelSession{SessionID: row.ID, Platform: "feishu"}).Error)
+	count, err := svc.SetSessionPinned(testSessionScopeContext(1, "alice"), row.ID, true)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	require.NoError(t, db.First(row).Error)
+	require.False(t, row.IsPinned)
 }

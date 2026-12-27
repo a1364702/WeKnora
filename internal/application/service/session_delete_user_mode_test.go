@@ -139,6 +139,7 @@ func newUserDeleteFixture(t *testing.T, mode string, retireErr error) *userDelet
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(
 		&types.Session{}, &types.SessionSandboxAssignment{}, &types.SandboxUserMachine{}, &types.Message{},
+		&testListSessionsIMChannelSession{},
 	))
 
 	repo := repository.NewSandboxAllocationRepository(db)
@@ -234,9 +235,9 @@ BEGIN SELECT RAISE(ABORT, 'injected session delete failure'); END`).Error)
 			case "single":
 				err = f.svc.DeleteSession(ctx, ids[0])
 			case "batch":
-				err = f.svc.BatchDeleteSessions(ctx, ids)
+				_, err = f.svc.BatchDeleteSessions(ctx, ids)
 			case "all":
-				err = f.svc.DeleteAllSessions(ctx)
+				_, err = f.svc.DeleteAllSessions(ctx)
 			}
 			require.ErrorContains(t, err, "injected session delete failure")
 			for _, id := range ids {
@@ -355,7 +356,8 @@ func TestBatchDeleteSessionsReleasesUserModeAndStillDestroysSessionMode(t *testi
 	require.NoError(t, err)
 	ctx := testSessionScopeContext(7, "u-1")
 
-	require.NoError(t, f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID, "s-1"}))
+	_, err = f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID, "s-1"})
+	require.NoError(t, err)
 
 	require.Eventually(t, func() bool {
 		return len(f.ops.workspaceDeletes()) == 1
@@ -372,9 +374,10 @@ func TestDeleteAllSessionsOnUserMachineReleasesThenCleans(t *testing.T) {
 	f.place(t, userDeleteSessionID)
 	ctx := testSessionScopeContext(7, "u-1")
 
-	require.NoError(t, f.svc.DeleteAllSessions(ctx))
+	_, err := f.svc.DeleteAllSessions(ctx)
+	require.NoError(t, err)
 
-	_, err := f.svc.sessionRepo.GetByID(ctx, 7, userDeleteSessionID)
+	_, err = f.svc.sessionRepo.GetByID(ctx, 7, userDeleteSessionID)
 	require.Error(t, err, "the listed session row is deleted")
 	require.Eventually(t, func() bool {
 		again := f.assignment(t, userDeleteSessionID)
@@ -406,7 +409,8 @@ func TestDeleteAllSessionsReclaimsBeforeDirectoryCleanup(t *testing.T) {
 		}
 	}
 	ctx := testSessionScopeContext(7, "u-1")
-	require.NoError(t, f.svc.DeleteAllSessions(ctx))
+	_, err := f.svc.DeleteAllSessions(ctx)
+	require.NoError(t, err)
 
 	select {
 	case <-reclaimEntered:
@@ -432,7 +436,7 @@ func TestDeleteAllSessionsLeavesRowsWhenTheListFails(t *testing.T) {
 	f.svc.sessionRepo = listFailSessionRepo{SessionRepository: f.svc.sessionRepo, err: boom}
 	ctx := testSessionScopeContext(7, "u-1")
 
-	err := f.svc.DeleteAllSessions(ctx)
+	_, err := f.svc.DeleteAllSessions(ctx)
 	require.ErrorIs(t, err, boom)
 	var row types.Session
 	require.NoError(t, f.db.Where("id = ?", userDeleteSessionID).Take(&row).Error)
@@ -447,9 +451,11 @@ func TestDeleteAllSessionsLeavesASessionCreatedAfterTheList(t *testing.T) {
 	f.svc.sessionRepo = &insertAfterListRepo{SessionRepository: f.svc.sessionRepo, db: f.db, lateID: lateID}
 	ctx := testSessionScopeContext(7, "u-1")
 
-	require.NoError(t, f.svc.DeleteAllSessions(ctx))
+	deleted, err := f.svc.DeleteAllSessions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{userDeleteSessionID}, deleted)
 
-	_, err := f.svc.sessionRepo.GetByID(ctx, 7, userDeleteSessionID)
+	_, err = f.svc.sessionRepo.GetByID(ctx, 7, userDeleteSessionID)
 	require.Error(t, err, "the session that was listed is deleted")
 	var late types.Session
 	require.NoError(t, f.db.Where("id = ?", lateID).Take(&late).Error, "a session created after the list stays")
@@ -461,7 +467,7 @@ func TestDeleteAllSessionsFailsWhenTheReleaseCannotBePersisted(t *testing.T) {
 	f.place(t, userDeleteSessionID)
 	ctx := testSessionScopeContext(7, "u-1")
 
-	err := f.svc.DeleteAllSessions(ctx)
+	_, err := f.svc.DeleteAllSessions(ctx)
 	require.ErrorIs(t, err, boom)
 	var row types.Session
 	require.NoError(t, f.db.Where("id = ?", userDeleteSessionID).Take(&row).Error)

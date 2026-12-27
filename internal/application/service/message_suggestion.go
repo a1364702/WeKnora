@@ -138,14 +138,13 @@ func (s *messageSuggestionService) EnsureFollowUps(
 	set.LatencyMs = time.Since(startedAt).Milliseconds()
 	set.PromptTokens = usage.PromptTokens
 	set.CompletionTokens = usage.CompletionTokens
-	set.LeaseUntil = nil
 	generatedAt := time.Now()
 	set.GeneratedAt = &generatedAt
 
 	if generateErr != nil {
 		set.Status = types.SuggestionStatusFailed
 		set.ErrorCode = suggestionErrorCode(generateErr)
-		if saveErr := s.repo.Save(ctx, set); saveErr != nil {
+		if saveErr := s.repo.FinishGeneration(ctx, set); saveErr != nil {
 			return nil, saveErr
 		}
 		logger.ErrorWithFields(ctx, generateErr, map[string]interface{}{
@@ -161,7 +160,7 @@ func (s *messageSuggestionService) EnsureFollowUps(
 	set.Questions = questions
 	set.Status = types.SuggestionStatusReady
 	set.ErrorCode = ""
-	if err := s.repo.Save(ctx, set); err != nil {
+	if err := s.repo.FinishGeneration(ctx, set); err != nil {
 		return nil, err
 	}
 	if regenerate {
@@ -820,10 +819,9 @@ func (s *messageSuggestionService) suppress(
 	set.Status = types.SuggestionStatusSuppressed
 	set.SuppressionReason = reason
 	set.Questions = types.SuggestionItems{}
-	set.LeaseUntil = nil
 	now := time.Now()
 	set.GeneratedAt = &now
-	if err := s.repo.Save(ctx, set); err != nil {
+	if err := s.repo.FinishGeneration(ctx, set); err != nil {
 		return nil, err
 	}
 	return set, nil

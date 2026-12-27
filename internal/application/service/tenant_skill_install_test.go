@@ -3292,6 +3292,10 @@ func (s *installSessionService) GetSession(context.Context, string) (*types.Sess
 	return nil, nil
 }
 
+func (s *installSessionService) CreateSessionOnce(context.Context, *types.Session, string) (*types.Session, error) {
+	return nil, errors.New("skill installation does not create web sessions")
+}
+
 func (s *installSessionService) GetOwnedSession(context.Context, string) (*types.Session, error) {
 	return nil, nil
 }
@@ -3307,16 +3311,6 @@ func (s *installSessionService) SetSessionOwnerID(context.Context, uint64, strin
 func (s *installSessionService) ListEmbedVisitorSessions(
 	context.Context, uint64, string, string, int,
 ) ([]*types.EmbedVisitorSessionItem, error) {
-	return nil, nil
-}
-
-func (s *installSessionService) GetSessionsByTenant(context.Context) ([]*types.Session, error) {
-	return nil, nil
-}
-
-func (s *installSessionService) GetPagedSessionsByTenant(
-	context.Context, *types.Pagination,
-) (*types.PageResult, error) {
 	return nil, nil
 }
 
@@ -3336,14 +3330,14 @@ func (s *installSessionService) DeleteSession(context.Context, string) error {
 	return nil
 }
 
-func (s *installSessionService) BatchDeleteSessions(context.Context, []string) error {
+func (s *installSessionService) BatchDeleteSessions(context.Context, []string) ([]string, error) {
 	s.fx.sessionCalls = append(s.fx.sessionCalls, "BatchDeleteSessions")
-	return nil
+	return nil, nil
 }
 
-func (s *installSessionService) DeleteAllSessions(context.Context) error {
+func (s *installSessionService) DeleteAllSessions(context.Context) ([]string, error) {
 	s.fx.sessionCalls = append(s.fx.sessionCalls, "DeleteAllSessions")
-	return nil
+	return nil, nil
 }
 
 func (s *installSessionService) ListSessions(context.Context, *types.SessionListQuery) (*types.PageResult, error) {

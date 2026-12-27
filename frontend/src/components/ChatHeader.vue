@@ -59,7 +59,7 @@
       trigger="click"
       destroy-on-close
       placement="bottom-left"
-      :disabled="!session || Boolean(busyAction)"
+      :disabled="!session || deleted || Boolean(busyAction)"
       @visible-change="onMenuVisibleChange"
     >
       <button
@@ -67,7 +67,7 @@
         ref="menuTrigger"
         class="chat-header__menu-btn"
         :class="{ 'is-loading': Boolean(busyAction) }"
-        :disabled="!session || Boolean(busyAction)"
+        :disabled="!session || deleted || Boolean(busyAction)"
         :aria-label="t('chatHeader.moreActions')"
         :aria-expanded="menuVisible"
         @keydown.esc="dismissMenu"
@@ -187,6 +187,8 @@ type MenuMode = 'menu' | 'delete' | 'grants'
 
 const props = defineProps<{
   session: ChatHeaderSession | null
+  /** 远端已删除时保留标题供辨认，但不再编辑或操作会话。 */
+  deleted?: boolean
 }>()
 
 const { t } = useI18n()
@@ -209,7 +211,7 @@ const titleTextRef = ref<HTMLElement | null>(null)
 const displayTitle = computed(() => title.value.trim() || t('menu.newSession'))
 const automation = ref<{ id: string; name: string } | null>(null)
 
-watch([() => authStore.workspaceContext, () => props.session?.id], () => {
+watch([() => authStore.workspaceContext, () => props.session?.id, () => props.deleted], () => {
   menuVisible.value = false
   menuMode.value = 'menu'
   resetTitleEdit()
@@ -311,7 +313,7 @@ async function copyText(text: string): Promise<void> {
 }
 
 function startTitleEdit(): void {
-  if (!props.session || !authStore.workspaceContext || busyAction.value) return
+  if (!props.session || props.deleted || !authStore.workspaceContext || busyAction.value) return
   menuVisible.value = false
   editTitle()
 }
@@ -384,10 +386,10 @@ async function submitDeleteSession(): Promise<void> {
   if (menuMode.value !== 'delete' || !session || busyAction.value) return
   busyAction.value = 'delete'
   try {
-    await removeSession(session.id)
+    const local = await removeSession(session.id)
     menuVisible.value = false
     menuMode.value = 'menu'
-    MessagePlugin.success(t('chatHeader.deleteSuccess'))
+    if (local) MessagePlugin.success(t('chatHeader.deleteSuccess'))
   } catch (error) {
     if (!isRequestCanceled(error)) MessagePlugin.error(t('chat.deleteSessionFailed'))
   } finally {

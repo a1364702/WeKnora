@@ -450,7 +450,7 @@ export default {
     deleteConfirmTitle: 'Удалить диалоги',
     deleteConfirmBody: 'Вы уверены, что хотите удалить выбранные {count} диалог(ов)? Это действие необратимо.',
     deleteAllConfirmBody: 'Вы уверены, что хотите удалить все диалоги? Это действие необратимо.',
-    deleteSuccess: 'Успешно удалено',
+    deleteSuccess: 'Удалено диалогов: {count}',
     deleteFailed: 'Ошибка удаления, попробуйте позже'
   },
   contextualGuide: {

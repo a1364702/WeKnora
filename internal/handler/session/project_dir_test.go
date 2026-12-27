@@ -1,31 +1,37 @@
 package session
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestMatchApprovedDirAcceptsOnlyApprovedAbsolutePaths(t *testing.T) {
-	approved := []string{"/Users/dev/My Project", " /Users/dev/Other/ ", ""}
+	root := t.TempDir()
+	project := filepath.Join(root, "My Project")
+	other := filepath.Join(root, "Other")
+	relative := filepath.Join("relative", "dir")
+	sep := string(filepath.Separator)
+	approved := []string{project, " " + other + sep + " ", relative, ""}
 
-	got, ok := MatchApprovedDir("/Users/dev/My Project", approved)
+	got, ok := MatchApprovedDir(project, approved)
 	require.True(t, ok)
-	require.Equal(t, "/Users/dev/My Project", got)
+	require.Equal(t, project, got)
 
-	got, ok = MatchApprovedDir("  /Users/dev/My Project/  ", approved)
+	got, ok = MatchApprovedDir("  "+project+sep+"  ", approved)
 	require.True(t, ok, "trailing separator and padding must still match")
-	require.Equal(t, "/Users/dev/My Project", got)
+	require.Equal(t, project, got)
 
-	got, ok = MatchApprovedDir("/Users/dev/Other", approved)
+	got, ok = MatchApprovedDir(other, approved)
 	require.True(t, ok, "an approved entry is cleaned before comparison")
-	require.Equal(t, "/Users/dev/Other", got)
+	require.Equal(t, other, got)
 
 	for _, bad := range []string{
 		"",
-		"relative/dir",
-		"/Users/dev/My Project/nested",
-		"/Users/dev/Unapproved",
+		relative,
+		filepath.Join(project, "nested"),
+		filepath.Join(root, "Unapproved"),
 	} {
 		_, ok := MatchApprovedDir(bad, approved)
 		require.False(t, ok, bad)
@@ -33,6 +39,6 @@ func TestMatchApprovedDirAcceptsOnlyApprovedAbsolutePaths(t *testing.T) {
 }
 
 func TestMatchApprovedDirRejectsEverythingWithoutApprovals(t *testing.T) {
-	_, ok := MatchApprovedDir("/Users/dev/My Project", nil)
+	_, ok := MatchApprovedDir(filepath.Join(t.TempDir(), "My Project"), nil)
 	require.False(t, ok)
 }

@@ -190,17 +190,20 @@ export function prependSessionToWebBucket(
   }
 }
 
-export function removeSessionFromBuckets(
+/** 按实际移除的已加载行修正计数，批删时每个分组只遍历一次。 */
+export function removeSessionsFromBuckets(
   buckets: Record<string, SidebarSessionBucket>,
-  sessionId: string,
+  ids: ReadonlySet<string>,
 ): Record<string, SidebarSessionBucket> {
-  const next: Record<string, SidebarSessionBucket> = {}
+  const next = { ...buckets }
   for (const [key, bucket] of Object.entries(buckets)) {
-    const items = bucket.items.filter((s) => s.id !== sessionId)
+    const items = bucket.items.filter((s) => !ids.has(s.id))
+    const removed = bucket.items.length - items.length
+    if (!removed) continue
     next[key] = {
       ...bucket,
       items,
-      total: Math.max(0, bucket.total - (items.length < bucket.items.length ? 1 : 0)),
+      total: Math.max(0, bucket.total - removed),
     }
   }
   return next

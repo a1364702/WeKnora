@@ -30,9 +30,12 @@
 | `title` | string | 否 | 标题 |
 | `kind` | string | 否 | 空值（默认）为普通会话；`assistant` 为 WeKnora 助手会话；其他值返回 400 |
 | `description` | string | 否 | 描述 |
+| `client_request_id` | UUID | 否 | 仅登录用户本人创建普通网页会话时使用，同一创建意图重试复用。使用 API Key 或创建助手会话时省略。 |
 | `project_dir` | string | 否 | 仅桌面版：把会话绑定到用户已批准的本机项目目录（绝对路径，须与批准列表完全一致），否则返回 400 |
 
 响应：201 `{"success":true,"data":{Session}}`（`id,kind,title,description,tenant_id,user_id,is_pinned,last_request_state,created_at,...`）
+
+同一租户、账号、请求号和创建参数返回首次 201 回执，不重复创建。异参重用返回 409 `idempotency_conflict`，原会话已删除或不可见返回 404。格式或调用范围不符时返回 400。未带请求号的旧调用不提供防重保证。请求号不适用于首问发送。
 
 ```bash
 curl -X POST $BASE/api/v1/sessions -H "X-API-Key: $API_KEY" \
@@ -92,7 +95,9 @@ curl -X DELETE $BASE/api/v1/sessions/s-1 -H "Authorization: Bearer $TOKEN"
 
 用途：批量删除会话。`delete_all:true` 保留助手会话；指定 ID 删除仍按原有归属规则处理。请求体：`{"ids":["s-1"],"delete_all":false}`（二选一：`ids` 或 `delete_all:true`）。
 
-响应：200 `{"success":true,"message":"Sessions deleted successfully"}`
+响应：200 `{"success":true,"message":"Sessions deleted successfully","deleted_ids":["s-1"]}`
+
+两种请求都返回 `deleted_ids`，只包含服务端实际提交删除的会话。全删无命中时为空数组。指定 ID 全部无权或不存在时返回 404，部分命中时不要把请求列表当成删除结果。
 
 ```bash
 curl -X DELETE $BASE/api/v1/sessions/batch -H "Authorization: Bearer $TOKEN" \

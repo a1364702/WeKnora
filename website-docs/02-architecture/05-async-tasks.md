@@ -322,54 +322,50 @@ stateDiagram-v2
 
 ## 事件总线（`internal/event`） {#_8-事件总线-internal-event}
 
-事件总线用于**进程内**的会话/Agent 流式事件分发（如 SSE 推送、IM 回调），与 asynq（跨进程持久任务）互补。
+事件总线只在**进程内**分发事件。容器为会话和消息服务注入应用级 `event.Events`；问答入口为每轮输出单独创建 `event.NewEventBus()`，避免把不同轮次的流式内容交给同一批订阅者。
 
 ### 结构与投递保证 {#_8-1-结构与投递保证}
 
 ```go
 // internal/event/event.go
 type Event struct {
-    ID        string                 // 事件ID (自动生成UUID，用于流式更新追踪)
+    ID        string         // 流式更新可复用同一标识，留空由总线生成 UUID
     Type      EventType
     SessionID string
-    Data      interface{}
-    Metadata  map[string]interface{}
+    Data      any
+    Metadata  map[string]any
     RequestID string
 }
 ```
 
-- `EventBus.On(type, handler)` 注册（同类型可多 handler），`Off` / `Clear` 移除；`HasHandlers` / `GetHandlerCount` 查询。
-- **同步模式**（`NewEventBus`，默认）：`Emit` 顺序执行 handler，任一 handler 出错立即返回错误（at-most-once，出错中断后续 handler）。
-- **异步模式**（`NewAsyncEventBus`）：`Emit` 对每个 handler 起 goroutine，fire-and-forget，错误被丢弃，panic 被 recover 记日志。
-- `EmitAndWait`：两种模式下都并行执行全部 handler 并等待完成，收集错误与 panic。
+- `EventBus.On(type, handler)` 为当前实例追加订阅。默认总线的 `Emit` 按注册顺序同步执行，遇到错误立即返回；显式创建的 `NewAsyncEventBus()` 则异步执行。原有全局入口、中间件和单轮总线仍可独立使用，应用级同步不在全局实例上订阅。
+- `EmitAndWait` 并发执行全部处理器，分别恢复 panic 并转成错误，等待全部结束后返回收到的第一个错误。各处理器的顶层 `Metadata` 映射互相隔离，嵌套值和 `Data` 仍按只读使用。
+- `NewEvents` 按 `wk_event` 标签绑定 `Signal[T]`。业务服务用 `On` 订阅、`Emit` 同步发布。写入方在事务提交成功后调用 `EmitAfterCommit`，忽略请求取消并等待全部处理器结束；失败只记日志，不回滚写入。
 - **投递保证为进程内、非持久化**：无注册 handler 时事件被静默丢弃（返回 nil）；进程崩溃丢失在飞事件。持久化诉求应走 asynq 或 `task_pending_ops`。
-- `global.go` 提供全局单例（`event.On` / `event.Emit`）；实践中会话级流式处理使用**独立的 bus 实例**（见订阅者）。
-- `middleware.go` 提供 handler 中间件：`WithLogging`（触发/失败日志）、`WithTiming`（耗时写入 metadata）、`WithRecovery`（panic 转 `PanicError`），`Chain` / `ApplyMiddleware` 组合。
-- `adapter.go` 的 `EventBusAdapter` 把 `*EventBus` 适配为 `types.EventBusInterface`，避免循环依赖。
+- Chat 管线通过 `AsEventBusInterface()` 使用本轮总线的 `On` 和 `Emit`。适配器保留请求 ID 和元数据，`types` 无需反向依赖 `event`。
 
 ### 事件类型清单（`internal/event/event.go`） {#_8-2-事件类型清单-internal-event-event-go}
 
 | 分组 | 事件类型 |
 | --- | --- |
-| 查询处理 | `query.received`、`query.validated`、`query.preprocess`、`query.rewrite`、`query.rewritten` |
-| 检索 | `retrieval.start`、`retrieval.vector`、`retrieval.keyword`、`retrieval.entity`、`retrieval.complete` |
-| 重排 | `rerank.start`、`rerank.complete` |
-| 合并 | `merge.start`、`merge.complete` |
-| 聊天生成 | `chat.start`、`chat.complete`、`chat.stream` |
-| Agent 生命周期 | `agent.query`、`agent.plan`、`agent.step`、`agent.tool`、`agent.complete` |
-| Agent 流式（实时反馈） | `thought`、`tool_call`、`tool_result`、`reflection`、`references`、`final_answer` |
-| MCP 工具人工审批 | `tool_approval_required`、`tool_approval_resolved` |
+| 应用级会话信号 | `session.created`、`session.updated`、`session.deleted`、`session.message_cleared` |
+| 应用级消息信号 | `message.deleted` |
+| 单轮输出与完成 | `progress`、`thought`、`tool_call`、`tool_result`、`command_output`、`references`、`final_answer`、`agent.complete` |
+| 记忆与上下文 | `memory_recalled`、`context_compacted`、`user_message_injected` |
+| 工具审批与用户输入 | `tool_approval_required`、`tool_approval_resolved`、`agent_prompt_required`、`agent_prompt_resolved` |
 | MCP OAuth 会话内授权 | `mcp_oauth_required`、`mcp_oauth_resolved` |
 | 错误 / 会话 / 控制 | `error`、`session_title`、`stop` |
 
-每类事件的数据结构定义在 `internal/event/event_data.go`（如 `AgentToolCallData` 携带 `tool_call_id`/`tool_name`/`arguments`/`hint`，`AgentFinalAnswerData` 携带 `content`/`done`/`is_fallback` 等）。
+应用级信号及其载荷定义在 `internal/event/session.go` 和 `message.go`，单轮载荷定义在 `internal/event/event_data.go`。原有 `agent.query` 全局发布与 SSE 的 `agent_query` 是两条独立路径，后者由问答入口直接写入流管理器。
 
 ### 主要订阅者 {#_8-3-主要订阅者}
 
 | 订阅者 | 源码 | 订阅内容 |
 | --- | --- | --- |
-| SSE Agent 流式 handler | `internal/handler/session/agent_stream_handler.go` | `thought`、`tool_call`、`tool_result`、`references`、`final_answer`、`reflection`、`error`、`session_title`、`agent.complete`、tool approval 与 MCP OAuth 四类 |
-| 知识问答 handler | `internal/handler/session/qa.go`、`helpers.go` | `thought`、`final_answer`、`stop` |
+| 消息建议服务 | `internal/application/service/message_suggestion_events.go` | 删除消息、清空会话消息或删除会话后清理建议 |
+| 同步服务 | `internal/application/service/sync.go` | 订阅会话创建、更新和删除，按可见范围发送通知 |
+| SSE Agent 流式 handler | `internal/handler/session/agent_stream_handler.go` | 转发单轮输出、记忆与上下文、审批、用户输入、MCP OAuth、错误、标题与完成事件 |
+| 知识问答 handler | `internal/handler/session/qa.go`、`helpers.go`、`quick_answer_timeline.go` | `thought`、`final_answer`、`error`、`stop`，以及记录进度的 `tool_call`、`tool_result` |
 | IM 集成（企微等） | `internal/im/service.go` | `final_answer`、`error`、`references`、`agent.complete`、`thought`、`tool_call`、`tool_result`、`mcp_oauth_required` 等，转译为各 IM 平台消息 |
 
 ## `internal/runtime` 包 {#_9-internal-runtime-包}
@@ -399,6 +395,6 @@ type Event struct {
 | 死信中间件 | `internal/middleware/asynqdl/asynqdl.go` |
 | 持久化任务队列 / 死信仓储 | `internal/application/repository/task_queue.go` |
 | 死信 / 待处理操作模型 | `internal/types/task_dead_letter.go`、`internal/types/task_pending_op.go` |
-| 事件总线 | `internal/event/`（`event.go`、`event_data.go`、`global.go`、`middleware.go`、`adapter.go`） |
+| 事件总线 | `internal/event/`（`event.go`、`signal.go`、`session.go`、`message.go`、`event_data.go`、`adapter.go`） |
 | 运行时辅助（DI 容器、启动横幅、uptime） | `internal/runtime/`（`container.go`、`server.go`、`startup.go`） |
 | 卡死任务兜底清扫 | `internal/application/service/knowledge_housekeeping.go` |

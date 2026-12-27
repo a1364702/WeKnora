@@ -54,6 +54,7 @@ function fixture(name: 'ChatHeader' | 'SessionSidebarRow') {
   const workspace = new AbortController()
   const auth = shallowReactive({ workspaceContext: { signal: workspace.signal } })
   const session = shallowReactive({ id: 'session-1', path: '/chat/session-1', title: 'Original title', isNoTitle: false })
+  const deleted = ref(false)
   const events: string[] = []
   const changes: Change<string>[] = []
   const failures: unknown[] = []
@@ -139,7 +140,7 @@ function fixture(name: 'ChatHeader' | 'SessionSidebarRow') {
     titleDrafts, renameSession, sessionTitleConflict, isRequestCanceled, MessagePlugin, t, bucketRequestToken: 1,
   })
   const app = renderer.createApp(() => name === 'ChatHeader'
-    ? h(exports.default, { session, onDelete: () => events.push('delete') })
+    ? h(exports.default, { session, deleted: deleted.value, onDelete: () => events.push('delete') })
     : h(exports.default, {
       item: session,
       batchMode: false, activePath: '', selectedIds: [],
@@ -202,6 +203,7 @@ function fixture(name: 'ChatHeader' | 'SessionSidebarRow') {
   return {
     root,
     session,
+    deleted,
     find,
     text,
     trigger,
@@ -225,6 +227,21 @@ function typeTitle(input: Host, title: string) {
 function conflict(current: string) {
   return { status: 409, error: { details: { conflicts: { title: { current } } } } }
 }
+
+test('远端删除后退出页头改名，不提交失焦草稿，保留原始标题', async t => {
+  const f = fixture('ChatHeader')
+  t.after(f.dispose)
+  const input = await f.edit()
+  typeTitle(input, '未提交的标题')
+  f.deleted.value = true
+  await nextTick()
+  input.props.onBlur()
+  f.find(el => el.tag === 'h1').props.onDblclick()
+  await flush()
+  assert.equal(f.trigger().props.disabled, true)
+  assert.equal(f.text(f.find(el => el.tag === 'h1')), 'Original title')
+  assert.deepEqual(f.changes, [])
+})
 
 for (const name of ['ChatHeader', 'SessionSidebarRow'] as const) {
   test(`${name}：原标题按编辑时的完整值提交，远端变化不会让未改动的草稿提交`, async t => {

@@ -31,7 +31,7 @@ func NewPublisher(node *centrifuge.Node) *Publisher {
 	return &Publisher{node: node}
 }
 
-// Publish 向指定账号的所有在线端发送同一条业务消息。投递失败不应重做业务写入。
+// Publish 只封装和转发消息。调用方须先核权、裁剪字段并选择账号或租户频道。
 func (p *Publisher) Publish(ctx context.Context, target Target, message proto.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err

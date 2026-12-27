@@ -18848,7 +18848,7 @@
                 "x-agent-hint": "The user's own conversations, pinned ones first, then most recently active. keyword matches titles only, which are often auto-generated; to find a conversation by what was said, use message.search. Read one with message.list."
             },
             "post": {
-                "description": "创建新的对话会话。\nkind 为空时为普通会话，assistant 为助手会话。",
+                "description": "创建新的对话会话。\nkind 为空时为普通会话，assistant 为助手会话。\n本人普通网页会话可带 client_request_id，同键同参返回首次创建回执，不重复发布事件。",
                 "consumes": [
                     "application/json"
                 ],
@@ -18882,6 +18882,21 @@
                         "description": "请求参数错误",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "关联会话已删除或不可见",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "409": {
+                        "description": "创建请求号已用于不同参数",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
                         }
                     }
                 },
@@ -19134,7 +19149,7 @@
                 ]
             },
             "put": {
-                "description": "更新会话属性",
+                "description": "标题和描述分别提交 old、new，冲突时返回当前值。",
                 "consumes": [
                     "application/json"
                 ],
@@ -19159,7 +19174,7 @@
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Session"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.SessionUpdate"
                         }
                     }
                 ],
@@ -19171,8 +19186,20 @@
                             "additionalProperties": true
                         }
                     },
+                    "400": {
+                        "description": "提交的字段不完整",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
                     "404": {
                         "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "409": {
+                        "description": "会话字段已被修改",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -28555,6 +28582,17 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.Change-string": {
+            "type": "object",
+            "properties": {
+                "new": {
+                    "type": "string"
+                },
+                "old": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.ChatHistoryConfig": {
             "type": "object",
             "properties": {
@@ -29864,6 +29902,23 @@
                     "type": "string"
                 }
             }
+        },
+        "github_com_Tencent_WeKnora_internal_types.DevicePlatform": {
+            "type": "string",
+            "enum": [
+                "web",
+                "ios",
+                "desktop",
+                "android",
+                "vm"
+            ],
+            "x-enum-varnames": [
+                "DevicePlatformWeb",
+                "DevicePlatformIos",
+                "DevicePlatformDesktop",
+                "DevicePlatformAndroid",
+                "DevicePlatformVm"
+            ]
         },
         "github_com_Tencent_WeKnora_internal_types.DockerSandboxConfig": {
             "type": "object",
@@ -33568,6 +33623,14 @@
                     "description": "ID of the session this message belongs to",
                     "type": "string"
                 },
+                "source_platform": {
+                    "description": "当前消息是从哪个设备发送过来的 区分不同的设备",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.DevicePlatform"
+                        }
+                    ]
+                },
                 "updated_at": {
                     "description": "Last update timestamp",
                     "type": "string"
@@ -35967,94 +36030,6 @@
                 }
             }
         },
-        "github_com_Tencent_WeKnora_internal_types.Session": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "string",
-                    "x-agent": true,
-                    "x-agent-response": true
-                },
-                "deleted_at": {
-                    "$ref": "#/definitions/gorm.DeletedAt"
-                },
-                "description": {
-                    "description": "Description",
-                    "type": "string"
-                },
-                "forked_from_message_id": {
-                    "description": "ForkedFromMessageID is the user or assistant message, IN THE PARENT\nSESSION, that the fork branched at. For a user point, messages strictly\nbefore it were copied here. For an assistant point, that answer is\nincluded so the branch continues after it.",
-                    "type": "string"
-                },
-                "host_workspace_dir": {
-                    "description": "HostWorkspaceDir is the user-selected project directory this session\noperates in, for the WeKnora Lite host sandbox only. Empty means the session\ngets an auto-allocated workspace instead.\n\nWritten once at creation and never updated: re-pointing a live session\nat a different directory would leave its transcript describing files\nthat are no longer there. Standard edition never writes it.",
-                    "type": "string"
-                },
-                "id": {
-                    "description": "ID",
-                    "type": "string",
-                    "x-agent": "session_id",
-                    "x-agent-response": true
-                },
-                "im_platform": {
-                    "description": "IMPlatform is the originating IM platform (e.g. \"feishu\", \"wecom\") when\nthis session is bound to an IM channel. It is not stored on the sessions\ntable (it lives in im_channel_sessions) and is populated on read so the\nWeb console can classify a session's origin folder without a list query.",
-                    "type": "string"
-                },
-                "is_pinned": {
-                    "description": "IsPinned indicates whether the session is pinned in the list.",
-                    "type": "boolean",
-                    "x-agent": true,
-                    "x-agent-response": true
-                },
-                "kind": {
-                    "description": "Kind is empty for ordinary chats and SessionKindAssistant for assistant\nconversations; it is set at creation and never updated.",
-                    "type": "string"
-                },
-                "last_request_state": {
-                    "description": "LastRequestState records the input-bar state used the last time this\nsession sent a question (agent, model, KB scope, web search, MCPs).\nPersisted on every successful POST to /knowledge-chat or /agent-chat so\nthat reopening the session can restore the original request context to\nthe chat UI. Stored in the legacy sessions.agent_config JSONB column to\navoid a new migration; the shape used today is `SessionLastRequestState`.",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.SessionLastRequestState"
-                        }
-                    ]
-                },
-                "owner_auth_source": {
-                    "description": "OwnerAuthSource records, server-side, how UserID was authenticated when\nthe session was created or its owner first bound (AuthSource*).\nPer-user sandbox allocation reads it; client input never sets it\n(CreateSession overwrites). Empty on rows created before the column\nexisted, which means \"unknown\".",
-                    "type": "string"
-                },
-                "parent_session_id": {
-                    "description": "ParentSessionID names the session this one was forked from. Empty for\nordinary sessions. Deliberately not a foreign key: the parent may be\ndeleted while the branch lives on, and a branch must not cascade away\nwith it. A dangling value simply renders as an ordinary session.",
-                    "type": "string"
-                },
-                "pinned_at": {
-                    "description": "PinnedAt records when the session was pinned; nil when not pinned.",
-                    "type": "string"
-                },
-                "sandbox_config_id": {
-                    "description": "SandboxConfigID pins which sandbox config this session's CURRENT live\nsandbox was created on. Empty means no live sandbox;\nSandboxConfigIDGlobalDefault means the deployment-wide default config.\n\nThis is an ephemeral pin that dies with the sandbox, not a permanent\nowner: sessions outlive sandboxes by months, so treating it as\npermanent would make \"no session references this config\" never true.",
-                    "type": "string"
-                },
-                "tenant_id": {
-                    "description": "Workspace ID",
-                    "type": "integer"
-                },
-                "title": {
-                    "description": "Title",
-                    "type": "string",
-                    "x-agent": true,
-                    "x-agent-response": true
-                },
-                "updated_at": {
-                    "type": "string",
-                    "x-agent": true,
-                    "x-agent-response": true
-                },
-                "user_id": {
-                    "description": "UserID is the owner scope for this session. WeKnora user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
-                    "type": "string"
-                }
-            }
-        },
         "github_com_Tencent_WeKnora_internal_types.SessionLastRequestState": {
             "type": "object",
             "properties": {
@@ -36129,6 +36104,10 @@
                     "description": "Description",
                     "type": "string"
                 },
+                "environment_id": {
+                    "description": "会话当前选中的执行环境 nil 表示未指定额外的执行环境，走普通对话的默认流程；非 nil 表示选中了某个环境。",
+                    "type": "string"
+                },
                 "forked_from_message_id": {
                     "description": "ForkedFromMessageID is the user or assistant message, IN THE PARENT\nSESSION, that the fork branched at. For a user point, messages strictly\nbefore it were copied here. For an assistant point, that answer is\nincluded so the branch continues after it.",
                     "type": "string"
@@ -36191,6 +36170,10 @@
                     "description": "PinnedAt records when the session was pinned; nil when not pinned.",
                     "type": "string"
                 },
+                "project_id": {
+                    "description": "会话所属的项目Id 可以是空字符串代表普通会话不属于任何的项目",
+                    "type": "string"
+                },
                 "sandbox_config_id": {
                     "description": "SandboxConfigID pins which sandbox config this session's CURRENT live\nsandbox was created on. Empty means no live sandbox;\nSandboxConfigIDGlobalDefault means the deployment-wide default config.\n\nThis is an ephemeral pin that dies with the sandbox, not a permanent\nowner: sessions outlive sandboxes by months, so treating it as\npermanent would make \"no session references this config\" never true.",
                     "type": "string"
@@ -36213,6 +36196,22 @@
                 "user_id": {
                     "description": "UserID is the owner scope for this session. WeKnora user UUIDs, API\nexternal-user principals, and embed visitor principals all use this column.",
                     "type": "string"
+                },
+                "version": {
+                    "description": "Version 用于同步标题、描述和删除。置顶与活跃时间按通知回查。",
+                    "type": "string",
+                    "example": "0"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types.SessionUpdate": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Change-string"
+                },
+                "title": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Change-string"
                 }
             }
         },
@@ -44626,6 +44625,11 @@
         "internal_handler_session.CreateSessionRequest": {
             "type": "object",
             "properties": {
+                "client_request_id": {
+                    "description": "本人普通网页会话的创建请求 UUID。重试沿用同一值，省略时不提供请求防重。",
+                    "type": "string",
+                    "format": "uuid"
+                },
                 "description": {
                     "description": "Description for the session (optional)",
                     "type": "string"

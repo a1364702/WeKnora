@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,23 +108,48 @@ func (r *sessionRepository) GetByID(ctx context.Context, tenantID uint64, id str
 	return &session, nil
 }
 
-// GetIMPlatform returns the IM platform bound to a session, or "" when none.
-// It intentionally ignores soft-deleted mappings' visibility rules used by
-// QueryPaged: any mapping (active or cleared) marks the session as IM-origin.
+// 来源判断以会话所属租户为准。直接查表，避免软删除过滤掉已清除的映射或刚删除的会话。
+func (r *sessionRepository) imSessionMappings(ctx context.Context, tenantID uint64) *gorm.DB {
+	return r.db.WithContext(ctx).
+		Table("im_channel_sessions AS ics").
+		Joins("JOIN sessions AS s ON s.id = ics.session_id").
+		Where("s.tenant_id = ?", tenantID)
+}
+
+// GetIMPlatform 返回会话曾绑定的 IM 平台；没有映射时返回空串。
 func (r *sessionRepository) GetIMPlatform(
 	ctx context.Context, tenantID uint64, sessionID string,
 ) (string, error) {
 	var platform string
-	err := r.db.WithContext(ctx).
-		Table("im_channel_sessions AS ics").
-		Joins("JOIN sessions AS s ON s.id = ics.session_id").
-		Where("ics.session_id = ? AND s.tenant_id = ?", sessionID, tenantID).
+	err := r.imSessionMappings(ctx, tenantID).
+		Where("ics.session_id = ?", sessionID).
 		Limit(1).
 		Pluck("ics.platform", &platform).Error
 	if err != nil {
 		return "", err
 	}
 	return platform, nil
+}
+
+// GetIMSessionIDs 批量核对删除回执的 IM 来源，任一批失败都不返回部分结果。
+func (r *sessionRepository) GetIMSessionIDs(
+	ctx context.Context, tenantID uint64, ids []string,
+) (map[string]bool, error) {
+	// 为租户条件留出参数，兼容绑定参数上限为 999 的 SQLite。
+	const batchSize = 900
+	mapped := make(map[string]bool)
+	for batch := range slices.Chunk(ids, batchSize) {
+		var matches []string
+		if err := r.imSessionMappings(ctx, tenantID).
+			Where("ics.session_id IN ?", batch).
+			Pluck("ics.session_id", &matches).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range matches {
+			mapped[id] = true
+		}
+	}
+	return mapped, nil
 }
 
 // GetByTenantID retrieves normal sessions for a tenant
@@ -137,39 +163,6 @@ func (r *sessionRepository) GetByTenantID(ctx context.Context, tenantID uint64, 
 		return nil, err
 	}
 	return sessions, nil
-}
-
-// GetPagedByTenantID retrieves normal sessions for a tenant with pagination
-func (r *sessionRepository) GetPagedByTenantID(
-	ctx context.Context, tenantID uint64, userID string, page *types.Pagination,
-) ([]*types.Session, int64, error) {
-	var sessions []*types.Session
-	var total int64
-
-	// First query the total count
-	baseQ := applySessionUserScope(
-		r.db.WithContext(ctx).Model(&types.Session{}).Where("tenant_id = ? AND kind = ''", tenantID),
-		userID,
-	)
-	err := baseQ.Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// Then query the paginated data
-	err = applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND kind = ''", tenantID),
-		userID,
-	).
-		Order("updated_at DESC").
-		Offset(page.Offset()).
-		Limit(page.Limit()).
-		Find(&sessions).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return sessions, total, nil
 }
 
 // QueryPaged lists sessions for tenant/user with keyword/source/agent filters,
@@ -349,9 +342,10 @@ func updateSessionReturning(q *gorm.DB, values map[string]any) (*types.Session, 
 	return &row, nil
 }
 
+// Update 仅在条件更新命中时报告变化，未命中时由调用方重读并重新比较字段。
 func (r *sessionRepository) Update(
 	ctx context.Context, current *types.Session, update types.SessionUpdate,
-) (*types.Session, []string, error) {
+) (*types.Session, bool, error) {
 	q := r.db.WithContext(ctx).Where(
 		"tenant_id = ? AND id = ? AND COALESCE(user_id, '') = ?",
 		current.TenantID, current.ID, current.UserID,
@@ -360,17 +354,17 @@ func (r *sessionRepository) Update(
 	compareField(patch, "title", current.Title, update.Title)
 	compareField(patch, "description", current.Description, update.Description)
 	if len(patch.conflicts) > 0 {
-		return nil, nil, patch.conflicts
+		return nil, false, patch.conflicts
 	}
-	if len(patch.fields) == 0 {
-		return current, nil, nil
+	if len(patch.values) == 0 {
+		return current, false, nil
 	}
 	if _, renamed := patch.values["title"]; renamed {
 		patch.values["title_manual"] = true
 	}
 	patch.values["version"] = gorm.Expr("version + 1")
 	row, err := updateSessionReturning(patch.query, patch.values)
-	return row, patch.fields, err
+	return row, row != nil, err
 }
 
 func (r *sessionRepository) SetGeneratedTitle(
@@ -454,36 +448,6 @@ func (r *sessionRepository) UpdateLastRequestState(
 		userID,
 	)
 	return updateSessionReturning(q, map[string]any{"agent_config": stateValue})
-}
-
-// Delete deletes a session
-func (r *sessionRepository) Delete(ctx context.Context, tenantID uint64, userID string, id string) (int64, error) {
-	res := applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id),
-		userID,
-	).Delete(&types.Session{})
-	return res.RowsAffected, res.Error
-}
-
-// BatchDelete deletes multiple sessions by IDs
-func (r *sessionRepository) BatchDelete(ctx context.Context, tenantID uint64, userID string, ids []string) (int64, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	res := applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND id IN ?", tenantID, ids),
-		userID,
-	).Delete(&types.Session{})
-	return res.RowsAffected, res.Error
-}
-
-// DeleteAllByTenantID deletes normal sessions for a tenant
-func (r *sessionRepository) DeleteAllByTenantID(ctx context.Context, tenantID uint64, userID string) (int64, error) {
-	res := applySessionUserScope(
-		r.db.WithContext(ctx).Where("tenant_id = ? AND kind = ''", tenantID),
-		userID,
-	).Delete(&types.Session{})
-	return res.RowsAffected, res.Error
 }
 
 // CreateForked persists a forked session and its copied history atomically.

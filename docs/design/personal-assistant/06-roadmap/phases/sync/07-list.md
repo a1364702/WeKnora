@@ -18,19 +18,25 @@ v1.1 · 2026-12-26 · 1B 部分实现，双端待验收 · [总目录](../../../
 
 ## 各写入口的实际行为
 
-以下路径以 `/api/v1/sessions` 为前缀。表中事件均为提交后的**进程内信号**，对外投递还缺 [S04](04-server.md) 的会话适配。
+以下路径以 `/api/v1/sessions` 为前缀。表中事件均为提交后的**进程内信号**，由 [S04](04-server.md) 的适配逻辑决定是否对外投递。
 
 | 入口 | 写入与通知 |
 | --- | --- |
 | `PUT /:id` | 标题或描述实际改变才递增一次版本并发 `session.updated`；手动改标题置 `title_manual`。自动标题走 `SetGeneratedTitle`。 |
 | `POST /:session_id/pin`、`DELETE /:id/pin` | `SetPinned` 只在状态改变时写置顶标记、置顶时间和更新时间，发 `session.updated`。重复设置不刷新时间。 |
 | `UpdateSessionLastRequestState` | 活跃时间和置顶一样影响排序，不递增内容版本。适配时应使用无版本回查提示，否则相同版本会被客户端忽略。 |
-| `DELETE /:id`、`DELETE /batch` | 批量正文为 `{"ids":["s7","s8"]}` 或 `{"delete_all":true}`。按实际提交的软删除行递增版本，逐条发 `session.deleted`。 |
+| `DELETE /:id`、`DELETE /batch` | 批量正文为 `{"ids":["s7","s8"]}` 或 `{"delete_all":true}`。按实际软删除行递增版本，分组发布 `session.deleted`，网络仍逐条发送资源引用。 |
 | `POST /:session_id/fork` | 校验源会话、分支点和忙碌状态；成功创建新会话后发 `session.created`，复制失败不得通知。 |
 
-[删除仓储](../../../../../../internal/application/repository/session_delete.go)按归属和 ID 确定目标，排序去重、分批锁行，`deleteSessionsTx` 返回真实命中行。普通删除和带沙箱回收登记的路径都要验证。行中保留的来源和版本不会自动进入 `SessionEventData`；不能在删除后仅凭一次普通详情查询决定通知谁。
+[删除仓储](../../../../../../internal/application/repository/session_delete.go)按归属和 ID 确定目标，排序去重、分批锁行，`deleteSessionsTx` 返回真实命中行。普通删除和带沙箱回收登记的路径都要验证。服务端根据删除回执和历史 IM 映射确定网页范围，不依赖删除后查询普通详情。
 
 ## 分页和迟到响应
+
+`DELETE /api/v1/sessions/batch` 的两种成功回执都带 `deleted_ids` 字符串数组。只有已确认的 ID 才能删除草稿、取消活动标记和触发导航。全删以服务端普通会话快照为界，不推断其他类型、其他所有者或同时新建的会话也已删除。旧客户端可忽略新增字段，遇到没有该字段的旧服务端应重新查询，不靠页面缺行推断删除。
+
+空所有者旧行命中查询不等于可以管理。指定操作要核对历史 IM 映射和渠道权限；全删先按归属和 `kind` 取候选，再批量核实范围。未授权的记录不得进入后台停止、清理和回执。来源查询失败时停止管理操作，不按普通网页会话放行。
+
+本地操作和在线通知共享删除登记。同一正版本可合并在途回查，不能根据时间窗口丢弃无版本排序通知。协议未提供关联写操作的编号，不保证每次写入只有一次 HTTP 查询。
 
 `QueryPaged` 在置顶、置顶时间和更新时间之后按 `s.id DESC` 打破并列。[useWebSessionList](../../../../../../frontend/src/components/useWebSessionList.ts) 对新建和修改按版本决定是否刷新；收到有效删除后记录 ID，阻止旧页和迟到的本地创建回执复活该行。删除集合属于当前访问上下文，不是持久化删除日志。
 

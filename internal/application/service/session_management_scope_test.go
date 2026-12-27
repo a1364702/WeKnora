@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -52,11 +53,14 @@ func TestSessionManagementScope(t *testing.T) {
 				{"other-web-user", "other-web-user", types.EmbedSessionMarkerPrefix + "channel", ""},
 				{"api", "api_tenant_key:1:7", "", ""},
 				{"im", "im-user", "", "feishu"},
+				{"im_unowned", "", "", "feishu"},
+				{"im_matching_owner", "admin-user", "", "feishu"},
+				{"embed_unowned", "", types.EmbedSessionMarkerPrefix + "channel", ""},
+				{"maintenance_matching_owner", "admin-user", types.SkillMaintenanceSessionMarker + "skill", ""},
 				{"maintenance", "other-web-user", types.SkillMaintenanceSessionMarker + "skill", ""},
 			} {
 				t.Run(operation+"/"+caller.name+"/"+target.name, func(t *testing.T) {
 					svc, db := newTestSessionService(t)
-					require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 					svc.messageRepo = deleteForkMessageRepo{}
 					svc.webSearchStateRepo = deleteForkWebSearchState{}
 					ctx := context.WithValue(
@@ -90,7 +94,8 @@ func TestSessionManagementScope(t *testing.T) {
 						case "delete":
 							return svc.DeleteSession(ctx, target.ID)
 						default:
-							return svc.BatchDeleteSessions(ctx, []string{target.ID})
+							_, err := svc.BatchDeleteSessions(ctx, []string{target.ID})
+							return err
 						}
 					}
 					require.ErrorIs(t, manage(foreign), apperrors.ErrSessionNotFound)
@@ -134,7 +139,6 @@ func TestBatchDeleteSessionsManagementScopeMixedIDs(t *testing.T) {
 	for _, role := range []types.TenantRole{types.TenantRoleOwner, types.TenantRoleAdmin, types.TenantRoleContributor} {
 		t.Run(string(role), func(t *testing.T) {
 			svc, db := newTestSessionService(t)
-			require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 			svc.messageRepo = deleteForkMessageRepo{}
 			cleanup := &sessionManagementCleanupState{}
 			svc.webSearchStateRepo = cleanup
@@ -144,24 +148,137 @@ func TestBatchDeleteSessionsManagementScopeMixedIDs(t *testing.T) {
 				{TenantID: 1, UserID: "embed_session:1:channel:visitor", Title: "embed"},
 				{TenantID: 2, UserID: "alice", Title: "foreign"},
 				{TenantID: 1, UserID: "bob", Title: "private web"},
+				{TenantID: 1, Title: "unowned IM"},
+				{TenantID: 1, Title: "legacy"},
 			}
 			require.NoError(t, db.Create(&rows).Error)
-			require.NoError(t, svc.BatchDeleteSessions(ctx, []string{
-				rows[0].ID, rows[1].ID, rows[2].ID, rows[3].ID, "missing",
-			}))
-			expectedCleanup := []string{rows[0].ID}
+			require.NoError(t, db.Create(&testListSessionsIMChannelSession{SessionID: rows[4].ID, Platform: "feishu"}).Error)
+			deleted, err := svc.BatchDeleteSessions(ctx, []string{
+				rows[0].ID, rows[1].ID, rows[2].ID, rows[3].ID, rows[4].ID, rows[5].ID, "missing",
+			})
+			require.NoError(t, err)
+			expectedCleanup := []string{rows[0].ID, rows[5].ID}
 			if role.HasPermission(types.TenantRoleAdmin) {
-				expectedCleanup = append(expectedCleanup, rows[1].ID)
+				expectedCleanup = append(expectedCleanup, rows[1].ID, rows[4].ID)
 			}
 			require.ElementsMatch(t, expectedCleanup, cleanup.ids)
-			for i, row := range rows {
+			require.ElementsMatch(t, expectedCleanup, deleted)
+			for _, row := range rows {
 				var stored types.Session
 				require.NoError(t, db.Unscoped().First(&stored, "id = ?", row.ID).Error)
-				wantDeleted := i == 0 || (i == 1 && role.HasPermission(types.TenantRoleAdmin))
-				require.Equal(t, wantDeleted, stored.DeletedAt.Valid, "session %s", row.Title)
+				require.Equal(t, slices.Contains(expectedCleanup, row.ID), stored.DeletedAt.Valid, "session %s", row.Title)
 			}
 		})
 	}
+}
+
+type sessionManagementIMQueries struct {
+	interfaces.SessionRepository     // 透传真实 SQLite 查询，仅统计全删核权的往返次数。
+	batches                      int // 批量核对 IM 来源的次数，本用例没有提交后的网页来源查询。
+	singles                      int // 逐条读取平台的次数，全删应为零。
+}
+
+func (r *sessionManagementIMQueries) GetIMSessionIDs(
+	ctx context.Context, tenantID uint64, ids []string,
+) (map[string]bool, error) {
+	r.batches++
+	return r.SessionRepository.GetIMSessionIDs(ctx, tenantID, ids)
+}
+
+func (r *sessionManagementIMQueries) GetIMPlatform(ctx context.Context, tenantID uint64, id string) (string, error) {
+	r.singles++
+	return r.SessionRepository.GetIMPlatform(ctx, tenantID, id)
+}
+
+func TestDeleteAllSessionsManagementScope(t *testing.T) {
+	for _, role := range []types.TenantRole{types.TenantRoleViewer, types.TenantRoleAdmin} {
+		t.Run(string(role), func(t *testing.T) {
+			svc, db := newTestSessionService(t)
+			svc.messageRepo = deleteForkMessageRepo{}
+			cleanup := &sessionManagementCleanupState{}
+			svc.webSearchStateRepo = cleanup
+			ctx := context.WithValue(testSessionScopeContext(1, "alice"), types.TenantRoleContextKey, role)
+			rows := []types.Session{
+				{TenantID: 1, UserID: "alice", Title: "own"},
+				{TenantID: 1, Title: "legacy"},
+				{TenantID: 1, Title: "unowned IM"},
+				{TenantID: 1, UserID: "alice", Title: "mapped IM"},
+				{TenantID: 1, Description: types.EmbedSessionMarkerPrefix + "channel"},
+				{TenantID: 1, UserID: "alice", Description: types.SkillMaintenanceSessionMarker + "install"},
+				{TenantID: 1, UserID: "bob", Title: "other IM"},
+			}
+			require.NoError(t, db.Create(&rows).Error)
+			for _, i := range []int{2, 3, 6} {
+				require.NoError(t, db.Create(&testListSessionsIMChannelSession{SessionID: rows[i].ID, Platform: "feishu"}).Error)
+			}
+			want := []string{rows[0].ID, rows[1].ID}
+			if role == types.TenantRoleAdmin {
+				want = append(want, rows[2].ID, rows[3].ID, rows[4].ID, rows[5].ID)
+			} else {
+				_, err := svc.GetSession(ctx, rows[2].ID)
+				require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
+			}
+
+			queries := &sessionManagementIMQueries{SessionRepository: svc.sessionRepo}
+			svc.sessionRepo = queries
+			svc.background = NewBackgroundWork(nil, nil)
+			listener := &recordingDeleteListener{}
+			svc.background.Listeners.Register(listener)
+			deleted, err := svc.DeleteAllSessions(ctx)
+			require.NoError(t, err)
+			require.Equal(t, 1, queries.batches)
+			require.Zero(t, queries.singles)
+			require.ElementsMatch(t, want, deleted)
+			require.ElementsMatch(t, want, cleanup.ids)
+			var stopped []string
+			for _, ref := range listener.deleted {
+				stopped = append(stopped, ref.SessionID)
+			}
+			require.ElementsMatch(t, want, stopped)
+			var stored []string
+			require.NoError(t, db.Unscoped().Model(&types.Session{}).Where("deleted_at IS NOT NULL").Pluck("id", &stored).Error)
+			require.ElementsMatch(t, want, stored)
+
+			deleted, err = svc.DeleteAllSessions(ctx)
+			require.NoError(t, err)
+			require.Equal(t, []string{}, deleted)
+			require.Len(t, listener.deleted, len(want))
+		})
+	}
+}
+
+func TestSessionManagementRequiresOwnerScope(t *testing.T) {
+	svc, db := newTestSessionService(t)
+	row := &types.Session{TenantID: 1, UserID: "alice"}
+	require.NoError(t, db.Create(row).Error)
+	ctx := testSessionScopeContext(1, "")
+	_, err := loadSessionForManage(ctx, svc.sessionRepo, 1, "", row.ID)
+	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
+	deleted, err := svc.DeleteAllSessions(ctx)
+	require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
+	require.Empty(t, deleted)
+	require.NoError(t, db.First(row).Error)
+}
+
+func TestSessionManagementFailsClosedWithoutIMTable(t *testing.T) {
+	svc, db := newTestSessionService(t)
+	svc.messageRepo = deleteForkMessageRepo{}
+	cleanup := &sessionManagementCleanupState{}
+	svc.webSearchStateRepo = cleanup
+	ctx := testSessionScopeContext(1, "alice")
+	rows := []types.Session{{TenantID: 1, UserID: "alice"}, {TenantID: 1}}
+	require.NoError(t, db.Create(&rows).Error)
+	require.NoError(t, db.Migrator().DropTable(&testListSessionsIMChannelSession{}))
+
+	_, err := loadSessionForManage(ctx, svc.sessionRepo, 1, "alice", rows[1].ID)
+	require.ErrorContains(t, err, "im_channel_sessions")
+	deleted, err := svc.DeleteAllSessions(ctx)
+	require.ErrorContains(t, err, "im_channel_sessions")
+	require.Empty(t, deleted)
+	require.Empty(t, cleanup.ids)
+	var count int64
+	require.NoError(t, db.Model(&types.Session{}).Count(&count).Error)
+	require.EqualValues(t, len(rows), count)
 }
 
 func TestSessionManagementRejectsOtherUsersWebSessions(t *testing.T) {
@@ -169,7 +286,6 @@ func TestSessionManagementRejectsOtherUsersWebSessions(t *testing.T) {
 		for _, operation := range []string{"update", "delete", "batch_delete"} {
 			t.Run(string(role)+"/"+operation, func(t *testing.T) {
 				svc, db := newTestSessionService(t)
-				require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
 				svc.messageRepo = deleteForkMessageRepo{}
 				cleanup := &sessionManagementCleanupState{}
 				svc.webSearchStateRepo = cleanup
@@ -189,7 +305,7 @@ func TestSessionManagementRejectsOtherUsersWebSessions(t *testing.T) {
 				case "delete":
 					err = svc.DeleteSession(ctx, row.ID)
 				case "batch_delete":
-					err = svc.BatchDeleteSessions(ctx, []string{row.ID})
+					_, err = svc.BatchDeleteSessions(ctx, []string{row.ID})
 				}
 				require.ErrorIs(t, err, apperrors.ErrSessionNotFound)
 				require.Empty(t, cleanup.ids)
@@ -245,7 +361,7 @@ func TestSessionManagementPropagatesStorageErrorsBeforeCleanup(t *testing.T) {
 				case "delete":
 					err = svc.DeleteSession(ctx, rows[1].ID)
 				case "batch_delete":
-					err = svc.BatchDeleteSessions(ctx, []string{rows[0].ID, rows[1].ID})
+					_, err = svc.BatchDeleteSessions(ctx, []string{rows[0].ID, rows[1].ID})
 				}
 				require.ErrorIs(t, err, storageErr)
 				require.Empty(t, cleanup.ids)

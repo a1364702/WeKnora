@@ -361,7 +361,11 @@ func TestNativeDaemonRelay(t *testing.T) {
 	if strings.Contains(string(statusJSON), parts[1]) {
 		t.Fatal("credential leaked in status")
 	}
-	m.Forget(scope, []string{"chat-b"})
+	m.ForgetDeletedTasks(scope, []string{"other"})
+	if !m.Status(scope, "chat-b").Selected {
+		t.Fatal("unrelated deletion cleared the active browser task")
+	}
+	m.ForgetDeletedTasks(scope, []string{"chat-b"})
 	if m.Status(scope, "chat-b").Selected {
 		t.Fatal("deleted conversation remained selected")
 	}

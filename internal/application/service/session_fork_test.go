@@ -311,6 +311,7 @@ func (f *fakeSessionStore) CreateForkedWithAssignment(
 	if f.createErr != nil {
 		return f.createErr
 	}
+	session.Version = 1
 	f.created = session
 	f.copiedMessages = append([]*types.Message(nil), messages...)
 	if assignment != nil {
@@ -334,6 +335,7 @@ func (f *fakeSessionStore) CreateForked(ctx context.Context, session *types.Sess
 	if f.createErr != nil {
 		return f.createErr
 	}
+	session.Version = 1
 	f.created = session
 	f.copiedMessages = append([]*types.Message(nil), messages...)
 	// Copies already have fresh IDs; original IDs come from the listing the
@@ -644,6 +646,12 @@ func TestForkHappyPathTakesSnapshotAndCopiesHistory(t *testing.T) {
 	port := &fakeForkSandboxPort{boundID: "sbx-1", bound: true, snapshotID: "snap-1"}
 	svc, sessions, _ := newForkFixture(t, port, append(turn, forkPoint))
 	sessions.source.OwnerAuthSource = "web"
+	sessions.source.Version = 9
+	var notifications []event.SessionEventData
+	svc.events.Session.Created.On(func(_ context.Context, data event.SessionEventData) error {
+		notifications = append(notifications, data)
+		return nil
+	})
 
 	got, err := svc.Fork(context.Background(), 1, "u1", "src", "u-msg-2", "")
 
@@ -654,6 +662,9 @@ func TestForkHappyPathTakesSnapshotAndCopiesHistory(t *testing.T) {
 
 	created := sessions.created
 	require.NotNil(t, created)
+	require.Equal(t, []event.SessionEventData{{
+		SessionID: got.SessionID, TenantID: 1, OwnerID: "u1", Version: 1, Source: types.AuthSourceWeb,
+	}}, notifications)
 	require.Equal(t, "src", created.ParentSessionID)
 	require.Equal(t, "u-msg-2", created.ForkedFromMessageID)
 	require.Equal(t, "cfg-1", created.SandboxConfigID, "必须继承 sandbox_config_id，否则可能落到别的 backend")
@@ -1096,6 +1107,10 @@ func TestForkDeletesCreatedSnapshotWhenPersistFails(t *testing.T) {
 	port := &fakeForkSandboxPort{boundID: "sbx-1", bound: true, snapshotID: "snap-1"}
 	svc, sessions, _ := newForkFixture(t, port, append(turn, forkPoint))
 	sessions.createErr = errors.New("db down")
+	svc.events.Session.Created.On(func(context.Context, event.SessionEventData) error {
+		t.Error("failed fork must not publish a creation")
+		return nil
+	})
 
 	_, err := svc.Fork(context.Background(), 1, "u1", "src", "u-msg-2", "")
 
@@ -1286,10 +1301,20 @@ func TestForkOnSharedMachineCopiesAndInheritsAssignment(t *testing.T) {
 		workspace: &fakeWorkspaceFork{id: "sb-1", reachable: map[string]bool{"sha1": true}},
 	}
 	svc, sessions, _, calls := newSharedMachineFork(t, port, append(turn, userForkPoint()))
+	sessions.source.Version = 9
+	var created []event.SessionEventData
+	svc.events.Session.Created.On(func(_ context.Context, data event.SessionEventData) error {
+		noteForkCall(calls, "Created")
+		created = append(created, data)
+		return nil
+	})
 
 	got, err := svc.Fork(context.Background(), 1, "u1", "src", "u-msg-2", "")
 
 	require.NoError(t, err)
+	require.Equal(t, []event.SessionEventData{{
+		SessionID: got.SessionID, TenantID: 1, OwnerID: "u1", Version: 1, Source: types.AuthSourceWeb,
+	}}, created)
 	require.False(t, got.Degraded)
 	require.Empty(t, got.Reason)
 	require.Zero(t, port.snapshotCalls)
@@ -1306,7 +1331,7 @@ func TestForkOnSharedMachineCopiesAndInheritsAssignment(t *testing.T) {
 	require.Equal(t, "web", sessions.created.OwnerAuthSource)
 	require.Nil(t, sessions.created.ForkBootstrap)
 	require.Equal(t, []string{
-		"Begin", "ListMessagesBySessionUpTo", "Copy", "CreateForkedWithAssignment", "Release",
+		"Begin", "ListMessagesBySessionUpTo", "Copy", "CreateForkedWithAssignment", "Release", "Created",
 	}, *calls)
 }
 
@@ -1393,6 +1418,10 @@ func TestForkOnSharedMachineRemovesTheCopyWhenCommitFails(t *testing.T) {
 	}
 	svc, sessions, _, calls := newSharedMachineFork(t, port, append(turn, userForkPoint()))
 	sessions.createErr = errors.New("db down")
+	svc.events.Session.Created.On(func(context.Context, event.SessionEventData) error {
+		t.Error("failed shared-machine fork must not publish a creation")
+		return nil
+	})
 
 	got, err := svc.Fork(context.Background(), 1, "u1", "src", "u-msg-2", "")
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,38 +26,35 @@ var regThinkIndex = regexp.MustCompile(`(?s)<think>.*?</think>`)
 // It reads the chat history knowledge base configuration from the tenant's ChatHistoryConfig,
 // which is managed via the settings UI.
 type messageService struct {
-	messageRepo    interfaces.MessageRepository    // Repository for message storage operations
-	sessionRepo    interfaces.SessionRepository    // Repository for session validation
-	tenantService  interfaces.TenantService        // Service for tenant operations (read ChatHistoryConfig)
-	kbService      interfaces.KnowledgeBaseService // Service for knowledge base operations (search chat history KB)
-	knowService    interfaces.KnowledgeService     // Service for knowledge operations (index/delete passages)
-	modelService   interfaces.ModelService         // Service for model operations (rerank model)
-	suggestionRepo interfaces.MessageSuggestionRepository
-	historyRedis   *redis.Client
-	events         event.Events
+	messageRepo   interfaces.MessageRepository    // Repository for message storage operations
+	sessionRepo   interfaces.SessionRepository    // Repository for session validation
+	tenantService interfaces.TenantService        // Service for tenant operations (read ChatHistoryConfig)
+	kbService     interfaces.KnowledgeBaseService // Service for knowledge base operations (search chat history KB)
+	knowService   interfaces.KnowledgeService     // Service for knowledge operations (index/delete passages)
+	modelService  interfaces.ModelService         // Service for model operations (rerank model)
+	historyRedis  *redis.Client
+	events        event.Events
 }
 
-// NewMessageService creates a new message service instance with the required repositories
+// NewMessageService 使用共享事件目录发布已提交的变更，不直接依赖建议仓储。
 func NewMessageService(messageRepo interfaces.MessageRepository,
 	sessionRepo interfaces.SessionRepository,
 	tenantService interfaces.TenantService,
 	kbService interfaces.KnowledgeBaseService,
 	knowService interfaces.KnowledgeService,
 	modelService interfaces.ModelService,
-	suggestionRepo interfaces.MessageSuggestionRepository,
 	historyRedis *redis.Client,
 	events event.Events,
 ) interfaces.MessageService {
 	return &messageService{
-		messageRepo:    messageRepo,
-		sessionRepo:    sessionRepo,
-		tenantService:  tenantService,
-		kbService:      kbService,
-		knowService:    knowService,
-		modelService:   modelService,
-		suggestionRepo: suggestionRepo,
-		historyRedis:   historyRedis,
-		events:         events,
+		messageRepo:   messageRepo,
+		sessionRepo:   sessionRepo,
+		tenantService: tenantService,
+		kbService:     kbService,
+		knowService:   knowService,
+		modelService:  modelService,
+		historyRedis:  historyRedis,
+		events:        events,
 	}
 }
 
@@ -285,29 +283,20 @@ func (s *messageService) UpdateMessageRenderedContent(ctx context.Context, sessi
 	return s.messageRepo.UpdateMessageRenderedContent(ctx, sessionID, messageID, renderedContent)
 }
 
-// DeleteMessage removes a message from a session, also cleaning up its Knowledge entry in the chat history KB.
+// DeleteMessage 在仓储确认命中后通知订阅者，再异步清理关联知识。
 func (s *messageService) DeleteMessage(ctx context.Context, sessionID string, messageID string) error {
 	logger.Info(ctx, "Start deleting message")
 	logger.Infof(ctx, "Deleting message, session ID: %s, message ID: %s", sessionID, messageID)
 
 	tenantID := types.MustTenantIDFromContext(ctx)
 	logger.Infof(ctx, "Checking if session exists, tenant ID: %d", tenantID)
-	_, err := s.sessionRepo.Get(ctx, tenantID, sessionUserIDForLookup(ctx), sessionID)
+	session, err := s.sessionRepo.Get(ctx, tenantID, sessionUserIDForLookup(ctx), sessionID)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get session: %v", err)
 		return err
 	}
 
-	// Get the message first to check if it has an associated Knowledge entry
-	msg, err := s.messageRepo.GetMessage(ctx, sessionID, messageID)
-	if err != nil {
-		logger.Errorf(ctx, "Failed to get message for deletion: %v", err)
-		return err
-	}
-
-	// Delete the message from the repository
-	logger.Info(ctx, "Session exists, deleting message")
-	err = s.messageRepo.DeleteMessage(ctx, sessionID, messageID)
+	knowledgeID, err := s.messageRepo.DeleteMessage(ctx, sessionID, messageID)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"session_id": sessionID,
@@ -315,24 +304,20 @@ func (s *messageService) DeleteMessage(ctx context.Context, sessionID string, me
 		})
 		return err
 	}
-	if s.suggestionRepo != nil {
-		if err := s.suggestionRepo.DeleteByMessageID(ctx, tenantID, sessionID, messageID); err != nil {
-			logger.Warnf(ctx, "Failed to delete suggestions for message %s: %v", messageID, err)
-		}
-	}
+	s.events.Message.Deleted.EmitAfterCommit(ctx, event.MessageDeletedData{
+		TenantID: session.TenantID, SessionID: session.ID, OwnerID: session.UserID,
+		MessageIDs: []string{messageID},
+	})
 
-	// Async cleanup: delete the associated Knowledge entry from the chat history KB.
-	// Use WithoutCancel so the goroutine survives after the HTTP request context is done.
-	if msg != nil && msg.KnowledgeID != "" {
-		bgCtx := context.WithoutCancel(ctx)
-		go s.DeleteMessageKnowledge(bgCtx, msg.KnowledgeID)
+	if knowledgeID != "" {
+		go s.DeleteMessageKnowledge(context.WithoutCancel(ctx), knowledgeID)
 	}
 
 	logger.Info(ctx, "Message deleted successfully")
 	return nil
 }
 
-// ClearSessionMessages deletes all messages in a session, along with their chat history KB entries.
+// ClearSessionMessages 提交后只清理本次删除返回的知识引用，不再回查会话中的有效消息。
 func (s *messageService) ClearSessionMessages(ctx context.Context, sessionID string) error {
 	logger.Infof(ctx, "Start clearing all messages for session: %s", sessionID)
 
@@ -343,16 +328,22 @@ func (s *messageService) ClearSessionMessages(ctx context.Context, sessionID str
 		return err
 	}
 
-	// Async cleanup: delete associated Knowledge entries from the chat history KB
-	bgCtx := context.WithoutCancel(ctx)
-	go s.DeleteSessionKnowledge(bgCtx, sessionID)
-
-	if err := s.messageRepo.DeleteMessagesBySessionID(ctx, sessionID); err != nil {
+	messageIDs, knowledgeIDs, err := s.messageRepo.DeleteMessagesBySessionID(ctx, sessionID)
+	if err != nil {
 		logger.Errorf(ctx, "Failed to delete messages for session %s: %v", sessionID, err)
 		return err
 	}
 
-	s.events.Session.MessageCleared.EmitAfterCommit(ctx, sessionEventData(session))
+	if len(messageIDs) == 0 {
+		return nil
+	}
+	s.events.Session.MessageCleared.EmitAfterCommit(ctx, event.MessageDeletedData{
+		TenantID: session.TenantID, SessionID: session.ID, OwnerID: session.UserID,
+		MessageIDs: messageIDs,
+	})
+	if len(knowledgeIDs) > 0 {
+		go deleteSessionKnowledgeIDs(context.WithoutCancel(ctx), s.knowService, knowledgeIDs)
+	}
 
 	logger.Infof(ctx, "All messages cleared for session: %s", sessionID)
 	return nil
@@ -434,7 +425,14 @@ func (s *messageService) IndexMessageToKB(ctx context.Context, userQuery string,
 		if err != nil {
 			return err
 		}
-		return s.messageRepo.UpdateMessageKnowledgeID(ctx, messageID, knowledge.ID)
+		discard, err := s.messageRepo.UpdateMessageKnowledgeID(ctx, tenantID, sessionID, messageID, knowledge.ID)
+		if err != nil || !discard {
+			return err
+		}
+		// 仅补偿本次创建且确定没有关联的知识，不能因提交结果未知而删除有效索引。
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return deleteReferencedKnowledge(cleanupCtx, s.knowService, cfg.KnowledgeBaseID, []string{knowledge.ID})
 	})
 	if err != nil {
 		logger.Warnf(ctx, "Failed to index message to chat history KB: %v", err)
@@ -476,23 +474,12 @@ func (s *messageService) DeleteMessageKnowledge(ctx context.Context, knowledgeID
 	}
 }
 
-// DeleteSessionKnowledge deletes all Knowledge entries for messages in a session from the chat history KB.
-func (s *messageService) DeleteSessionKnowledge(ctx context.Context, sessionID string) {
-	logger.Infof(ctx, "Deleting all chat history knowledge entries for session: %s", sessionID)
-
-	knowledgeIDs, err := s.messageRepo.GetKnowledgeIDsBySessionID(ctx, sessionID)
-	if err != nil {
-		logger.Warnf(ctx, "Failed to get knowledge IDs for session %s: %v", sessionID, err)
-		return
-	}
-
-	if len(knowledgeIDs) == 0 {
-		return
-	}
-
-	logger.Infof(ctx, "Deleting %d chat history knowledge entries for session %s", len(knowledgeIDs), sessionID)
-	if err := deleteReferencedKnowledge(ctx, s.knowService, "", knowledgeIDs); err != nil {
-		logger.Warnf(ctx, "Failed to batch delete chat history knowledge for session %s: %v", sessionID, err)
+func deleteSessionKnowledgeIDs(ctx context.Context, svc interfaces.KnowledgeService, knowledgeIDs []string) {
+	// 与历史索引清理保持相同的批量上限，避免长会话超出数据库绑定参数限制。
+	for batch := range slices.Chunk(knowledgeIDs, 200) {
+		if err := deleteReferencedKnowledge(ctx, svc, "", batch); err != nil {
+			logger.Warnf(ctx, "Failed to batch delete chat history knowledge: %v", err)
+		}
 	}
 }
 

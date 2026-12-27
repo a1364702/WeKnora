@@ -14,6 +14,8 @@ export interface SessionSummary {
 }
 
 export interface CreateSessionRequest {
+  /** 仅普通网页会话使用；同一次创建重试沿用原 UUID。 */
+  client_request_id?: string;
   title?: string;
   description?: string;
   project_dir?: string;
@@ -129,12 +131,19 @@ export async function delSession(session_id: string) {
   return del(`/api/v1/sessions/${session_id}`);
 }
 
+export interface BatchDeleteResult {
+  /** 表示请求成功，不代表所有目标都已删除。 */
+  success: boolean;
+  /** 服务端实际提交的会话 ID；空数组表示未命中，旧服务缺此字段时只能回查。 */
+  deleted_ids?: string[];
+}
+
 export async function batchDelSessions(ids: string[]) {
-  return del(`/api/v1/sessions/batch`, { ids });
+  return del<BatchDeleteResult>(`/api/v1/sessions/batch`, { ids });
 }
 
 export async function deleteAllSessions() {
-  return del(`/api/v1/sessions/batch`, { delete_all: true });
+  return del<BatchDeleteResult>(`/api/v1/sessions/batch`, { delete_all: true });
 }
 
 export async function getSession(session_id: string) {

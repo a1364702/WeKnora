@@ -5,8 +5,30 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
+
+func TestBatchDeleteSessionsWithResult(t *testing.T) {
+	for body, want := range map[string][]string{
+		`{"success":true,"deleted_ids":["mine"]}`: {"mine"},
+		`{"success":true,"deleted_ids":[]}`:       {},
+		`{"success":true}`:                        nil,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodDelete || r.URL.Path != "/api/v1/sessions/batch" {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		ids, err := NewClient(server.URL).BatchDeleteSessionsWithResult(t.Context(), []string{"mine", "other"})
+		server.Close()
+		if err != nil || !reflect.DeepEqual(ids, want) {
+			t.Fatalf("%s: ids=%v, err=%v", body, ids, err)
+		}
+	}
+}
 
 func TestSessionKindCreateAndList(t *testing.T) {
 	for _, kind := range []string{"", "assistant"} {

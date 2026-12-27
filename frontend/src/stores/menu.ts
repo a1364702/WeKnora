@@ -45,6 +45,10 @@ export const useMenuStore = defineStore('menuStore', () => {
   ])
 
   const isFirstSession = ref(false)
+  // 只有创建回执指定的会话能消费首问，导航取消或重定向不能把它交给别的聊天页。
+  const firstQuerySessionId = ref('')
+  // 只有首次交接自动提交。准备失败后即使重新挂载，也只能在原会话手动重试。
+  const firstQueryStatus = ref<'pending' | 'sending' | 'retry'>('pending')
   const firstQuery = ref('')
   const firstMentionedItems = ref<any[]>([])
   const firstModelId = ref('')
@@ -106,12 +110,17 @@ export const useMenuStore = defineStore('menuStore', () => {
     isFirstSession.value = payload
   }
 
-  const changeFirstQuery = (payload: string, mentionedItems: any[] = [], modelId: string = '', imageFiles: any[] = [], attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null) => {
+  const changeFirstQuery = (
+    payload: string, mentionedItems: any[] = [], modelId = '', imageFiles: any[] = [],
+    attachmentFiles: any[] = [], questionOrigin: QuestionOrigin | null = null, sessionId = '',
+  ) => {
+    firstQueryStatus.value = 'pending'
+    firstQuerySessionId.value = sessionId
     firstQuery.value = payload
     firstMentionedItems.value = mentionedItems
     firstModelId.value = modelId
     firstImageFiles.value = imageFiles
-    firstAttachmentFiles.value = attachmentFiles
+    firstAttachmentFiles.value = [...attachmentFiles]
     firstQuestionOrigin.value = questionOrigin
   }
 
@@ -140,6 +149,8 @@ export const useMenuStore = defineStore('menuStore', () => {
     menuArr,
     visibleMenuArr,
     isFirstSession,
+    firstQuerySessionId,
+    firstQueryStatus,
     firstQuery,
     firstMentionedItems,
     firstModelId,

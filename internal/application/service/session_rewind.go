@@ -17,10 +17,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -154,25 +156,16 @@ type rewindKnowledgeCleaner interface {
 	DeleteMessageKnowledge(ctx context.Context, knowledgeID string)
 }
 
-type rewindSuggestionCleaner interface {
-	DeleteByMessageID(ctx context.Context, tenantID uint64, sessionID, messageID string) error
-}
-
-// rewindSuggestionBatchCleaner is the one-statement form of the above.
-type rewindSuggestionBatchCleaner interface {
-	DeleteByMessageIDs(ctx context.Context, tenantID uint64, sessionID string, messageIDs []string) error
-}
-
 // SessionRewindService implements in-place rewind.
 type SessionRewindService struct {
-	sessions    rewindSessionStore
-	messages    rewindMessageStore
-	sandbox     SessionRewindSandboxPort
-	knowledge   rewindKnowledgeCleaner
-	suggestions rewindSuggestionCleaner
-	snapshots   ForkSnapshotDeleter
-	liveRuns    rewindLiveRunReader
-	busyGate    *SessionBusyGate
+	sessions  rewindSessionStore
+	messages  rewindMessageStore
+	sandbox   SessionRewindSandboxPort
+	knowledge rewindKnowledgeCleaner
+	events    event.Events // 与建议服务共享的事件目录，仅在回退提交成功后发布。
+	snapshots ForkSnapshotDeleter
+	liveRuns  rewindLiveRunReader
+	busyGate  *SessionBusyGate
 	// suspendedRuns closes runs suspended on prompts before the cut.
 	suspendedRuns *SuspendedRunService
 	activity      interfaces.ActivityRegistry
@@ -181,40 +174,38 @@ type SessionRewindService struct {
 // SetSuspendedRuns lets rewind close the session's suspended runs.
 func (s *SessionRewindService) SetSuspendedRuns(runs *SuspendedRunService) { s.suspendedRuns = runs }
 
-// NewSessionRewindService wires the service. A nil sandbox port skips the
-// workspace reset with NO_SANDBOX, which is the correct behaviour for a
-// deployment without sandboxes.
+// NewSessionRewindService 使用共享事件目录通知消息删除；未部署沙箱时只回退会话。
 func NewSessionRewindService(
 	sessions rewindSessionStore,
 	messages rewindMessageStore,
 	sandboxPort SessionRewindSandboxPort,
 	knowledge rewindKnowledgeCleaner,
-	suggestions rewindSuggestionCleaner,
+	events event.Events,
 ) *SessionRewindService {
 	return &SessionRewindService{
-		sessions:    sessions,
-		messages:    messages,
-		sandbox:     sandboxPort,
-		knowledge:   knowledge,
-		suggestions: suggestions,
-		busyGate:    NewSessionBusyGate(),
+		sessions:  sessions,
+		messages:  messages,
+		sandbox:   sandboxPort,
+		knowledge: knowledge,
+		events:    events,
+		busyGate:  NewSessionBusyGate(),
 	}
 }
 
-// NewSessionRewindServiceFromRepos is the DI-friendly constructor.
+// NewSessionRewindServiceFromRepos 由容器注入共享事件目录和回退所需的服务。
 func NewSessionRewindServiceFromRepos(
 	sessions interfaces.SessionRepository,
 	messages interfaces.MessageRepository,
 	sandboxPort SessionRewindSandboxPort,
 	knowledge interfaces.MessageService,
-	suggestions interfaces.MessageSuggestionRepository,
+	events event.Events,
 	resolver sandbox.TenantSandboxResolver,
 	fallback sandbox.Manager,
 	streams interfaces.StreamManager,
 	busyGate *SessionBusyGate,
 	activity interfaces.ActivityRegistry,
 ) *SessionRewindService {
-	s := NewSessionRewindService(sessions, messages, sandboxPort, knowledge, suggestions)
+	s := NewSessionRewindService(sessions, messages, sandboxPort, knowledge, events)
 	s.snapshots = NewResolverForkSnapshotDeleter(resolver, fallback)
 	s.liveRuns = streams
 	if busyGate != nil {
@@ -346,7 +337,7 @@ func (s *SessionRewindService) Rewind(
 	// Everything above it is a DB write the next rewind attempt can redo.
 	s.releaseAbandonedForkSnapshot(persistCtx, source, abandonedBootstrap)
 
-	s.cleanupDeleted(persistCtx, source.TenantID, sessionID, deleted)
+	s.cleanupDeleted(persistCtx, source, deleted)
 
 	logger.Infof(ctx,
 		"[SessionRewind] session=%s rewind_point=%s deleted=%d workspace_reset=%v reason=%s",
@@ -631,30 +622,8 @@ func (s *SessionRewindService) releaseAbandonedForkSnapshot(
 	releaseForkSnapshotOnDelete(ctx, s.sessions, s.snapshots, &view)
 }
 
-// deleteSuggestions drops the follow-up questions hanging off the deleted
-// messages, in one statement when the store can batch. A long rewind deletes
-// hundreds of messages and the rewind lock is held for all of it.
-func (s *SessionRewindService) deleteSuggestions(
-	ctx context.Context, tenantID uint64, sessionID string, ids []string,
-) {
-	if s.suggestions == nil {
-		return
-	}
-	if batch, ok := s.suggestions.(rewindSuggestionBatchCleaner); ok {
-		if err := batch.DeleteByMessageIDs(ctx, tenantID, sessionID, ids); err != nil {
-			logger.Warnf(ctx, "[SessionRewind] delete suggestions for session %s: %v", sessionID, err)
-		}
-		return
-	}
-	for _, id := range ids {
-		if err := s.suggestions.DeleteByMessageID(ctx, tenantID, sessionID, id); err != nil {
-			logger.Warnf(ctx, "[SessionRewind] delete suggestions for message %s: %v", id, err)
-		}
-	}
-}
-
 func (s *SessionRewindService) cleanupDeleted(
-	ctx context.Context, tenantID uint64, sessionID string, deleted []*types.Message,
+	ctx context.Context, session *types.Session, deleted []*types.Message,
 ) {
 	ids := make([]string, 0, len(deleted))
 	for _, msg := range deleted {
@@ -669,7 +638,12 @@ func (s *SessionRewindService) cleanupDeleted(
 	if len(ids) == 0 {
 		return
 	}
-	s.deleteSuggestions(ctx, tenantID, sessionID, ids)
+	// 在回退锁内等待整批订阅完成，后续流和附件清理不共享订阅者持有的切片。
+	sessionID := session.ID
+	s.events.Message.Deleted.EmitAfterCommit(ctx, event.MessageDeletedData{
+		TenantID: session.TenantID, SessionID: sessionID, OwnerID: session.UserID,
+		MessageIDs: slices.Clone(ids),
+	})
 	if dropper, ok := s.liveRuns.(rewindStreamDropper); ok {
 		if err := dropper.DropMessageStreams(ctx, sessionID, ids); err != nil {
 			logger.Warnf(ctx, "[SessionRewind] drop streams for session %s: %v", sessionID, err)

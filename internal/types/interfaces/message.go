@@ -56,9 +56,6 @@ type MessageService interface {
 	// DeleteMessageKnowledge deletes the Knowledge entry associated with a message from the chat history KB.
 	DeleteMessageKnowledge(ctx context.Context, knowledgeID string)
 
-	// DeleteSessionKnowledge deletes all Knowledge entries for messages in a session from the chat history KB.
-	DeleteSessionKnowledge(ctx context.Context, sessionID string)
-
 	// GetChatHistoryKBStats returns statistics about the chat history knowledge base (indexed message count, etc.)
 	GetChatHistoryKBStats(ctx context.Context) (*types.ChatHistoryKBStats, error)
 
@@ -150,8 +147,8 @@ type MessageRepository interface {
 	// session that carries a context checkpoint, projected to the columns
 	// history loading needs, or nil when there is none.
 	GetLatestContextCheckpoint(ctx context.Context, sessionID string) (*types.Message, error)
-	// DeleteMessage deletes a message
-	DeleteMessage(ctx context.Context, sessionID string, id string) error
+	// DeleteMessage 返回本次软删除后可回收的知识 ID；零命中返回 gorm.ErrRecordNotFound。
+	DeleteMessage(ctx context.Context, sessionID, id string) (string, error)
 	// DeleteMessagesFrom deletes every message at or after the
 	// (boundary, boundaryID) composite cursor and returns the deleted rows,
 	// oldest first. inclusive keeps or drops the boundary message itself,
@@ -159,8 +156,8 @@ type MessageRepository interface {
 	DeleteMessagesFrom(
 		ctx context.Context, sessionID string, boundary time.Time, boundaryID string, inclusive bool,
 	) ([]*types.Message, error)
-	// DeleteMessagesBySessionID deletes all messages belonging to a session
-	DeleteMessagesBySessionID(ctx context.Context, sessionID string) error
+	// DeleteMessagesBySessionID 只返回已提交的消息 ID 和可回收的知识 ID，两组列表不按位置对应。
+	DeleteMessagesBySessionID(ctx context.Context, sessionID string) (messageIDs, knowledgeIDs []string, err error)
 	// GetFirstMessageOfUser gets the first message of a user
 	GetFirstMessageOfUser(ctx context.Context, sessionID string) (*types.Message, error)
 	// SearchMessagesByKeyword searches messages by keyword across sessions for a tenant
@@ -174,10 +171,13 @@ type MessageRepository interface {
 	GetMessagesByRequestIDs(
 		ctx context.Context, sessionID string, requestIDs []string,
 	) ([]*types.MessageWithSession, error)
-	// GetKnowledgeIDsBySessionID retrieves all knowledge IDs for messages in a session
-	GetKnowledgeIDsBySessionID(ctx context.Context, sessionID string) ([]string, error)
-	// UpdateMessageKnowledgeID updates the knowledge_id field for a message
-	UpdateMessageKnowledgeID(ctx context.Context, messageID string, knowledgeID string) error
+	// GetKnowledgeIDsBySessionIDs 按已授权的会话删除回执批量读取有效消息的知识引用，不接受原始请求列表。
+	GetKnowledgeIDsBySessionIDs(ctx context.Context, sessionIDs []string) ([]string, error)
+	// UpdateMessageKnowledgeID 仅向存活会话的有效消息绑定本次新建的知识，不覆盖原引用。
+	// 只有 discard 为真且没有错误时，调用方才可补偿删除这条新知识。
+	UpdateMessageKnowledgeID(
+		ctx context.Context, tenantID uint64, sessionID, messageID, knowledgeID string,
+	) (discard bool, err error)
 	// GetSessionArtifacts returns every skill-produced MessageArtifact recorded
 	// against any assistant message of the session, in creation order. The
 	// implementation only projects the artifacts JSONB column, so it stays

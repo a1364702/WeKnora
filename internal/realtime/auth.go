@@ -44,7 +44,7 @@ func (s *server) onConnecting(ctx context.Context, e centrifuge.ConnectEvent) (c
 		if err != nil || tenantID == 0 {
 			return centrifuge.ConnectReply{}, centrifuge.DisconnectBadRequest
 		}
-		allowed, err := canViewTenant(ctx, s.members, user.ID, tenantID)
+		allowed, err := CanViewTenant(ctx, s.members, user.ID, tenantID)
 		if err != nil {
 			return centrifuge.ConnectReply{}, centrifuge.DisconnectServerError
 		}
@@ -64,7 +64,8 @@ func (s *server) onConnecting(ctx context.Context, e centrifuge.ConnectEvent) (c
 	}, nil
 }
 
-func canViewTenant(
+// CanViewTenant 在建连和投递时复查当前成员资格，不代表拥有具体资源的读取权限。
+func CanViewTenant(
 	ctx context.Context, members interfaces.TenantMemberService, userID string, tenantID uint64,
 ) (bool, error) {
 	member, err := members.GetMembership(ctx, userID, tenantID)

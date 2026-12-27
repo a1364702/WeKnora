@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/alicebob/miniredis/v2"
@@ -193,9 +195,9 @@ type historyClearMessageRepo struct {
 	linked []string
 }
 
-func (r *historyClearMessageRepo) UpdateMessageKnowledgeID(_ context.Context, _, id string) error {
+func (r *historyClearMessageRepo) UpdateMessageKnowledgeID(_ context.Context, _ uint64, _, _, id string) (bool, error) {
 	r.linked = append(r.linked, id)
-	return nil
+	return false, nil
 }
 
 func historyClearFixture(t *testing.T, count int) (
@@ -226,6 +228,113 @@ func historyClearFixture(t *testing.T, count int) (
 	ctx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1))
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 	return ctx, s, tenants, knowledge
+}
+
+func TestIndexMessageToKBDeletionRace(t *testing.T) {
+	for _, scenario := range []string{"message-first", "clear-first", "session-first", "index-first", "write-error"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, svc, _, knowledge := historyClearFixture(t, 0)
+			sessions, db := newTestSessionService(t)
+			require.NoError(t, db.AutoMigrate(&types.Message{}))
+			session := &types.Session{TenantID: 1}
+			require.NoError(t, db.Create(session).Error)
+			msg := &types.Message{SessionID: session.ID, Role: "assistant"}
+			require.NoError(t, db.Create(msg).Error)
+			svc.sessionRepo = sessions.sessionRepo
+			svc.messageRepo = repository.NewMessageRepository(db)
+			var err error
+			svc.events, err = event.NewEvents(event.NewEventBus())
+			require.NoError(t, err)
+
+			// 固定索引已启动、尚未写回时的删除顺序，不依赖 goroutine 调度。
+			knowledge.createGate = func() {
+				switch scenario {
+				case "message-first":
+					require.NoError(t, svc.DeleteMessage(ctx, session.ID, msg.ID))
+				case "clear-first":
+					require.NoError(t, svc.ClearSessionMessages(ctx, session.ID))
+				case "session-first":
+					require.NoError(t, db.Delete(session).Error)
+				case "write-error":
+					require.NoError(t, db.Exec(`CREATE TRIGGER fail_link BEFORE UPDATE OF knowledge_id ON messages
+						BEGIN SELECT RAISE(ABORT, 'write failed'); END`).Error)
+				}
+			}
+			svc.IndexMessageToKB(ctx, "question", "answer", msg.ID, session.ID)
+			require.Equal(t, "history", knowledge.createdKB)
+			if scenario == "write-error" {
+				require.Contains(t, knowledge.repo.rows, "new-index", "写回错误不是补偿许可")
+				return
+			}
+			if scenario == "index-first" {
+				require.Contains(t, knowledge.repo.rows, "new-index")
+				require.NoError(t, svc.DeleteMessage(ctx, session.ID, msg.ID))
+			}
+			require.Eventually(t, func() bool {
+				knowledge.repo.mu.Lock()
+				defer knowledge.repo.mu.Unlock()
+				return knowledge.repo.rows["new-index"] == nil
+			}, time.Second, time.Millisecond)
+			require.Equal(t, []int{1}, knowledge.batches)
+		})
+	}
+}
+
+func TestClearSessionMessagesCleansOnlyCommittedKnowledge(t *testing.T) {
+	ctx, svc, _, knowledge := historyClearFixture(t, 3)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sessions, db := newTestSessionService(t)
+	require.NoError(t, db.AutoMigrate(&types.Message{}))
+	session := &types.Session{TenantID: 1, UserID: "alice"}
+	require.NoError(t, db.Create(session).Error)
+	for _, id := range []string{"index-0", "index-1"} {
+		require.NoError(t, db.Create(&types.Message{SessionID: session.ID, KnowledgeID: id}).Error)
+	}
+	svc.sessionRepo = sessions.sessionRepo
+	svc.messageRepo = repository.NewMessageRepository(db)
+	events, err := event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
+	svc.events = events
+
+	// 提交后立即写入新消息并取消原请求。后台清理必须使用原批次，而非回查当前消息。
+	var insertErr error
+	events.Session.MessageCleared.On(func(_ context.Context, data event.MessageDeletedData) error {
+		cancel()
+		insertErr = db.Create(&types.Message{SessionID: data.SessionID, KnowledgeID: "index-2"}).Error
+		return insertErr
+	})
+
+	require.NoError(t, db.Exec(`CREATE TRIGGER fail_clear BEFORE UPDATE OF deleted_at ON messages
+		BEGIN SELECT RAISE(ABORT, 'clear failed'); END`).Error)
+	require.ErrorContains(t, svc.ClearSessionMessages(ctx, session.ID), "clear failed")
+	require.NoError(t, ctx.Err())
+	require.NoError(t, db.Exec(`DROP TRIGGER fail_clear`).Error)
+	require.NoError(t, svc.ClearSessionMessages(ctx, session.ID))
+	require.NoError(t, insertErr)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Eventually(t, func() bool {
+		knowledge.repo.mu.Lock()
+		defer knowledge.repo.mu.Unlock()
+		return knowledge.repo.rows["index-0"] == nil && knowledge.repo.rows["index-1"] == nil
+	}, time.Second, time.Millisecond)
+	knowledge.repo.mu.Lock()
+	defer knowledge.repo.mu.Unlock()
+	require.Contains(t, knowledge.repo.rows, "index-2")
+	require.Equal(t, []int{2}, knowledge.batches)
+}
+
+func TestDeleteSessionKnowledgeIDsContinuesAfterFailedBatch(t *testing.T) {
+	ctx, svc, _, knowledge := historyClearFixture(t, 201)
+	knowledge.failBatchAt = 1
+	ids := make([]string, 201)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("index-%d", i)
+	}
+	deleteSessionKnowledgeIDs(ctx, svc.knowService, ids)
+	require.Equal(t, []int{200, 1}, knowledge.batches)
+	require.Contains(t, knowledge.repo.rows, "index-0")
+	require.NotContains(t, knowledge.repo.rows, "index-200")
 }
 
 func TestChatHistoryStatsKeepIndexedCountWhenDisabled(t *testing.T) {

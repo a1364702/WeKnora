@@ -194,6 +194,32 @@ func TestAgentPromptRepositoryExpiryAndSessionQueries(t *testing.T) {
 	require.True(t, answer("forever"), "a prompt without expiry stays answerable")
 }
 
+func TestAgentPromptRepositoryHistoryOrder(t *testing.T) {
+	ctx := t.Context()
+	repo := newAgentPromptTestRepo(t)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []*types.AgentPrompt{
+		{ID: "p0", CreatedAt: at.Add(time.Second)},
+		{ID: "p2", CreatedAt: at},
+		{ID: "p1", CreatedAt: at},
+	} {
+		row.TenantID, row.SessionID, row.AssistantMessageID = 7, "s1", "m1"
+		row.Kind, row.Status = types.AgentPromptKindToolApproval, types.AgentPromptDone
+		require.NoError(t, repo.Create(ctx, row))
+	}
+
+	session, err := repo.ListBySession(ctx, "s1", types.AgentPromptHistoryStatuses)
+	require.NoError(t, err)
+	page, err := repo.ListByMessages(ctx, "s1", []string{"m1"}, types.AgentPromptHistoryStatuses)
+	require.NoError(t, err)
+	for _, rows := range [][]*types.AgentPrompt{session, page} {
+		require.Len(t, rows, 3)
+		require.Equal(t, "p1", rows[0].ID)
+		require.Equal(t, "p2", rows[1].ID)
+		require.Equal(t, "p0", rows[2].ID)
+	}
+}
+
 func TestAgentPromptTransitionRechecksOwnerAndLease(t *testing.T) {
 	repo := newAgentPromptTestRepo(t)
 	ctx := t.Context()

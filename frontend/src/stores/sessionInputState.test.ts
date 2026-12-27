@@ -53,6 +53,10 @@ test('a new chat clears prior KB and file mentions while keeping unrelated compo
   store.settings.selectedMCPServices = ['mcp-1']
 
   store.clearChatReferences()
+  const revision = store.newChatRevision
+  store.clearChatReferences()
+  assert.notEqual(store.newChatRevision, revision, '同页再次新建也必须换意图')
+  assert.equal(JSON.parse(items.get('WeKnora_settings')!).newChatRevision, undefined)
 
   assert.deepEqual(store.getSelectedKnowledgeBases(), [])
   assert.deepEqual(store.getSelectedFiles(), [])

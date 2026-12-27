@@ -8,7 +8,7 @@
         '--references-panel-width': `${referencesPanelWidth}px`,
     }">
         <div v-if="!embeddedMode" class="chat-topbar">
-            <ChatHeader :key="session_id" :session="headerSession" />
+            <ChatHeader :key="session_id" :session="headerSession" :deleted="deletedSessionId === session_id" />
             <div v-if="!sandboxPanel.visible.value" class="sandbox-header-toggle">
                 <t-tooltip placement="bottom">
                     <template #content>{{ t('chatHeader.toggleSandboxPanel') }}</template>
@@ -176,6 +176,17 @@
                         </div>
                     </transition>
                     <PendingPromptDock :embedded-mode="embeddedMode" />
+                    <!-- 详情加载失败时输入框尚未挂载，未发送的首问也必须能在原会话重试。 -->
+                    <div v-if="firstQuery && usemenuStore.firstQueryStatus === 'retry'" class="first-query-retry" role="status">
+                        <div class="first-query-preview">
+                            <div>{{ firstQuery }}</div>
+                            <span v-for="item in firstMentionedItems" :key="item.type + item.id">@{{ item.name }} </span>
+                            <span v-for="(file, index) in [...firstImageFiles, ...firstAttachmentFiles]" :key="index">{{ file.name }} </span>
+                        </div>
+                        <t-button size="small" variant="outline" :disabled="composerLocked || historyLoading || isReplying"
+                            @click="sendFirstQuery">{{ t('input.steerRetry') }}</t-button>
+                        <t-button size="small" variant="text" @click="usemenuStore.changeFirstQuery('')">{{ t('common.remove') }}</t-button>
+                    </div>
                     <div v-if="isAutomationSession" class="automation-session-notice" role="note">
                         <t-icon name="time" size="14px" />
                         <span>{{ t('automation.conversationNotice') }}</span>
@@ -346,7 +357,12 @@ const isAgentStreamSession = () => {
 const uiStore = useUIStore();
 const { navigateToKnowledgeBaseList } = useKnowledgeBaseCreationNavigation();
 const { t } = useI18n();
-const { firstQuery, firstMentionedItems, firstModelId, firstImageFiles, firstAttachmentFiles, firstQuestionOrigin } = storeToRefs(usemenuStore);
+const route = useRoute();
+const router = useRouter();
+const session_id = ref(props.session_id || route.params.chatid);
+const { firstMentionedItems, firstModelId, firstImageFiles, firstAttachmentFiles, firstQuestionOrigin } = storeToRefs(usemenuStore);
+const firstQuery = computed(() => !props.embeddedMode && usemenuStore.firstQuerySessionId === session_id.value
+    ? usemenuStore.firstQuery : '');
 // Capture before the initial send consumes firstQuery; the child focuses after mounting.
 const focusComposerOnMount = Boolean(props.embeddedMode ? props.initialQuery : firstQuery.value);
 const { onChunk, error, isStreaming, startStream, stopStream, lastStreamRequest } = useStream();
@@ -375,9 +391,6 @@ const attachStreamDebugToMessage = (message) => {
     }
     message.debugRequest = payload;
 };
-const route = useRoute();
-const router = useRouter();
-const session_id = ref(props.session_id || route.params.chatid);
 watch(session_id, () => childTabs.reset(), { flush: 'sync' });
 const currentSession = ref(null);
 const deletedSessionId = ref('');
@@ -467,13 +480,12 @@ watch(session_id, (id) => {
 // 避免污染宿主的 settings store。
 const loadSessionAndHydrate = async (sid) => {
     if (!sid || props.embeddedMode) return;
-    // Capture before awaiting: onMounted sends and clears firstQuery while this
-    // request is in flight. A new session must retain the createChat draft.
+    // 首问准备及重试期间保留创建页带来的选择。
     const preserveDraft = Boolean(firstQuery.value);
     const version = chatLoadVersion;
     try {
         const sessionRes = await getSession(sid);
-        if (sessionRes?.data && version === chatLoadVersion && sid === session_id.value) {
+        if (sessionRes?.data?.id === sid && version === chatLoadVersion && sid === session_id.value) {
             currentSession.value = sessionRes.data;
             const lastState = sessionRes.data.last_request_state;
             useSettingsStoreInstance.hydrateSessionInputState(lastState, preserveDraft);
@@ -1014,6 +1026,7 @@ watch(() => authStore.workspaceContext, (_, previous) => {
     clearData();
     backgroundPoller.stop();
     currentSession.value = null;
+    deletedSessionId.value = '';
     messagesList.splice(0);
     steerQueue.value = [];
     historyLoading.value = false;
@@ -1623,9 +1636,10 @@ const attachSteerFollowUp = async (completedAssistantId) => {
 
 const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = [], attachmentFiles = [], options = {}) => {
     const version = chatLoadVersion;
+    const stale = () => version !== chatLoadVersion || options?.isPending?.() === false;
     if (!props.embeddedMode && !currentSession.value) {
         await loadSessionAndHydrate(session_id.value);
-        if (version !== chatLoadVersion || !currentSession.value) return;
+        if (stale() || !currentSession.value) return;
     }
     if (composerLocked.value) return
     const reasoningEffort = props.embeddedMode ? undefined : (useSettingsStoreInstance.reasoningEffortOverride || undefined);
@@ -1642,8 +1656,8 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
     // Images are unified with the attachment pipeline: on the authenticated web
     // client they upload as temporary documents (understood in the background by
     // the VLM) and are sent as attachment_ids. The inline base64 `images`
-    // payload is kept only for the embedded/public API path. A base64 fallback
-    // is used per-image if the async upload fails.
+    // payload is kept for the embedded/public API path and ordinary follow-up
+    // fallback. A failed first upload stays local for explicit retry.
     let imageAttachments = [];
     let userImages = [];
     const imageAttachmentIds = [];
@@ -1652,9 +1666,9 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
             let dataURI;
             try {
                 dataURI = await fileToBase64(file);
-                if (version !== chatLoadVersion) return;
+                if (stale()) return;
             } catch (e) {
-                if (version !== chatLoadVersion) return;
+                if (stale()) return;
                 console.error('[Image] Failed to read images:', e);
                 loading.value = false;
                 isReplying.value = false;
@@ -1669,11 +1683,13 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
                 const upload = await uploadTemporaryAttachment(
                     session_id.value, file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
                 );
-                if (version !== chatLoadVersion) return;
+                if (stale()) return;
+                if (!upload.data?.id || upload.data.status === 'failed') throw new Error(t('chat.attachmentUploadFailed'));
                 imageAttachmentIds.push(upload.data.id);
             } catch (e) {
-                if (version !== chatLoadVersion) return;
-                if (isRequestCanceled(e)) {
+                if (stale()) return;
+                if (options?.onDispatch || isRequestCanceled(e)) {
+                    if (!isRequestCanceled(e)) MessagePlugin.error(t('chat.attachmentUploadFailed'));
                     loading.value = false;
                     isReplying.value = false;
                     return;
@@ -1692,27 +1708,25 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
         try {
             // Only upload to obtain a document ID; parsing continues in the
             // background and is awaited by the backend (shown on the timeline).
-            await Promise.all(localAttachments.map(async (attachment) => {
+            // 等待同批上传收尾，避免失败后才返回的临时文件漏掉清理。
+            const uploads = await Promise.allSettled(localAttachments.map(async (attachment) => {
                 attachment.status = 'uploading';
                 const upload = await uploadTemporaryAttachment(
                     session_id.value, attachment.file, selectedAgentId, selectedAgentSourceTenantId, 'auto'
                 );
                 attachment.documentId = upload.data.id;
                 attachment.status = upload.data.status;
+                if (!attachment.documentId || attachment.status === 'failed') throw new Error(t('chat.attachmentUploadFailed'));
             }));
+            const failure = uploads.find(result => result.status === 'rejected');
+            if (failure) throw failure.reason;
         } catch (error) {
-            if (version !== chatLoadVersion) return;
+            if (stale()) return;
             if (!isRequestCanceled(error)) {
                 console.error('[Attachment] Temporary document upload failed:', error);
-                await Promise.all(
-                    localAttachments
-                        .filter(attachment => attachment.documentId)
-                        .map(attachment =>
-                            deleteTemporaryAttachment(session_id.value, attachment.documentId)
-                                .catch(() => undefined)
-                        )
-                );
-                if (version !== chatLoadVersion) return;
+                const ids = localAttachments.map(item => item.documentId).filter(Boolean).concat(imageAttachmentIds);
+                await Promise.all(ids.map(id => deleteTemporaryAttachment(session_id.value, id).catch(() => undefined)));
+                if (stale()) return;
                 MessagePlugin.error(error?.message || t('chat.attachmentParseFailed'));
             }
             loading.value = false;
@@ -1762,11 +1776,20 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
         }
     }
 
-    if (version !== chatLoadVersion) return;
+    if (stale() || (options?.onDispatch && composerLocked.value)) return;
     // 将@提及的知识库和文件信息存入用户消息
-    messagesList.push({ content: value, role: 'user', mentioned_items: mentionedItems, images: userImages, attachments: attachmentFiles.map(a => ({ id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase() })), channel: 'web', created_at: new Date().toISOString() });
-    userHasScrolledUp.value = false;
-    scrollToBottom(true);
+    const appendUserMessage = () => {
+        messagesList.push({
+            content: value, role: 'user', mentioned_items: mentionedItems, images: userImages,
+            attachments: attachmentFiles.map(a => ({
+                id: a.documentId, file_name: a.name, file_size: a.size, file_type: '.' + a.name.split('.').pop()?.toLowerCase(),
+            })),
+            channel: 'web', created_at: new Date().toISOString(),
+        });
+        userHasScrolledUp.value = false;
+        scrollToBottom(true);
+    };
+    if (!options?.onDispatch) appendUserMessage();
 
     // Get agent mode status from settings store (prefer selectedAgentId for builtins)
     const agentEnabled = props.embeddedMode
@@ -1834,7 +1857,10 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
         assistant_access: agentEnabled ? (hostScope?.assistantAccess || undefined) : undefined,
         method: 'POST',
         url: endpoint,
-    });
+    }, options?.onDispatch && (() => {
+        options.onDispatch();
+        if (version === chatLoadVersion) appendUserMessage();
+    }));
 }
 
 // Quietly recover an in-flight IM reply we couldn't attach to (it's generated on
@@ -1981,7 +2007,7 @@ onChunk((data) => {
 
 const handleSessionMutation = (event) => {
     const detail = event.detail;
-    if (detail?.sessionId !== session_id.value) return;
+    if (!detail?.sessionId || detail.sessionId !== session_id.value || deletedSessionId.value === detail.sessionId) return;
 
     if (detail.remoteDeleted && !props.embeddedMode) {
         deletedSessionId.value = detail.sessionId;
@@ -2017,6 +2043,40 @@ const handleSessionMutation = (event) => {
     }
 };
 
+// 首问只自动尝试一次。失败草稿独立于输入框，不能用迟到的失败回填覆盖用户的新输入。
+const sendFirstQuery = async () => {
+    if (!firstQuery.value || usemenuStore.firstQueryStatus === 'sending' || isReplying.value || historyLoading.value) return;
+    const sid = session_id.value;
+    const version = chatLoadVersion;
+    const files = firstAttachmentFiles.value;
+    // changeFirstQuery 每次交接都会替换文件列表，即使新工作区出现相同会话 ID 也不能串用。
+    const pending = () => usemenuStore.firstQuerySessionId === sid && firstAttachmentFiles.value === files
+        && usemenuStore.firstQueryStatus === 'sending';
+    usemenuStore.firstQueryStatus = 'sending';
+    try {
+        // 上传只修改本次副本，部分成功后清理掉的 documentId 不能在下次重试复用。
+        await sendMsg(firstQuery.value, firstModelId.value, firstMentionedItems.value, firstImageFiles.value,
+            files.map(item => ({ ...item })), {
+                questionOrigin: firstQuestionOrigin.value || undefined,
+                isPending: pending,
+                onDispatch() {
+                    // 已交给传输层即可能被受理，断线也不能重新发送。
+                    if (pending()) usemenuStore.changeFirstQuery('');
+                },
+            });
+    } catch (error) {
+        if (version === chatLoadVersion && !isRequestCanceled(error)) MessagePlugin.error(t('error.streamFailed'));
+    } finally {
+        if (pending()) {
+            usemenuStore.firstQueryStatus = 'retry';
+            if (version === chatLoadVersion) {
+                loading.value = false;
+                isReplying.value = false;
+            }
+        }
+    }
+};
+
 onBeforeMount(async () => {
     // 嵌入式的 agent / 知识库由宿主随请求传入，不能写进主对话的 settings store。
     if (props.embeddedMode) return;
@@ -2029,6 +2089,8 @@ onBeforeMount(async () => {
         useSettingsStoreInstance.selectAgent(agentIdFromQuery, null);
     }
 
+    // 首次发送由 sendMsg 加载详情，避免两个并发 GET 在失败重试时互相覆盖。
+    if (firstQuery.value && usemenuStore.firstQueryStatus === 'pending') return;
     // 必须在 Input-field onMounted 之前完成：按 session.last_request_state 恢复输入栏
     await loadSessionAndHydrate(session_id.value);
 });
@@ -2047,7 +2109,7 @@ onMounted(async () => {
         scrollLock.value = true;
         historyLoading.value = false;
         sendMsg(props.initialQuery, inputFieldRef.value?.getComposerModelId?.() || props.modelId);
-    } else if (!props.embeddedMode && firstQuery.value) {
+    } else if (firstQuery.value && usemenuStore.firstQueryStatus === 'pending') {
         scrollLock.value = true;
         historyLoading.value = false;
         if (firstModelId.value) {
@@ -2057,8 +2119,7 @@ onMounted(async () => {
                 rerankModelId: '',
             });
         }
-        sendMsg(firstQuery.value, firstModelId.value || '', firstMentionedItems.value || [], firstImageFiles.value || [], firstAttachmentFiles.value || [], { questionOrigin: firstQuestionOrigin.value || undefined });
-        usemenuStore.changeFirstQuery('', [], '', [], []);
+        await sendFirstQuery();
     } else {
         scrollLock.value = false;
         hasMoreHistory.value = true;
@@ -2412,6 +2473,27 @@ onBeforeRouteUpdate((to, from, next) => {
         min-height: auto;
         box-sizing: border-box;
         overflow-x: clip;
+    }
+}
+
+.first-query-retry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding: 8px 12px;
+    background: var(--td-bg-color-secondarycontainer);
+    border-radius: var(--app-radius-md);
+    font-size: var(--app-text-sm);
+
+    .first-query-preview {
+        flex: 1;
+        min-width: 0;
+        max-height: 6em;
+        overflow: auto;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        span { color: var(--td-text-color-secondary); }
     }
 }
 

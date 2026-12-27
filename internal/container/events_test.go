@@ -17,7 +17,12 @@ type suggestionCleanupRepo struct {
 	calls int
 }
 
-func (r *suggestionCleanupRepo) DeleteBySessionID(context.Context, uint64, string) error {
+func (r *suggestionCleanupRepo) DeleteByMessageIDs(context.Context, uint64, string, []string) error {
+	r.calls++
+	return nil
+}
+
+func (r *suggestionCleanupRepo) DeleteBySessionIDs(context.Context, uint64, []string) error {
 	r.calls++
 	return nil
 }
@@ -36,14 +41,15 @@ func TestContainerBindsEventSubscribersOnce(t *testing.T) {
 	require.NoError(t, c.Provide(func(events event.Events) *event.Events { return &events }))
 	require.NoError(t, c.bindEvents())
 	require.NoError(t, c.bindEvents())
+	batch := event.MessageDeletedData{TenantID: 1, SessionID: "s", MessageIDs: []string{"m"}}
 	require.NoError(t, c.Invoke(func(events *event.Events) {
 		data := event.SessionEventData{TenantID: 1, SessionID: "s"}
-		events.Session.MessageCleared.EmitAfterCommit(t.Context(), data)
-		events.Session.Deleted.EmitAfterCommit(t.Context(), data)
+		events.Session.MessageCleared.EmitAfterCommit(t.Context(), batch)
+		events.Session.Deleted.EmitAfterCommit(t.Context(), []event.SessionEventData{data})
 	}))
 	require.Equal(t, 2, repo.calls)
-	require.NoError(t, c.Invoke(func(_ interfaces.MessageSuggestionService, events event.Events, bus *event.EventBus) {
-		require.Equal(t, 1, bus.GetHandlerCount(events.Session.MessageCleared.EventType))
-		require.Equal(t, 1, bus.GetHandlerCount(events.Session.Deleted.EventType))
+	require.NoError(t, c.Invoke(func(_ interfaces.MessageSuggestionService, events event.Events) {
+		events.Message.Deleted.EmitAfterCommit(t.Context(), batch)
 	}))
+	require.Equal(t, 3, repo.calls)
 }

@@ -599,9 +599,11 @@ func TestShellJobSharedMachineDeleteStopsBeforeRemovingSession(t *testing.T) {
 			remove := func() error {
 				switch operation {
 				case "batch":
-					return f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID})
+					_, err := f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID})
+					return err
 				case "all":
-					return f.svc.DeleteAllSessions(ctx)
+					_, err := f.svc.DeleteAllSessions(ctx)
+					return err
 				default:
 					return f.svc.DeleteSession(ctx, userDeleteSessionID)
 				}
@@ -712,7 +714,8 @@ func TestShellJobBatchDeleteFailureReopensEarlierSessions(t *testing.T) {
 		return &sandbox.ExecuteResult{Stdout: `{"state":"cancelled"}`}, nil
 	}
 	ctx := testSessionScopeContext(7, "u-1")
-	require.ErrorContains(t, f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID, otherID}), "stop failed")
+	_, deleteErr := f.svc.BatchDeleteSessions(ctx, []string{userDeleteSessionID, otherID})
+	require.ErrorContains(t, deleteErr, "stop failed")
 	require.Equal(t, 2, calls)
 	for _, sid := range []string{userDeleteSessionID, otherID} {
 		closed, err := index.SessionClosed(ctx, interfaces.SessionRef{TenantID: 7, SessionID: sid})

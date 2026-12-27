@@ -46,22 +46,25 @@ func TestSessionKindListingsAndDeleteAll(t *testing.T) {
 	listed, err := repo.GetByTenantID(ctx, 1, "alice")
 	require.NoError(t, err)
 	require.Equal(t, []string{normal.ID}, sessionIDsForTest(listed))
-	paged, total, err := repo.GetPagedByTenantID(ctx, 1, "alice", &types.Pagination{Page: 1, PageSize: 20})
+	paged, total, err := repo.QueryPaged(ctx, &types.SessionListQuery{
+		TenantID: 1, UserID: "alice", Page: 1, PageSize: 20,
+	})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
-	require.Equal(t, []string{normal.ID}, sessionIDsForTest(paged))
-	deleted, err := repo.DeleteAllByTenantID(ctx, 1, "alice")
+	require.Equal(t, []string{normal.ID}, listItemIDsForTest(paged))
+	deleted, err := repo.DeleteCommittedSessions(ctx, 1, map[string][]string{"alice": sessionIDsForTest(listed)})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, deleted)
+	require.Equal(t, []string{normal.ID}, sessionIDsForTest(deleted))
+	require.Zero(t, countActiveSessionsForTest(t, db, normal.ID))
 	for _, row := range rows {
 		require.EqualValues(t, 1, countActiveSessionsForTest(t, db, row.ID))
 	}
-	deleted, err = repo.Delete(ctx, 1, "bob", rows[0].ID)
+	deleted, err = repo.DeleteCommittedSessions(ctx, 1, map[string][]string{"bob": {rows[0].ID}})
 	require.NoError(t, err)
-	require.Zero(t, deleted)
-	deleted, err = repo.Delete(ctx, 1, "alice", rows[0].ID)
+	require.Empty(t, deleted)
+	deleted, err = repo.DeleteCommittedSessions(ctx, 1, map[string][]string{"alice": {rows[0].ID}})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, deleted)
+	require.Equal(t, []string{rows[0].ID}, sessionIDsForTest(deleted))
 }
 
 func TestAssistantExcludedFromMessageSearchAndArtifactLibrary(t *testing.T) {

@@ -83,6 +83,25 @@ func TestAccountConnection(t *testing.T) {
 	require.Contains(t, reply.Connect.Subs, "account:alice")
 }
 
+type deniedMembership struct {
+	interfaces.TenantMemberService // 模拟有效账号未加入指定租户。
+}
+
+func (deniedMembership) GetMembership(context.Context, string, uint64) (*types.TenantMember, error) {
+	return nil, nil
+}
+
+func TestRejectUnjoinedTenant(t *testing.T) {
+	cleaner := &realtimeCleaner{}
+	node, err := NewNode(realtimeUsers{}, deniedMembership{}, cleaner)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, cleaner.shutdown()) })
+	ws := httptest.NewServer(centrifuge.NewWebsocketHandler(node, centrifuge.WebsocketConfig{}))
+	t.Cleanup(ws.Close)
+	_, _, err = dialAccountTenant(t, ws.URL, "valid", "3").ReadMessage()
+	require.True(t, websocket.IsCloseError(err, int(centrifuge.DisconnectPermissionDenied.Code)))
+}
+
 func dialAccount(t *testing.T, url, token string) *websocket.Conn {
 	t.Helper()
 	return dialAccountTenant(t, url, token, "")

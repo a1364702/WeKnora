@@ -78,7 +78,7 @@
 
 | 能力 | 合同 |
 | --- | --- |
-| 操作 | HTTP JSON。服务端按租户、登录账号、对象权限和当前状态执行。会话标题和描述按字段 `old`、`new` 检查冲突，创建防重尚未实现。项目更新拟按版本检查。1C 拟用 `client_request_id` 标识同一发送，创建运行返回 `run_id`、`user_message_id`、`assistant_message_id` 和当前状态，不要求发起端持续持有请求。 |
+| 操作 | HTTP JSON。服务端按租户、登录账号、对象权限和当前状态执行。会话标题和描述按字段 `old`、`new` 检查冲突，[网页创建防重](personal-assistant/06-roadmap/phases/sync/06-create.md)仅适用于会话创建。项目更新拟按版本检查。1C 拟用独立的 `client_request_id` 标识同一发送，创建运行返回 `run_id`、`user_message_id`、`assistant_message_id` 和当前状态，不要求发起端持续持有请求。 |
 | 查询 | HTTP JSON。返回当前可见对象或列表及各对象的业务版本。活跃运行可按空间筛选、按会话读取。列表分页使用稳定排序和分页令牌，通知使旧列表页失效时重新拉取。 |
 | 账号事件 | Centrifuge WebSocket 传输 Protobuf `Event`，含 `event_id`、`occurred_at` 和 `google.protobuf.Any payload`。资源变化用 `ResourceChanged`，只带资源类型、引用、操作和变更字段。`resource.version` 为 `int64`，正数用于比较同一资源的新旧，缺省或为 0 时回查。 |
 

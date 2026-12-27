@@ -5,11 +5,12 @@ v1.2 · 2026-12-26 · 进程内机制已接入，可靠任务示例为目标 · 
 ## 当前实现：会话与消息建议
 
 1. [事件目录](../../../../internal/event/event.go)由 `NewEvents` 绑定同一个 `EventBus`。[Signal](../../../../internal/event/signal.go) 通过 `wk_event` 标签确定事件名，`On` 校验载荷类型。单轮回答流与这里的应用级会话事件用途不同。
-2. [会话事件](../../../../internal/event/session.go)有 `session.created`、`session.updated`、`session.deleted`、`session.message_cleared`。载荷 `SessionEventData` 只有 `SessionID`、`TenantID`、`OwnerID`。所有者来自实际记录，不用代为操作的身份替代。
+2. [会话事件](../../../../internal/event/session.go)的创建与更新携带已提交行的标识、归属、来源、实际内容版本和 `OrderOnly`；删除按租户和实际所有者发布只读批次，单删也用同一入口。清空事件只携带本次实际删除的消息 ID 与归属，不推断会话来源。所属账号不是代为操作者，来源也不代表投递授权。
 3. [容器](../../../../internal/container/events.go)收集构造函数直接依赖 `event.Events` 的服务，在后台任务和 HTTP 入口启动前调用 `bindEvents`。由 [service.RegisterEvents](../../../../internal/application/service/events.go) 调用服务的 `registerEvents`。例如[消息建议服务](../../../../internal/application/service/message_suggestion_events.go)订阅删除和清空消息，不再由会话或消息服务直接调用建议仓储。
-4. [EmitAfterCommit](../../../../internal/event/resource.go) 不会替调用方等待数据库提交。写入方须在提交成功后调用；无订阅者时直接返回，有订阅者时等待处理，失败记日志，不回滚已提交数据。进程退出后没有事件重放保证。
+4. [EmitAfterCommit](../../../../internal/event/event.go) 不会替调用方等待数据库提交。写入方须在提交成功后调用；无订阅者时直接返回，有订阅者时并发执行并等待全部结束，失败记日志，不回滚已提交数据。进程退出后没有事件重放保证。
+5. 单删和回退共用[消息删除事件](../../../../internal/event/message.go)，按会话限定建议清理范围。整场清空通过 `Session.MessageCleared` 触发建议清理，历史知识引用来自本次软删除的返回值。协作运行时订阅 `Session.Deleted` 处理子任务和授权，不依赖额外的删除回调。
 
-内部信号不是网络消息。通知客户端还需要单独的订阅者确定资源类型、可见性和版本，再交给实时发布器。当前缺口及删除事件的约束见 [S04](../06-roadmap/phases/sync/04-server.md)。
+内部信号不是网络消息。统一同步服务登记需要对外投递的信号，按业务选择通知方式。网页会话的可见性与版本约束见 [S04](../06-roadmap/phases/sync/04-server.md)。
 
 ## 目标示例：一次保存有两种后果
 

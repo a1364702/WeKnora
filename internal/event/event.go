@@ -108,8 +108,10 @@ type Event struct {
 	RequestID string         // 请求ID
 }
 
+// Events 只承载容器内的业务订阅，不与全局兼容入口或单轮聊天实例混用。
 type Events struct {
-	Session sessionEvents
+	Session sessionEvents // 会话生命周期和清空消息的提交结果。
+	Message messageEvents // 直接删除消息或回退会话时的提交结果。
 }
 
 // NewEvents 将事件绑定到同一总线。返回值可直接注入服务，不能用 nil 代替。
@@ -276,6 +278,17 @@ func (eb *EventBus) EmitAndWait(ctx context.Context, event Event) error {
 	}
 
 	return nil
+}
+
+// EmitAfterCommit 由写入方在提交成功后调用。忽略请求取消，等待订阅者处理，失败不回滚写入。
+func (eb *EventBus) EmitAfterCommit(ctx context.Context, e Event) {
+	if eb == nil || !eb.HasHandlers(e.Type) {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	if err := eb.EmitAndWait(ctx, e); err != nil {
+		logger.Warnf(ctx, "Event handler failed after commit (%s): %v", e.Type, err)
+	}
 }
 
 // HasHandlers checks if there are any handlers registered for an event type

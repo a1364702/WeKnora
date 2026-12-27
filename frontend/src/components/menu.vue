@@ -269,7 +269,7 @@ import {
     isChannelBucket,
     isChannelBucketKey,
     mergeBucketPage,
-    removeSessionFromBuckets,
+    removeSessionsFromBuckets,
     type SidebarSessionBucket,
 } from './sessionSidebarBuckets';
 import { listAllEmbedChannels } from '@/api/embed/index';
@@ -380,7 +380,6 @@ const scrollContainer = ref<HTMLElement | null>(null);
 const imPlatforms = ref<string[]>([]);
 const embedChannelNames = ref<Record<string, string>>({});
 const activeSessionBucketKey = ref(DEFAULT_SESSION_BUCKET_KEY);
-const sessionListCanScroll = ref(false);
 
 let bucketRequestToken = 0;
 let webSessions: ReturnType<typeof useWebSessionList> | undefined;
@@ -597,12 +596,6 @@ watch(
     { flush: 'post' },
 );
 
-const refreshSessionListScrollability = async () => {
-    await nextTick();
-    const container = scrollContainer.value;
-    sessionListCanScroll.value = !!container && container.scrollHeight > container.clientHeight + 1;
-};
-
 /** 列表未撑满滚动区时自动续页（按当前可见 DOM 测量，避免折叠导致误判） */
 const ensureBucketFillsViewport = async (key: string) => {
     const MAX_ITERATIONS = 20;
@@ -677,10 +670,15 @@ const handleInlineBatchDelete = () => {
             if (!batchDeleting.value) confirmDialog.destroy();
         },
         onConfirm: async () => {
-            if (context.signal.aborted) return confirmDialog.destroy();
+            const sessions = webSessions;
+            if (context.signal.aborted || !sessions) return confirmDialog.destroy();
             if (submitted || batchDeleting.value) return;
             submitted = true;
             batchDeleting.value = true;
+            const targets = isDeleteAll ? 'all' : selectedIds;
+            sessions.beginDeletion(targets);
+            let committed: string[] | undefined = [];
+            let success = false;
             try {
                 confirmDialog.update({
                     confirmLoading: true,
@@ -692,36 +690,33 @@ const handleInlineBatchDelete = () => {
                 const res = isDeleteAll
                     ? await deleteAllSessions()
                     : await batchDelSessions(selectedIds);
-                if (context.signal.aborted) return;
-                if (res && res.success === true) {
-                    if (isDeleteAll) {
-                        activeSessionBucketKey.value = DEFAULT_SESSION_BUCKET_KEY;
-                        for (const bucket of Object.values(sessionBuckets.value)) {
-                            sessionBuckets.value[bucket.key] = createEmptyBucket(bucket);
-                        }
-                        void probeChannelBucketCounts(bucketOrder.value, bucketRequestToken);
-                    } else {
-                        let next = sessionBuckets.value;
-                        for (const id of selectedIds) next = removeSessionFromBuckets(next, id);
-                        sessionBuckets.value = next;
-                    }
-                    syncMenuStoreFromBuckets();
-                    void webSessions?.refresh();
-                    const currentChatId = route.params.chatid as string;
-                    if (currentChatId && (isDeleteAll || selectedIds.includes(currentChatId)))
-                        router.push('/platform/creatChat');
-                    batchSelectedIds.value = [];
-                    batchMode.value = false;
-                    MessagePlugin.success(t('batchManage.deleteSuccess'));
-                } else {
-                    MessagePlugin.error(t('batchManage.deleteFailed'));
+                if (context.signal.aborted || sessions !== webSessions) return;
+                if (!res?.success) throw new Error('Batch deletion failed');
+                success = true;
+                // 全删也可能保留自动化会话和他人的渠道行。不能用当前路由或客户端选区补齐回执。
+                committed = Array.isArray(res.deleted_ids) ? [...new Set(res.deleted_ids)] : undefined;
+                if (committed?.length) {
+                    MessagePlugin.success(t('batchManage.deleteSuccess', { count: committed.length }));
+                } else if (committed && !sessions.isDeleted(route.params.chatid as string)) {
+                    MessagePlugin.info(t('batchManage.deleteSuccess', { count: 0 }));
                 }
             } catch (error) {
-                if (!context.signal.aborted && !isRequestCanceled(error)) {
+                const current = route.params.chatid as string;
+                const remote = (isDeleteAll || selectedIds.includes(current)) && sessions.isDeleted(current);
+                if (!context.signal.aborted && sessions === webSessions && !remote && !isRequestCanceled(error)) {
                     MessagePlugin.error(t('batchManage.deleteFailed'));
                 }
             } finally {
-                if (!context.signal.aborted) batchDeleting.value = false;
+                if (!context.signal.aborted && sessions === webSessions) {
+                    batchDeleting.value = false;
+                    void sessions.finishDeletion(targets, committed);
+                    if (success) {
+                        if (!batchSelectedIds.value.length) batchMode.value = false;
+                        if (isDeleteAll || !committed) {
+                            void probeChannelBucketCounts(bucketOrder.value, bucketRequestToken, !committed);
+                        }
+                    }
+                }
                 confirmDialog.destroy();
             }
         },
@@ -766,10 +761,10 @@ const buildSessionMenuOptions = (item: any) => {
     return options;
 };
 
-const applySessionPatch = (key: string, sessionId: string, patch: SessionMutationPatch) => {
+const applyChannelPatch = (key: string, sessionId: string, patch: SessionMutationPatch) => {
     const bucket = sessionBuckets.value[key];
     const row = bucket.items.find(item => item.id === sessionId);
-    if (!row || (key === 'web' && resourceVersion(patch) <= resourceVersion(row))) return;
+    if (!row) return;
     Object.assign(row, patch, patch.title ? { isNoTitle: false } : {});
     syncMenuStoreFromBuckets();
 };
@@ -854,7 +849,7 @@ const syncMenuStoreFromBuckets = () => {
 const installWebBucket = (bucket: SidebarSessionBucket) => {
     const token = bucketRequestToken;
     const container = scrollContainer.value;
-    const anchor = container && container.scrollTop > 0 && activeSessionBucketKey.value === 'web'
+    const anchor = bucket !== sessionBuckets.value.web && container && container.scrollTop > 0 && activeSessionBucketKey.value === 'web'
         ? findScrollAnchor(container, bucket)
         : undefined;
     const offset = anchor?.getBoundingClientRect().top;
@@ -890,17 +885,24 @@ const findScrollAnchor = (container: HTMLElement, bucket: SidebarSessionBucket) 
     }
 };
 
-const handleWebDeletion = (sessionId: string) => {
-    sessionActivity.dismiss(sessionId);
-    delete titleDrafts.value[sessionId];
-    batchSelectedIds.value = batchSelectedIds.value.filter(id => id !== sessionId);
-    const web = sessionBuckets.value.web;
-    if (web.items.some(row => row.id === sessionId)) {
-        installWebBucket(removeSessionFromBuckets({ web }, sessionId).web);
+const handleSessionDeletion = (ids: ReadonlySet<string>, local: boolean) => {
+    for (const id of ids) {
+        sessionActivity.dismiss(id);
+        delete titleDrafts.value[id];
     }
-    if (sessionId === route.params.chatid) {
-        notifySessionMutation({ sessionId, remoteDeleted: true });
-    }
+    batchSelectedIds.value = batchSelectedIds.value.filter(id => !ids.has(id));
+    const { web, ...channels } = removeSessionsFromBuckets(sessionBuckets.value, ids);
+    // 只有实际移除行的渠道会换对象；删除会前移后续页，不能沿用原页码续读。
+    const affected = Object.keys(channels).filter(key => channels[key] !== sessionBuckets.value[key]);
+    Object.assign(sessionBuckets.value, channels);
+    installWebBucket(web);
+    if (affected.length) void probeChannelBucketCounts(affected, bucketRequestToken, true);
+
+    // 远端删除只锁定当前聊天并提示，保留输入；本机确认后才离开该会话。
+    const sessionId = route.params.chatid as string;
+    if (!ids.has(sessionId)) return;
+    if (local) void router.push('/platform/creatChat');
+    else notifySessionMutation({ sessionId, remoteDeleted: true });
 };
 
 const rebuildBucketDefinitions = () => buildBucketDefinitions(
@@ -915,25 +917,46 @@ const rebuildBucketDefinitions = () => buildBucketDefinitions(
     { includeAdminChannelBuckets: authStore.hasRole('admin') },
 );
 
-/** 首屏轻量探测各渠道是否有会话（page_size=1 只取 total），避免展示空文件夹 */
-const probeChannelBucketCounts = async (keys: string[], token: number) => {
+/** 首屏只探测数量；删除后按原页数校准命中渠道，旧服务无明细时回查所有已加载渠道。 */
+const probeChannelBucketCounts = async (keys: string[], token: number, reload = false) => {
     const targets = keys.filter((key) => isChannelBucketKey(key));
     await Promise.all(
         targets.map(async (key) => {
-            const bucket = sessionBuckets.value[key];
+            let bucket = sessionBuckets.value[key];
             if (!bucket) return;
             try {
+                if (reload && bucket.loaded) {
+                    sessionBuckets.value[key] = { ...bucket, loading: true };
+                    bucket = sessionBuckets.value[key];
+                    // 同一回执可能同时释放远端删除和触发旧服务回查，只发出最后一次读取。
+                    await Promise.resolve();
+                    if (token !== bucketRequestToken || bucket !== sessionBuckets.value[key]) return;
+                    let next = createEmptyBucket(bucket);
+                    for (let page = 1; page <= Math.max(1, bucket.page); page++) {
+                        const { rows, total } = await queryBucketPage(bucket.apiSource, page);
+                        if (token !== bucketRequestToken || bucket !== sessionBuckets.value[key]) return;
+                        next = mergeBucketPage(next, rows, total, page);
+                        if (!bucketHasMore(next)) break;
+                    }
+                    sessionBuckets.value[key] = applyBucketCountProbe(next, next.total);
+                    syncMenuStoreFromBuckets();
+                    return;
+                }
+                // 分页响应自带总数，全删时不再为正在读取的渠道重复探测。
+                if (bucket.loading) return;
                 const res: any = await getSessionsList(1, 1, bucket.apiSource);
-                if (token !== bucketRequestToken) return;
+                if (token !== bucketRequestToken || bucket !== sessionBuckets.value[key]) return;
                 sessionBuckets.value = {
                     ...sessionBuckets.value,
                     [key]: applyBucketCountProbe(bucket, res?.total ?? 0),
                 };
             } catch (error) {
-                if (token !== bucketRequestToken || isRequestCanceled(error)) return;
+                if (token !== bucketRequestToken || bucket !== sessionBuckets.value[key]) return;
+                bucket.loading = false;
+                if (isRequestCanceled(error)) return;
                 sessionBuckets.value = {
                     ...sessionBuckets.value,
-                    [key]: applyBucketCountProbe(bucket, 0),
+                    [key]: applyBucketCountProbe(bucket, bucket.total),
                 };
             }
         }),
@@ -942,7 +965,7 @@ const probeChannelBucketCounts = async (keys: string[], token: number) => {
 
 const queryBucketPage = async (source: string, page: number, signal?: AbortSignal) => {
     const res = await getSessionsList(page, SIDEBAR_BUCKET_PAGE_SIZE, source, undefined, signal);
-    const rows = (res.data || []).map(mapSessionRow);
+    const rows: SidebarSessionBucket['items'] = (res.data || []).map(mapSessionRow);
     return { rows, total: res.total ?? rows.length };
 };
 
@@ -963,20 +986,18 @@ const loadBucketPage = async (key: string, page?: number) => {
         ...sessionBuckets.value,
         [key]: { ...bucket, loading: true },
     };
+    const current = sessionBuckets.value[key];
 
     try {
         const { rows, total } = await queryBucketPage(bucket.apiSource, nextPage);
-        if (activeToken !== bucketRequestToken) return;
-        const current = sessionBuckets.value[key];
+        if (activeToken !== bucketRequestToken || current !== sessionBuckets.value[key]) return;
         sessionBuckets.value = {
             ...sessionBuckets.value,
-            [key]: mergeBucketPage(current, rows, total, nextPage),
+            [key]: mergeBucketPage(current, rows.filter(row => !webSessions?.isDeleted(row.id)), total, nextPage),
         };
         syncMenuStoreFromBuckets();
-        await refreshSessionListScrollability();
     } catch {
-        if (activeToken !== bucketRequestToken) return;
-        const current = sessionBuckets.value[key];
+        if (activeToken !== bucketRequestToken || current !== sessionBuckets.value[key]) return;
         sessionBuckets.value = {
             ...sessionBuckets.value,
             [key]: { ...current, loading: false, loaded: true },
@@ -992,7 +1013,6 @@ const switchSessionBucket = async (key: string) => {
         await loadBucketPage(key, 1);
     }
     await ensureBucketFillsViewport(key);
-    await refreshSessionListScrollability();
 };
 
 const syncActiveBucketFromChat = async (sessionId: string | undefined) => {
@@ -1073,7 +1093,7 @@ const initSessionBuckets = async (
         bucket: () => sessionBuckets.value.web,
         query: queryWebPage,
         install: installWebBucket,
-        onDeleted: handleWebDeletion,
+        onDeleted: handleSessionDeletion,
     }));
     await Promise.all([webSessions?.initial, initChannelBuckets(token)]);
     if (token !== bucketRequestToken) return;
@@ -1081,7 +1101,6 @@ const initSessionBuckets = async (
     await syncActiveBucketFromChat(route.params.chatid as string | undefined);
     if (token !== bucketRequestToken) return;
     await ensureBucketFillsViewport(activeSessionBucketKey.value);
-    await refreshSessionListScrollability();
 };
 
 // 滚动到底时为当前筛选来源加载下一页
@@ -1144,19 +1163,26 @@ const handleSessionMutation = (event: Event) => {
     }
     if (detail.forked) pendingForkRevealId.value = detail.sessionId;
     const key = findSessionBucketKey(sessionBuckets.value, detail.sessionId);
-    if (detail.removed || detail.messagesCleared) sessionActivity.dismiss(detail.sessionId);
-    if (key && detail.patch) applySessionPatch(key, detail.sessionId, detail.patch);
-    if (detail.removed) {
-        sessionBuckets.value = removeSessionFromBuckets(sessionBuckets.value, detail.sessionId);
-        syncMenuStoreFromBuckets();
-        if (detail.sessionId === route.params.chatid) {
-            router.push('/platform/creatChat');
+    if (detail.deleting !== undefined || detail.removed) {
+        if (key && key !== 'web') {
+            if (detail.removed) handleSessionDeletion(new Set([detail.sessionId]), true);
+        } else if (detail.deleting) {
+            webSessions.beginDeletion([detail.sessionId]);
+        } else {
+            if (!detail.removed && webSessions.isDeleted(detail.sessionId)) event.preventDefault();
+            void webSessions.finishDeletion([detail.sessionId], detail.removed ? [detail.sessionId] : []);
         }
+        return;
     }
-    if (detail.messagesCleared) return;
+    if (detail.messagesCleared) {
+        sessionActivity.dismiss(detail.sessionId);
+        return;
+    }
     if (!key || key === 'web') {
-        void webSessions.refresh();
-    } else if (!detail.patch && !detail.removed) {
+        void webSessions.updatedLocally(detail.sessionId, detail.patch);
+    } else if (detail.patch) {
+        applyChannelPatch(key, detail.sessionId, detail.patch);
+    } else {
         void refreshChannelSession(key, detail.sessionId);
     }
 };

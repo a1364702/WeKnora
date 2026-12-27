@@ -4,6 +4,8 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
@@ -24,36 +26,53 @@ func sessionUserIDFromContext(ctx context.Context) string {
 	return types.SessionOwnerIDFromContext(ctx)
 }
 
-// loadSessionForManage preserves owner-scoped access and permits Web console
-// admins to manage other owners' channel sessions within the same tenant.
+// 只有网页管理员可以跨归属管理渠道会话，其他入口不能借用租户角色扩大范围。
+func isSessionConsoleAdmin(ctx context.Context) bool {
+	principal, ok := types.PrincipalFromContext(ctx)
+	return ok && principal.Type == types.PrincipalWebUser &&
+		types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin)
+}
+
+// 归属查询兼容空 user_id 的历史会话，命中不代表有权操作渠道会话。
+func canManageScopedSession(ctx context.Context, session *types.Session, imPlatform string) bool {
+	return !types.SessionRequiresAdminConsoleRead(session, imPlatform) ||
+		isSessionConsoleAdmin(ctx) || runtimeMayBypassAdminConsoleRead(ctx, session, imPlatform)
+}
+
+// 管理操作必须先核实渠道来源，不能沿用详情读取时忽略来源查询错误的策略。
 func loadSessionForManage(
 	ctx context.Context,
 	repo interfaces.SessionRepository,
 	tenantID uint64,
 	ownerID, sessionID string,
 ) (*types.Session, error) {
-	session, err := repo.Get(ctx, tenantID, ownerID, sessionID)
-	if err == nil || !stderrors.Is(err, apperrors.ErrSessionNotFound) {
-		return session, err
-	}
-	principal, ok := types.PrincipalFromContext(ctx)
-	if !ok || principal.Type != types.PrincipalWebUser ||
-		!types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+	if ownerID == "" {
 		return nil, apperrors.ErrSessionNotFound
+	}
+	session, err := repo.Get(ctx, tenantID, ownerID, sessionID)
+	ownerScoped := err == nil
+	if err != nil {
+		if !stderrors.Is(err, apperrors.ErrSessionNotFound) || !isSessionConsoleAdmin(ctx) {
+			return nil, err
+		}
+		session, err = repo.GetByID(ctx, tenantID, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if session.Kind == types.SessionKindPersonalIM {
+			return nil, apperrors.ErrSessionNotFound
+		}
 	}
 
-	session, err = repo.GetByID(ctx, tenantID, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if session.Kind == types.SessionKindPersonalIM {
-		return nil, apperrors.ErrSessionNotFound
-	}
 	imPlatform, err := repo.GetIMPlatform(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if !types.SessionRequiresAdminConsoleRead(session, imPlatform) {
+	if ownerScoped {
+		if !canManageScopedSession(ctx, session, imPlatform) {
+			return nil, apperrors.ErrSessionNotFound
+		}
+	} else if !types.SessionRequiresAdminConsoleRead(session, imPlatform) {
 		return nil, apperrors.ErrSessionNotFound
 	}
 	return session, nil
@@ -181,8 +200,6 @@ type sessionService struct {
 	// from sandboxResolver/sandboxMgr.
 	forkSnapshots ForkSnapshotDeleter
 	busyGate      *SessionBusyGate
-	// deletedSessionsHook releases collaboration state of deleted conversations.
-	deletedSessionsHook func(context.Context, uint64, string, []string)
 	// workspaceCleaner retires sessions on delete and removes a user-mode
 	// session's directory from the shared machine. Nil (Lite, host, or no
 	// remote resolver) keeps the historical delete path and writes no
@@ -271,6 +288,36 @@ func (s *sessionService) CreateSession(ctx context.Context, session *types.Sessi
 	s.events.Session.Created.EmitAfterCommit(ctx, sessionEventData(createdSession))
 	logger.Infof(ctx, "Session created successfully, ID: %s, tenant ID: %d", createdSession.ID, createdSession.TenantID)
 	return createdSession, nil
+}
+
+// CreateSessionOnce 只为已认证网页用户的本人普通会话提供幂等创建。租户与归属由请求上下文核实，
+// 不能拿其他入口的所有者 ID 或旧请求号绕过当前权限，也不在重放时再次通知在线端。
+func (s *sessionService) CreateSessionOnce(
+	ctx context.Context, session *types.Session, requestID string,
+) (*types.Session, error) {
+	id, err := uuid.Parse(requestID)
+	tenantID, ok := types.TenantIDFromContext(ctx)
+	if err != nil || id == uuid.Nil || len(requestID) != 36 || !ok || tenantID == 0 ||
+		session == nil || session.TenantID != tenantID || session.Kind != "" {
+		return nil, apperrors.ErrInvalidSessionCreateRequest
+	}
+	principal, ok := types.PrincipalFromContext(ctx)
+	if !ok || principal.Type != types.PrincipalWebUser || principal.ActingVia != "" || principal.ID != session.UserID {
+		return nil, apperrors.ErrInvalidSessionCreateRequest
+	}
+	types.StampSessionOwnerSource(ctx, session)
+	if session.OwnerAuthSource != types.AuthSourceWeb || types.SessionRequiresAdminConsoleRead(session, session.IMPlatform) {
+		return nil, apperrors.ErrInvalidSessionCreateRequest
+	}
+
+	created, inserted, err := s.sessionRepo.CreateOnce(ctx, session, id.String())
+	if err != nil {
+		return nil, err
+	}
+	if inserted {
+		s.events.Session.Created.EmitAfterCommit(ctx, sessionEventData(created))
+	}
+	return created, nil
 }
 
 // GetSession retrieves a session by its ID
@@ -363,49 +410,6 @@ func (s *sessionService) ListEmbedVisitorSessions(
 	return s.sessionRepo.ListByExactOwnerAndDescription(ctx, tenantID, ownerID, channelDescription, limit)
 }
 
-// GetSessionsByTenant retrieves all sessions for the current tenant
-func (s *sessionService) GetSessionsByTenant(ctx context.Context) ([]*types.Session, error) {
-	// Get tenant ID from context
-	tenantID := types.MustTenantIDFromContext(ctx)
-	userID := sessionUserIDFromContext(ctx)
-	logger.Infof(ctx, "Retrieving all sessions for tenant, tenant ID: %d", tenantID)
-
-	// Get sessions from repository
-	sessions, err := s.sessionRepo.GetByTenantID(ctx, tenantID, userID)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"tenant_id": tenantID,
-		})
-		return nil, err
-	}
-
-	logger.Infof(
-		ctx, "Tenant sessions retrieved successfully, tenant ID: %d, session count: %d", tenantID, len(sessions),
-	)
-	return sessions, nil
-}
-
-// GetPagedSessionsByTenant retrieves sessions for the current tenant with pagination
-func (s *sessionService) GetPagedSessionsByTenant(ctx context.Context,
-	pagination *types.Pagination,
-) (*types.PageResult, error) {
-	// Get tenant ID from context
-	tenantID := types.MustTenantIDFromContext(ctx)
-	userID := sessionUserIDFromContext(ctx)
-	// Get paged sessions from repository
-	sessions, total, err := s.sessionRepo.GetPagedByTenantID(ctx, tenantID, userID, pagination)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"tenant_id": tenantID,
-			"page":      pagination.Page,
-			"page_size": pagination.PageSize,
-		})
-		return nil, err
-	}
-
-	return types.NewPageResult(total, pagination, sessions), nil
-}
-
 // ListSessions returns a page of sessions with search/source filters, scoped to
 // the current tenant (and user when the caller is an authenticated user).
 func (s *sessionService) ListSessions(
@@ -491,6 +495,13 @@ func (s *sessionService) SetSessionPinned(
 	}
 	tenantID := types.MustTenantIDFromContext(ctx)
 	userID := sessionUserIDFromContext(ctx)
+	// 旧的空归属行也可能来自渠道。管理权限先于写入，零命中仍按原接口返回 404。
+	if _, err := loadSessionForManage(ctx, s.sessionRepo, tenantID, userID, sessionID); err != nil {
+		if stderrors.Is(err, apperrors.ErrSessionNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
 	changed, err := s.sessionRepo.SetPinned(ctx, tenantID, userID, sessionID, pinned)
 	if stderrors.Is(err, apperrors.ErrSessionNotFound) {
 		return 0, nil
@@ -499,7 +510,7 @@ func (s *sessionService) SetSessionPinned(
 		return 0, err
 	}
 	if changed != nil {
-		s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(changed))
+		s.emitSessionUpdated(ctx, changed, true)
 	}
 	return 1, nil
 }
@@ -522,15 +533,15 @@ func (s *sessionService) UpdateSession(ctx context.Context, update types.Session
 			description.New = types.SanitizeClientSessionDescription(description.New, current.Description)
 			patch.Description = &description
 		}
-		row, fields, err := s.sessionRepo.Update(ctx, current, patch)
+		row, changed, err := s.sessionRepo.Update(ctx, current, patch)
 		if err != nil {
 			return nil, err
 		}
 		if row == nil {
 			continue
 		}
-		if len(fields) > 0 {
-			s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(row))
+		if changed {
+			s.emitSessionUpdated(ctx, row, false)
 		}
 		return row, nil
 	}
@@ -561,13 +572,13 @@ func (s *sessionService) UpdateSessionLastRequestState(
 	if changed == nil {
 		logger.Warnf(ctx, "UpdateSessionLastRequestState: no rows affected for session %s", sessionID)
 	} else {
-		s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(changed))
+		s.emitSessionUpdated(ctx, changed, true)
 	}
 	return nil
 }
 
 // DeleteSession removes a session by its ID
-func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteErr error) {
+func (s *sessionService) DeleteSession(ctx context.Context, id string) error {
 	// Validate session ID
 	if id == "" {
 		logger.Error(ctx, "Failed to delete session: session ID cannot be empty")
@@ -592,23 +603,8 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 	if err != nil {
 		return fmt.Errorf("stop background work before deleting session: %w", err)
 	}
-	defer func() { finishBackgroundDelete(deleteErr == nil) }()
-
-	// Cleanup chat history knowledge entries for this session (async, best-effort).
-	// Use WithoutCancel so the goroutine survives after the HTTP request context is done.
-	bgCtx := context.WithoutCancel(ctx)
-	go func() {
-		knowledgeIDs, err := s.messageRepo.GetKnowledgeIDsBySessionID(bgCtx, id)
-		if err != nil {
-			logger.Warnf(bgCtx, "Failed to get knowledge IDs for session %s: %v", id, err)
-			return
-		}
-		if len(knowledgeIDs) > 0 {
-			if err := deleteReferencedKnowledge(bgCtx, s.knowledgeService, "", knowledgeIDs); err != nil {
-				logger.Warnf(bgCtx, "Failed to delete chat history knowledge for session %s: %v", id, err)
-			}
-		}
-	}()
+	var deleted map[string]bool
+	defer func() { finishBackgroundDelete(deleted) }()
 
 	// NOTE: Skill-generated artifact blobs are intentionally NOT purged here.
 	// Their lifecycle mirrors messages, which are soft-deleted (deleted_at
@@ -619,16 +615,11 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 	// again. A dedicated GC job or explicit hard-delete API is the right
 	// place to reclaim storage — not this soft-delete path.
 
-	// Cleanup temporary KB stored in Redis for this session
-	if err := s.webSearchStateRepo.DeleteWebSearchTempKBState(ctx, id); err != nil {
-		logger.Warnf(ctx, "Failed to cleanup temporary KB for session %s: %v", id, err)
-	}
-
 	if !handled[id] {
 		s.destroyBoundSandbox(ctx, id)
 	}
 	// Delete session from repository
-	handled, deleted, err := s.deleteSessionBatch(ctx, tenantID, map[string][]string{session.UserID: {id}})
+	handled, deleted, err = s.deleteSessionBatch(ctx, tenantID, map[string][]string{session.UserID: {id}})
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"session_id": id,
@@ -640,28 +631,41 @@ func (s *sessionService) DeleteSession(ctx context.Context, id string) (deleteEr
 		return apperrors.ErrSessionNotFound
 	}
 
+	s.cleanupDeletedSessions(ctx, deleted)
 	s.releaseForkSnapshot(ctx, session)
 	s.runUserWorkspaceCleanups(ctx, handled)
 	return nil
 }
 
-// SetDeletedSessionsHook registers cleanup for resources owned by deleted
-// conversations that this service cannot depend on directly.
-func (s *sessionService) SetDeletedSessionsHook(hook func(context.Context, uint64, string, []string)) {
-	s.deletedSessionsHook = hook
-}
-
-func (s *sessionService) notifyDeletedSessions(ctx context.Context, tenantID uint64, userID string, ids []string) {
-	if s.deletedSessionsHook != nil && len(ids) > 0 {
-		s.deletedSessionsHook(context.WithoutCancel(ctx), tenantID, userID, ids)
+// 只清理已成功删除的会话。软删除会话不删除消息行，仍可按会话查询历史知识引用。
+func (s *sessionService) cleanupDeletedSessions(ctx context.Context, deleted map[string]bool) {
+	if len(deleted) == 0 {
+		return
 	}
+	ctx = context.WithoutCancel(ctx)
+	for id := range deleted {
+		if err := s.webSearchStateRepo.DeleteWebSearchTempKBState(ctx, id); err != nil {
+			logger.Warnf(ctx, "Failed to cleanup temporary KB for session %s: %v", id, err)
+		}
+	}
+	// 每次删除只启动一个后台任务，不按会话数创建 goroutine。
+	go func() {
+		for batch := range slices.Chunk(slices.Collect(maps.Keys(deleted)), 400) {
+			ids, err := s.messageRepo.GetKnowledgeIDsBySessionIDs(ctx, batch)
+			if err != nil {
+				logger.Warnf(ctx, "Failed to load deleted sessions' knowledge: %v", err)
+				continue
+			}
+			deleteSessionKnowledgeIDs(ctx, s.knowledgeService, ids)
+		}
+	}()
 }
 
-// BatchDeleteSessions deletes multiple sessions by IDs
-func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) (deleteErr error) {
+// BatchDeleteSessions 允许部分命中，调用方只能按提交回执移除本地会话。
+func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		logger.Error(ctx, "Failed to batch delete sessions: IDs list is empty")
-		return stderrors.New("session ids are required")
+		return nil, stderrors.New("session ids are required")
 	}
 
 	// Get tenant ID from context
@@ -683,47 +687,24 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 			visibleIDs = append(visibleIDs, id)
 			idsByOwner[session.UserID] = append(idsByOwner[session.UserID], id)
 		} else if !stderrors.Is(err, apperrors.ErrSessionNotFound) {
-			return err
+			return nil, err
 		}
 	}
 	if len(visibleIDs) == 0 {
-		return apperrors.ErrSessionNotFound
+		return nil, apperrors.ErrSessionNotFound
 	}
 
 	handled, err := s.userWorkspaceSessions(ctx, visibleIDs)
 	if err != nil {
-		return fmt.Errorf("read sandbox workspace: %w", err)
+		return nil, fmt.Errorf("read sandbox workspace: %w", err)
 	}
 
 	finishBackgroundDelete, err := s.beginBackgroundDelete(ctx, visible)
 	if err != nil {
-		return fmt.Errorf("stop background work before deleting session: %w", err)
+		return nil, fmt.Errorf("stop background work before deleting session: %w", err)
 	}
-	defer func() { finishBackgroundDelete(deleteErr == nil) }()
-
-	// Cleanup associated resources for each session
-	bgCtx := context.WithoutCancel(ctx)
-	for _, id := range visibleIDs {
-		// Cleanup chat history knowledge entries (async, best-effort)
-		go func(sessionID string) {
-			knowledgeIDs, err := s.messageRepo.GetKnowledgeIDsBySessionID(bgCtx, sessionID)
-			if err != nil {
-				logger.Warnf(bgCtx, "Failed to get knowledge IDs for session %s: %v", sessionID, err)
-				return
-			}
-			if len(knowledgeIDs) > 0 {
-				if err := deleteReferencedKnowledge(bgCtx, s.knowledgeService, "", knowledgeIDs); err != nil {
-					logger.Warnf(bgCtx, "Failed to delete chat history knowledge for session %s: %v", sessionID, err)
-				}
-			}
-		}(id)
-
-		if err := s.webSearchStateRepo.DeleteWebSearchTempKBState(ctx, id); err != nil {
-			logger.Warnf(ctx, "Failed to cleanup temporary KB for session %s: %v", id, err)
-		}
-		// Artifact blobs are kept alongside soft-deleted messages — see
-		// DeleteSession for the rationale.
-	}
+	var deleted map[string]bool
+	defer func() { finishBackgroundDelete(deleted) }()
 
 	// Tear down sandboxes while session rows (and pins) are still readable.
 	// A session on a shared machine keeps that machine; only its directory
@@ -736,92 +717,97 @@ func (s *sessionService) BatchDeleteSessions(ctx context.Context, ids []string) 
 	}
 
 	// Batch delete sessions from repository
-	handled, deleted, err := s.deleteSessionBatch(ctx, tenantID, idsByOwner)
+	handled, deleted, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(deleted) == 0 {
-		return apperrors.ErrSessionNotFound
+		return nil, apperrors.ErrSessionNotFound
 	}
 
+	s.cleanupDeletedSessions(ctx, deleted)
 	s.releaseForkSnapshots(ctx, committedSessions(visible, deleted))
 	s.runUserWorkspaceCleanups(ctx, handled)
-	return nil
+	return slices.Sorted(maps.Keys(deleted)), nil
 }
 
-// DeleteAllSessions deletes all sessions for the current tenant
-func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error) {
+// DeleteAllSessions 只对列表快照中实际提交的普通会话返回回执。
+func (s *sessionService) DeleteAllSessions(ctx context.Context) ([]string, error) {
 	tenantID := types.MustTenantIDFromContext(ctx)
 	userID := sessionUserIDFromContext(ctx)
+	if userID == "" {
+		return nil, apperrors.ErrSessionNotFound
+	}
 	logger.Infof(ctx, "Deleting all sessions for tenant %d", tenantID)
 
-	sessions, err := s.sessionRepo.GetByTenantID(ctx, tenantID, userID)
+	candidates, err := s.sessionRepo.GetByTenantID(ctx, tenantID, userID)
 	if err != nil {
 		// A failed list is not an empty list; do not delete any rows.
 		logger.Warnf(ctx, "Failed to list sessions for cleanup: %v", err)
-		return err
+		return nil, err
 	}
-	ids := make([]string, 0, len(sessions))
+	// 在任何清理动作之前批量查证历史 IM 映射；全删不扩大到管理员可逐条管理的其他归属。
+	ids := make([]string, 0, len(candidates))
+	for _, session := range candidates {
+		if session != nil && session.ID != "" {
+			ids = append(ids, session.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	im, err := s.sessionRepo.GetIMSessionIDs(ctx, tenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	sessions := make([]*types.Session, 0, len(ids))
+	ids = ids[:0]
 	idsByOwner := make(map[string][]string)
-	for _, session := range sessions {
+	for _, session := range candidates {
 		if session == nil || session.ID == "" {
 			continue
 		}
+		// 权限只区分映射是否存在，不将批查标识写回具体平台字段。
+		platform := session.IMPlatform
+		if im[session.ID] {
+			platform = types.AuthSourceIM
+		}
+		if !canManageScopedSession(ctx, session, platform) {
+			continue
+		}
+		sessions = append(sessions, session)
 		ids = append(ids, session.ID)
 		idsByOwner[session.UserID] = append(idsByOwner[session.UserID], session.ID)
 	}
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
 	handled, err := s.userWorkspaceSessions(ctx, ids)
 	if err != nil {
-		return fmt.Errorf("read sandbox workspace: %w", err)
+		return nil, fmt.Errorf("read sandbox workspace: %w", err)
 	}
 	finishBackgroundDelete, err := s.beginBackgroundDelete(ctx, sessions)
 	if err != nil {
-		return fmt.Errorf("stop background work before deleting session: %w", err)
+		return nil, fmt.Errorf("stop background work before deleting session: %w", err)
 	}
-	defer func() { finishBackgroundDelete(deleteErr == nil) }()
-	bgCtx := context.WithoutCancel(ctx)
-	for _, session := range sessions {
-		if session == nil || session.ID == "" {
-			continue
-		}
-		// Cleanup chat history knowledge entries (async, best-effort)
-		go func(sessionID string) {
-			knowledgeIDs, err := s.messageRepo.GetKnowledgeIDsBySessionID(bgCtx, sessionID)
-			if err != nil {
-				logger.Warnf(bgCtx, "Failed to get knowledge IDs for session %s: %v", sessionID, err)
-				return
-			}
-			if len(knowledgeIDs) > 0 {
-				if err := deleteReferencedKnowledge(bgCtx, s.knowledgeService, "", knowledgeIDs); err != nil {
-					logger.Warnf(bgCtx, "Failed to delete chat history knowledge for session %s: %v", sessionID, err)
-				}
-			}
-		}(session.ID)
-
-		if err := s.webSearchStateRepo.DeleteWebSearchTempKBState(ctx, session.ID); err != nil {
-			logger.Warnf(ctx, "Failed to cleanup temporary KB for session %s: %v", session.ID, err)
-		}
-		// Artifact blobs are kept alongside soft-deleted messages — see
-		// DeleteSession for the rationale.
-	}
+	var deleted map[string]bool
+	defer func() { finishBackgroundDelete(deleted) }()
 
 	// Tear down sandboxes while session rows (and pins) are still readable.
 	for _, session := range sessions {
-		if session == nil || session.ID == "" {
-			continue
-		}
 		if handled[session.ID] {
 			continue
 		}
 		s.destroyBoundSandbox(ctx, session.ID)
 	}
 
-	// Retire and delete only the listed ids. A session inserted after the list
-	// stays, instead of DeleteAllByTenantID removing every current row.
-	handled, deleted, err := s.deleteSessionBatch(ctx, tenantID, idsByOwner)
+	// 仅删除本次列出的会话，不影响列表读取之后新建的会话。
+	handled, deleted, err = s.deleteSessionBatch(ctx, tenantID, idsByOwner)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	s.cleanupDeletedSessions(ctx, deleted)
 	sessions = committedSessions(sessions, deleted)
 
 	s.releaseForkSnapshots(ctx, sessions)
@@ -852,7 +838,7 @@ func (s *sessionService) DeleteAllSessions(ctx context.Context) (deleteErr error
 		s.runUserWorkspaceCleanups(ctx, handled)
 	}
 	logger.Infof(ctx, "All sessions deleted for tenant %d", tenantID)
-	return nil
+	return slices.Sorted(maps.Keys(deleted)), nil
 }
 
 // WithWorkspaceCleaner enables user-mode session teardown.
@@ -886,15 +872,10 @@ func (s *sessionService) deleteSessionBatch(
 		return nil, nil, err
 	}
 	deleted := make(map[string]bool, len(rows))
-	byOwner := make(map[string][]string)
 	for _, row := range rows {
 		deleted[row.ID] = true
-		byOwner[row.UserID] = append(byOwner[row.UserID], row.ID)
-		s.events.Session.Deleted.EmitAfterCommit(ctx, sessionEventData(row))
 	}
-	for owner, ids := range byOwner {
-		s.notifyDeletedSessions(ctx, tenantID, owner, ids)
-	}
+	s.emitSessionsDeleted(ctx, rows)
 	return handled, deleted, nil
 }
 
@@ -924,17 +905,26 @@ func (s *sessionService) runUserWorkspaceCleanups(ctx context.Context, handled m
 	go s.workspaceCleaner.RunCleanups(bg, ids)
 }
 
-// beginBackgroundDelete closes feature submission gates while rows and pins
-// remain readable. Any failed stop or repository deletion must reopen all
-// attempted sessions, including earlier members of a failed batch.
-func (s *sessionService) beginBackgroundDelete(ctx context.Context, sessions []*types.Session) (func(bool), error) {
+// 预先关闭后台任务入口，按实际提交的 ID 恢复未删会话。部分命中不能按整批成功处理。
+func (s *sessionService) beginBackgroundDelete(ctx context.Context, sessions []*types.Session) (func(map[string]bool), error) {
 	var attempted []*types.Session
-	finish := func(deleted bool) {
-		if deleted || s.background == nil || s.background.Listeners == nil {
+	finish := func(deleted map[string]bool) {
+		if s.background == nil || s.background.Listeners == nil {
 			return
 		}
+		cleanup := context.WithoutCancel(ctx)
 		for _, session := range attempted {
-			s.background.Listeners.NotifyDeleteAborted(context.WithoutCancel(ctx),
+			if deleted[session.ID] {
+				continue
+			}
+			// 本次未命中也可能是另一请求已经删除。只有确认原会话仍存活才恢复入口。
+			if _, err := s.sessionRepo.GetByID(cleanup, session.TenantID, session.ID); err != nil {
+				if !stderrors.Is(err, apperrors.ErrSessionNotFound) {
+					logger.Warnf(cleanup, "Cannot verify session before reopening background work: %v", err)
+				}
+				continue
+			}
+			s.background.Listeners.NotifyDeleteAborted(cleanup,
 				interfaces.SessionRef{TenantID: session.TenantID, SessionID: session.ID})
 		}
 	}
@@ -944,7 +934,7 @@ func (s *sessionService) beginBackgroundDelete(ctx context.Context, sessions []*
 		}
 		attempted = append(attempted, session)
 		if err := s.notifyBackgroundDelete(ctx, session); err != nil {
-			finish(false)
+			finish(nil)
 			return nil, err
 		}
 	}
@@ -1173,7 +1163,7 @@ func (s *sessionService) GenerateTitle(ctx context.Context,
 		// 生成期间可能已手动改名或删除，不能把候选标题送入单轮流。
 		return "", nil
 	}
-	s.events.Session.Updated.EmitAfterCommit(ctx, sessionEventData(updated))
+	s.emitSessionUpdated(ctx, updated, false)
 	session.Title, session.Version, session.UpdatedAt = updated.Title, updated.Version, updated.UpdatedAt
 	return updated.Title, nil
 }

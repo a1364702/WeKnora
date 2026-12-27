@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -600,24 +599,18 @@ func TestCompletedCollaborationRestoresAllApprovalHistory(t *testing.T) {
 	}))
 	g, err := s.Runtime.Store.Read(ctx, scope)
 	require.NoError(t, err)
-	for i, status := range []string{types.AgentPromptDone, types.AgentPromptDone, types.AgentPromptSuspended} {
-		require.NoError(
-			t,
-			broker.Store().
-				Create(ctx,
-					&types.AgentPrompt{
-						ID: fmt.Sprintf("p%d",
-							i),
-						TenantID:           7,
-						UserID:             "web_user:u",
-						SessionID:          g.Members[0].SessionID,
-						AssistantMessageID: "child-message",
-						Kind:               types.AgentPromptKindToolApproval,
-						Status:             status,
-						CreatedAt:          time.Now().Add(time.Duration(i) * time.Second),
-						Response:           types.JSON(`{"approved":true}`),
-					}),
-		)
+	// 同时创建的两条审批逆序写入，较晚的审批使用更小的 ID。
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, p := range []*types.AgentPrompt{
+		{ID: "p2", Status: types.AgentPromptDone, CreatedAt: at},
+		{ID: "p1", Status: types.AgentPromptDone, CreatedAt: at},
+		{ID: "p0", Status: types.AgentPromptSuspended, CreatedAt: at.Add(time.Second)},
+	} {
+		p.TenantID, p.UserID = 7, "web_user:u"
+		p.SessionID, p.AssistantMessageID = g.Members[0].SessionID, "child-message"
+		p.Kind = types.AgentPromptKindToolApproval
+		p.Response = types.JSON(`{"approved":true}`)
+		require.NoError(t, broker.Store().Create(ctx, p))
 	}
 	require.NoError(
 		t,
@@ -636,8 +629,13 @@ func TestCompletedCollaborationRestoresAllApprovalHistory(t *testing.T) {
 	rows, err := s.PendingPrompts(ctx, "parent")
 	require.NoError(t, err)
 	require.Len(t, rows["message"], 3)
+	require.Equal(t, "p1", rows["message"][0].ID)
+	require.Equal(t, "p2", rows["message"][1].ID)
+	require.Equal(t, "p0", rows["message"][2].ID)
+	require.Equal(t, at, rows["message"][0].CreatedAt)
 	require.Equal(t, "reader", rows["message"][0].DelegatedTask)
 	require.Equal(t, types.AgentPromptDone, rows["message"][0].Status)
+	require.Equal(t, types.AgentPromptDone, rows["message"][1].Status)
 	require.Equal(
 		t,
 		types.AgentPromptCanceled,

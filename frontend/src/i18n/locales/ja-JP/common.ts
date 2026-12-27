@@ -405,7 +405,7 @@ export default {
     deleteConfirmTitle: '会話を削除',
     deleteConfirmBody: '選択した{count}件の会話を削除してもよろしいですか？この操作は取り消せません。',
     deleteAllConfirmBody: 'すべての会話を削除してもよろしいですか？この操作は取り消せません。',
-    deleteSuccess: '削除しました',
+    deleteSuccess: '削除した会話：{count}件',
     deleteFailed: '削除に失敗しました。しばらくしてから再試行してください'
   },
   listSpaceSidebar: {

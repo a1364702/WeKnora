@@ -747,8 +747,7 @@ import { deleteAgent, copyAgent, type CustomAgent } from '@/api/agent'
 import { useChatResourcesStore } from '@/stores/chatResources'
 import { useI18n } from 'vue-i18n'
 import { createSessions } from '@/api/chat/index'
-import { notifySessionMutation } from '@/components/sessionMutations'
-import { isRequestCanceled } from '@/utils/requestContext'
+import { useWebSessionCreate } from '@/components/useWebSessionCreate'
 import { useOrganizationStore } from '@/stores/organization'
 import { setSharedAgentDisabledByMe, listOrganizationSharedAgents } from '@/api/organization'
 import { useSettingsStore } from '@/stores/settings'
@@ -1267,33 +1266,28 @@ function closeSharedAgentDetail() {
   currentSharedAgent.value = null
 }
 
-/** 在对话中使用共享智能体：创建新会话并跳转 */
-async function handleUseSharedAgentInChat(shared: SharedAgentInfo) {
-  if (!shared.agent?.id) return
+const { create: createWebSession } = useWebSessionCreate()
+
+/** 共享智能体从当前空间创建普通网页会话，来源空间只用于选择智能体。 */
+function handleUseSharedAgentInChat(shared: SharedAgentInfo) {
+  if (!shared?.agent?.id) return
   closeSharedAgentDetail()
-  const settingsStore = useSettingsStore()
+  const agentId = shared.agent.id
+  const sourceTenantId = String(shared.source_tenant_id)
   const menuStore = useMenuStore()
-  const origin = router.currentRoute.value
-  settingsStore.selectAgent(shared.agent.id, String(shared.source_tenant_id))
-  try {
-    const res = await createSessions({})
-    if (res?.data?.id) {
-      const sessionId = res.data.id
-      notifySessionMutation({ sessionId, created: res.data })
-      if (origin !== router.currentRoute.value) return
+  return createWebSession(
+    [agentId, sourceTenantId],
+    id => {
+      useSettingsStore().selectAgent(agentId, sourceTenantId)
+      return createSessions({ client_request_id: id })
+    },
+    sessionId => {
       menuStore.changeIsFirstSession(false)
-      router.push({
+      return router.push({
         path: `/platform/chat/${sessionId}`,
-        query: { agent_id: shared.agent.id, source_tenant_id: String(shared.source_tenant_id) }
+        query: { agent_id: agentId, source_tenant_id: sourceTenantId },
       })
-    } else if (origin === router.currentRoute.value) {
-      MessagePlugin.error(t('createChat.messages.createFailed'))
-    }
-  } catch (e) {
-    if (isRequestCanceled(e) || origin !== router.currentRoute.value) return
-    console.error('Create session for shared agent failed', e)
-    MessagePlugin.error(t('createChat.messages.createError'))
-  }
+    })
 }
 
 const handleEdit = (agent: AgentWithUI) => {

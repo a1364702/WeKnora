@@ -6,9 +6,10 @@ import (
 	"reflect"
 )
 
+// Signal 将载荷类型和目录中的 wk_event 标签绑定，调用方无需传递事件名。
 type Signal[T any] struct {
-	bus       *EventBus
-	EventType EventType
+	bus       *EventBus // 由 NewEvents 注入的应用级总线。
+	eventType EventType // 仅在绑定时取自字段标签。
 }
 
 type signalBinder interface {
@@ -17,7 +18,7 @@ type signalBinder interface {
 
 func (s *Signal[T]) bind(bus *EventBus, eventType EventType) {
 	s.bus = bus
-	s.EventType = eventType
+	s.eventType = eventType
 }
 
 func bindSignals(bus *EventBus, group any) error {
@@ -58,19 +59,19 @@ func bindSignals(bus *EventBus, group any) error {
 	return nil
 }
 
+// Emit 遵循绑定总线的投递模式，应用容器默认使用同步总线。
 func (s *Signal[T]) Emit(ctx context.Context, data T) error {
-	e := NewEvent(s.EventType, data)
-	return s.bus.Emit(ctx, e)
+	return s.bus.Emit(ctx, NewEvent(s.eventType, data))
 }
 
 // EmitAfterCommit 发布数据库提交成功后的业务事件。
 func (s *Signal[T]) EmitAfterCommit(ctx context.Context, data T) {
-	e := NewEvent(s.EventType, data)
-	s.bus.EmitAfterCommit(ctx, e)
+	s.bus.EmitAfterCommit(ctx, NewEvent(s.eventType, data))
 }
 
+// On 在分发时校验载荷，避免把类型不匹配的数据交给业务处理器。
 func (s *Signal[T]) On(handler func(context.Context, T) error) {
-	s.bus.On(s.EventType, func(ctx context.Context, e Event) error {
+	s.bus.On(s.eventType, func(ctx context.Context, e Event) error {
 		data, ok := e.Data.(T)
 		if !ok {
 			return fmt.Errorf("事件 %s 数据类型错误", e.Type)

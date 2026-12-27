@@ -18,9 +18,11 @@ export interface ResourceHandlers {
   updated?: (resource: ResourceRef, fields: readonly string[], signal: AbortSignal) => void | Promise<void>
   /** 删除版本可用于拦截迟到的查询结果。 */
   deleted?: ResourceHandler
+  /** 仅适用于 ID 不复用且能拦截旧快照的资源，断线前立即登记删除事实。 */
+  immediateDelete?: boolean
 }
 
-/** 仅注册本地监听。每次连接先读取快照，再处理读取期间收到的变化。 */
+/** 仅注册本地监听。默认等快照结束再处理变化，允许按资源显式提前处理删除。 */
 export function useResourceSync(resourceType: string, handlers: ResourceHandlers) {
   const lifetime = new AbortController()
   let signal: AbortSignal | undefined
@@ -48,7 +50,9 @@ export function useResourceSync(resourceType: string, handlers: ResourceHandlers
     if (!current || current.aborted || change.resourceType !== resourceType) return
     if (!resource?.id || resource.version < 0n) return
 
-    if (initialization) await initialization
+    if (initialization && !(handlers.immediateDelete && change.action === ResourceAction.DELETED)) {
+      await initialization
+    }
     if (current.aborted) return
 
     switch (change.action) {

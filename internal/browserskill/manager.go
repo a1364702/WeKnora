@@ -1268,10 +1268,10 @@ func (m *Manager) Preview(ctx context.Context, s Scope, session string) (json.Ra
 	return frame, nil
 }
 
-// ForgetAll prevents further agent calls when all of a member's conversations are deleted.
-// BrowserSkill performs the actual tab-return/Agent Window cleanup.
-func (m *Manager) ForgetAll(s Scope) {
-	if m == nil || m.store == nil {
+// ForgetDeletedTasks 只回收普通会话全删回执命中的浏览器任务。
+// 先取当前成员的任务交集，避免对每条没有浏览器任务的历史会话都发起路由查询。
+func (m *Manager) ForgetDeletedTasks(s Scope, deleted []string) {
+	if m == nil || m.store == nil || len(deleted) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1280,9 +1280,15 @@ func (m *Manager) ForgetAll(s Scope) {
 	if err != nil {
 		return
 	}
-	ids := make([]string, 0, len(rows))
+	tasks := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		ids = append(ids, row.Session)
+		tasks[row.Session] = true
+	}
+	ids := make([]string, 0, len(rows))
+	for _, id := range deleted {
+		if tasks[id] {
+			ids = append(ids, id)
+		}
 	}
 	m.Forget(s, ids)
 }

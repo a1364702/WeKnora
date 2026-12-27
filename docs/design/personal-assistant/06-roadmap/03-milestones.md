@@ -4,9 +4,9 @@ v1.1 · 2026-12-26 · 验收记录与目标 · [总目录](../README.md) · [开
 
 ## 当前证据
 
-**M0 未验收。** 2026-12-26，`新工作台` 分支 `b3bd7b2`，Windows 本地组件测试。前端 `dispatcher`、`resource`、`version`、`useWebSessionList`、`sessionTitleEdit` 共 26 项通过；后端事件、实时通道、容器绑定与会话提交后事件的定向测试通过，容器和服务测试使用本机 DuckDB 动态库（`sqlite_fts5,duckdb_use_lib`）。不是全量测试或部署演练。
+**M0 未验收。** 2026-12-27，`新工作台` 分支 `c6f54b8` 基线上的同步接入工作区，Windows 本地测试。前端分发、版本、侧栏和标题编辑定向测试，后端事件、实时通道、容器、会话处理器和仓储包测试通过。服务层已验证会话、消息建议、协作与回退用例；使用本机 DuckDB 动态库（`sqlite_fts5,duckdb_use_lib`），不代表完整项目测试通过。
 
-[前端列表测试](../../../../frontend/src/components/useWebSessionList.test.ts)直接注入通知，[后端观察者测试](../../../../internal/realtime/observer_test.go)手动注册测试资源。两者都未覆盖生产容器把真实会话写入送到另一浏览器的路径。先补齐 [S04 接入](phases/sync/04-server.md)，再按下表实测并记录双浏览器、离线删除与越权对照结果。尚无本轮联网桌面或手机唤醒验收记录。
+[集成测试](../../../../internal/container/sync_test.go)使用测试身份与成员服务，经过真实注册、SQLite 会话写入和 WebSocket 收包，覆盖创建、重放不重复通知、改名、置顶、活跃时间、删除和账号、租户、撤权对照。[前端创建测试](../../../../frontend/src/views/creatChat/sessionCreate.test.ts)与[列表测试](../../../../frontend/src/components/useWebSessionList.test.ts)独立模拟回执和通知。SQLite 已验证 12 路并发创建；尚未用真实 PostgreSQL 和完整部署验证登录、自动标题、双浏览器离线恢复、联网桌面或手机唤醒。
 
 ## 什么时候值得继续投入
 

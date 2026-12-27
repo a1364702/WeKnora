@@ -38,7 +38,8 @@ func TestGetLatestContextCheckpointReturnsTheNewestInTheSession(t *testing.T) {
 	require.True(t, got.CreatedAt.Equal(base.Add(time.Minute)))
 
 	// A deleted turn takes its checkpoint with it.
-	require.NoError(t, repo.DeleteMessage(ctx, "s1", "a2"))
+	_, err = repo.DeleteMessage(ctx, "s1", "a2")
+	require.NoError(t, err)
 	got, err = repo.GetLatestContextCheckpoint(ctx, "s1")
 	require.NoError(t, err)
 	require.Equal(t, "a1", got.ID)

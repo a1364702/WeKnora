@@ -49,14 +49,14 @@ sequenceDiagram
     B->>R: WebSocket 建连并认证
     R-->>B: SDK connected
     B->>Q: GET /api/v1/sessions?source=web&page=1&page_size=30
-    Q->>R: 另一端创建提交，适配并核权（待接入）
+    Q->>R: 另一端创建提交，适配并核权
     R-->>B: ResourceChanged，等待初始化结束
     Q-->>B: 当前可见行与总数
     B->>B: 判断 ID 和版本
     B->>Q: 必要时回查已加载页
 ```
 
-[创建请求防重](06-create.md)尚待实施。`event_id`、会话 ID、创建请求号分别用于通知去重、列表合并和写入防重，不能互相替代。[修改冲突](07-list.md)比较用户编辑的字段，不以接收通知的顺序决定谁覆盖谁。
+`event_id`、会话 ID、[创建请求号](06-create.md)分别用于通知去重、列表合并和写入防重，不能互相替代。[修改冲突](07-list.md)比较用户编辑的字段，不以接收通知的顺序决定谁覆盖谁。
 
 ## 后续范围（未实施）
 

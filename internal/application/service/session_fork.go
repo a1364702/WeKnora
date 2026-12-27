@@ -279,13 +279,7 @@ func (s *SessionForkService) Fork(
 			return nil, fmt.Errorf("session fork: read source allocation: %w", err)
 		}
 		if ok && srcAssign.IsUser() {
-			result, err := s.forkOnSharedMachine(workCtx, source, forkPoint, title, srcAssign)
-			if err == nil {
-				data := sessionEventData(source)
-				data.SessionID = result.SessionID
-				s.events.Session.Created.EmitAfterCommit(ctx, data)
-			}
-			return result, err
+			return s.forkOnSharedMachine(workCtx, source, forkPoint, title, srcAssign)
 		}
 	}
 
@@ -368,6 +362,13 @@ func (s *SessionForkService) forkOnSharedMachine(
 	title string, srcAssign allocation.Assignment,
 ) (*ForkResult, error) {
 	newID := uuid.New().String()
+	// 先登记通知，后续注册的工作区释放会先执行；失败时不发布候选会话。
+	var committed *types.Session
+	defer func() {
+		if committed != nil {
+			s.events.Session.Created.EmitAfterCommit(ctx, sessionEventData(committed))
+		}
+	}()
 	reason := ForkDegradeReason("")
 	var reachable map[string]bool
 	var fork sandbox.WorkspaceFork
@@ -476,6 +477,7 @@ func (s *SessionForkService) forkOnSharedMachine(
 		}
 		return nil, fmt.Errorf("session fork: persist forked session: %w", err)
 	}
+	committed = newSession
 	logger.Infof(ctx, "[SessionFork] shared-machine source=%s fork_point=%s new=%s degraded=%v reason=%s",
 		source.ID, forkPoint.ID, newID, reason != "", reason)
 	return &ForkResult{SessionID: newID, Degraded: reason != "", Reason: reason}, nil

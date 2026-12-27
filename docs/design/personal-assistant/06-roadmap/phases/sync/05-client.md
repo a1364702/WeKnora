@@ -32,9 +32,9 @@ flowchart TD
 
 1. [useRealtime](../../../../../../frontend/src/composables/useRealtime.ts) 监听身份、凭据和访问上下文。仅接收当前账号及其当前租户频道的二进制通知；旧连接卸载时解除监听并停止重连。
 2. [Dispatcher](../../../../../../frontend/src/realtime/dispatcher.ts) 按 `Any` 消息全名分发，保留最近 1024 个已识别事件编号，重连保留，退出或换账号清空。每次就绪创建新的 `AbortSignal`，断开时取消旧信号。
-3. [useResourceSync](../../../../../../frontend/src/realtime/resource.ts) 监听 `ResourceChanged`。初始化期间，变化处理等待初始化结束再复查信号，已断线的旧处理不再执行。不是服务端保存离线队列。
+3. [useResourceSync](../../../../../../frontend/src/realtime/resource.ts) 监听 `ResourceChanged`。默认等待初始化结束再复查信号。网页会话 ID 不复用，列表能拦截旧页，因此启用 `immediateDelete` 在断线前立即登记有效删除，不让迟到的创建回执复活该行。切换工作区后取消旧信号。
 4. [useWebSessionList](../../../../../../frontend/src/components/useWebSessionList.ts) 允许先查，连接就绪后取消旧读取并校准。按 ID 和版本决定是否重查已加载页，删除后记录 ID。[useResourceRefresh](../../../../../../frontend/src/realtime/refresh.ts) 合并并发刷新，读取期间再有变化则丢弃过期结果并补读。
-5. 本地创建回执由 `menu.vue` 传入 `createdLocally`；远端通知只更新列表，不替另一端跳页或发送首问。完整投递还依赖 [S04](04-server.md) 恢复生产订阅。
+5. 本地创建回执由 `menu.vue` 传入 `createdLocally`；[远端通知](04-server.md)只更新列表，不替另一端跳页或发送首问。
 
 ## 完成条件
 

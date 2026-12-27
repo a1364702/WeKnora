@@ -27,6 +27,7 @@ import (
 // resolved its dependency on AgentService. No request context or credentials
 // survive in the work record; workers reauthorize the user and membership.
 type AgentCollaboration struct {
+	events        event.Events // 订阅已提交的会话删除；子任务的单轮消息仍使用各自的总线。
 	artifactFiles func(context.Context, *collaboration.Binding, string) tools.ArtifactFileSource
 	Runtime       *collaboration.Runtime
 	db            *gorm.DB
@@ -44,7 +45,7 @@ type AgentCollaboration struct {
 	ChildEvents   func(context.Context, *types.Session, *types.Message, *event.EventBus) func(context.Context) error
 }
 
-// NewAgentCollaboration constructs the service and its durable execution runtime.
+// NewAgentCollaboration 创建协作运行时。删除清理由应用事件驱动，子任务执行器仍延迟绑定以避免循环依赖。
 func NewAgentCollaboration(
 	db *gorm.DB,
 	agents interfaces.CustomAgentService,
@@ -52,8 +53,10 @@ func NewAgentCollaboration(
 	users interfaces.UserService,
 	members interfaces.TenantMemberService,
 	tenants interfaces.TenantService,
+	events event.Events,
 ) *AgentCollaboration {
 	s := &AgentCollaboration{
+		events:   events,
 		db:       db,
 		agents:   agents,
 		messages: messages,
@@ -72,18 +75,25 @@ func NewAgentCollaboration(
 // Bind attaches the session executor used by child runs.
 func (s *AgentCollaboration) Bind(sessions interfaces.SessionService) {
 	s.sessions = sessions
-	if owner, ok := sessions.(interface {
-		SetDeletedSessionsHook(func(context.Context, uint64, string, []string))
-	}); ok {
-		owner.SetDeletedSessionsHook(s.forgetSessions)
-	}
+}
+
+func (s *AgentCollaboration) registerEvents() {
+	s.events.Session.Deleted.On(s.forgetSessions)
 }
 
 // forgetSessions stops collaborations of deleted conversations, soft-deletes
 // their child conversations like the parent, and drops the internal records.
-func (s *AgentCollaboration) forgetSessions(ctx context.Context, tenantID uint64, userID string, sessionIDs []string) {
-	if len(sessionIDs) == 0 {
-		return
+func (s *AgentCollaboration) forgetSessions(ctx context.Context, deleted []event.SessionEventData) error {
+	if len(deleted) == 0 {
+		return nil
+	}
+	tenantID, userID := deleted[0].TenantID, deleted[0].OwnerID
+	sessionIDs := make([]string, 0, len(deleted))
+	for _, row := range deleted {
+		if row.TenantID != tenantID || row.OwnerID != userID || row.SessionID == "" {
+			return errors.New("协作清理需要同一租户和所有者的会话删除回执")
+		}
+		sessionIDs = append(sessionIDs, row.SessionID)
 	}
 	if err := s.db.WithContext(ctx).
 		Where("tenant_id = ? AND scope = ? AND scope_id IN ?", tenantID, types.AgentGrantScopeSession, sessionIDs).
@@ -96,8 +106,7 @@ func (s *AgentCollaboration) forgetSessions(ctx context.Context, tenantID uint64
 		query = query.Where("user_id = ?", userID)
 	}
 	if err := query.Find(&rows).Error; err != nil {
-		logger.Warnf(ctx, "List collaborations of deleted sessions: %v", err)
-		return
+		return fmt.Errorf("list collaborations of deleted sessions: %w", err)
 	}
 	childIDs := map[string][]string{}
 	groupIDs := make([]string, 0, len(rows))
@@ -128,13 +137,14 @@ func (s *AgentCollaboration) forgetSessions(ctx context.Context, tenantID uint64
 	// Active records stay until their workers observe cancellation; the
 	// scheduler's prune removes them once terminal.
 	if len(groupIDs) == 0 {
-		return
+		return nil
 	}
 	if err := s.db.WithContext(ctx).
 		Where("id IN ? AND status IN ?", groupIDs, []string{"completed", "cancelled"}).
 		Delete(&collaboration.Record{}).Error; err != nil {
 		logger.Warnf(ctx, "Delete collaborations of deleted sessions: %v", err)
 	}
+	return nil
 }
 
 // collaborationRetention is how long a terminal record stays untouched before

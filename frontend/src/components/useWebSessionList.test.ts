@@ -69,7 +69,7 @@ function setup(t: TestContext, rows: SessionForGrouping[], connected = true) {
       return result
     },
     install(next) { bucket = next },
-    onDeleted(id) { removed.push(id) },
+    onDeleted(ids) { removed.push(...ids) },
   }))!
   t.after(() => {
     lifetime.stop()
@@ -114,6 +114,159 @@ test('没有实时连接也能读列表，创建回执和前后到达的本机�
   assert.deepEqual(f.bucket.items, rows)
   assert.equal(f.bucket.total, 3)
   assert.equal(f.pages.length, calls + 1)
+})
+
+test('推送先到且回查在途，同版本创建和改名回执不补读，更高版本仍补读', async t => {
+  const rows = [{ id: 'a', title: '旧', version: '1' }]
+  const f = setup(t, rows)
+  await f.view.initial
+  rows.unshift({ id: 'b', title: '创建', version: '1' })
+  rows[1] = { id: 'a', title: '新', version: '2' }
+  const release = f.holdNext()
+  change(ResourceAction.CREATED, 'b', 1n)
+  change(ResourceAction.UPDATED, 'a', 2n)
+  await flush()
+  const creation = f.view.createdLocally(rows[0])
+  const rename = f.view.updatedLocally('a', { title: '新', version: '2' })
+  assert.deepEqual(f.bucket.items.map(row => row.title), ['创建', '新'])
+  release()
+  await Promise.all([creation, rename])
+  await f.view.updatedLocally('a', { title: '新', version: '2' })
+  assert.deepEqual(f.pages, [1, 1])
+
+  const finish = f.holdNext()
+  rows[1] = { id: 'a', title: '三', version: '3' }
+  change(ResourceAction.UPDATED, 'a', 3n)
+  await flush()
+  rows[1] = { id: 'a', title: '四', version: '4' }
+  const newer = f.view.updatedLocally('a', { title: '四', version: '4' })
+  finish()
+  await newer
+  assert.deepEqual(f.pages, [1, 1, 1, 1])
+  assert.deepEqual(f.bucket.items, rows)
+})
+
+test('本机删除离线也拦截旧页和迟到回执，失败的目标仍可出现', async t => {
+  const rows = [{ id: 'a', version: '1' }, { id: 'b', version: '1' }]
+  const f = setup(t, rows, false)
+  await f.view.initial
+  const release = f.holdNext()
+  const old = f.view.refresh()
+  await flush()
+  f.view.beginDeletion(['a', 'b'])
+  rows.splice(0)
+  void f.view.finishDeletion(['a', 'b'], ['a', 'b'])
+  release()
+  await old
+  await f.view.finishDeletion(['a'], ['a'])
+  await f.view.createdLocally({ id: 'a', version: '1' })
+  await f.view.updatedLocally('b', { version: '3' })
+  assert.deepEqual(f.bucket.items, [])
+  assert.deepEqual(f.removed, ['a', 'b'])
+  assert.deepEqual(f.pages, [1, 1, 1])
+
+  f.view.beginDeletion(['c'])
+  await f.view.finishDeletion(['c'], [])
+  rows.push({ id: 'c', version: '1' })
+  await f.view.createdLocally(rows[0])
+  assert.deepEqual(f.bucket.items, rows)
+})
+
+test('单删和批删重叠时，先失败的请求不能把另一请求的回声当成远端删除', async t => {
+  const rows = [{ id: 'a', version: '1' }, { id: 'b', version: '1' }]
+  const f = setup(t, rows)
+  await f.view.initial
+  f.view.beginDeletion(['a'])
+  f.view.beginDeletion(['a', 'b'])
+  rows.splice(0)
+  change(ResourceAction.DELETED, 'a', 2n)
+  await f.view.finishDeletion(['a'], [])
+  await f.view.createdLocally({ id: 'a', version: '3', title: '迟到的回执' })
+  assert.deepEqual(f.removed, [])
+  assert.deepEqual(f.pages, [1])
+
+  await f.view.finishDeletion(['a', 'b'], ['a', 'b'])
+  change(ResourceAction.DELETED, 'b', 2n)
+  await flush()
+  assert.deepEqual(f.removed, ['a', 'b'])
+  assert.deepEqual(f.bucket.items, [])
+  assert.deepEqual(f.pages, [1, 1])
+})
+
+test('改名回查期间断线，仍通过 HTTP 校准；离线的无版本变更继续回查', async t => {
+  const rows = [{ id: 'a', version: '1', title: '旧' }]
+  const f = setup(t, rows)
+  await f.view.initial
+  const release = f.holdNext()
+  rows[0] = { id: 'a', version: '2', title: '新' }
+  const pending = f.view.updatedLocally('a', { title: '新', version: '2' })
+  await flush()
+  realtime.setReady(false)
+  release()
+  await pending
+  assert.equal(f.signals[1].aborted, true)
+  assert.equal(f.signals[2].aborted, false)
+  rows[0] = { id: 'a', version: '3', title: '冲突后的值' }
+  await f.view.updatedLocally('a')
+  await f.view.updatedLocally('a', { version: '0' })
+  assert.deepEqual(f.pages, [1, 1, 1, 1, 1])
+  assert.deepEqual(f.bucket.items, rows)
+})
+
+test('初始化期间删除立即生效，断线不能丢掉删除事实，旧页和迟到创建均被拦截', async t => {
+  const rows = [{ id: 'a', version: '1' }]
+  const f = setup(t, rows)
+  const release = f.holdNext()
+  await flush()
+  change(ResourceAction.DELETED, 'a', -1n)
+  assert.deepEqual(f.removed, [])
+  change(ResourceAction.DELETED, 'a', 2n)
+  assert.deepEqual(f.removed, ['a'])
+  realtime.setReady(false)
+  assert.equal(f.signals[0].aborted, true)
+  rows.splice(0)
+  await f.view.createdLocally({ id: 'a', version: '1' })
+  assert.deepEqual(f.bucket.items, [])
+  release()
+  await f.view.initial
+  assert.deepEqual(f.pages, [1, 1])
+  assert.deepEqual(f.bucket.items, [])
+  assert.deepEqual(f.removed, ['a'])
+})
+
+test('工作区取消后旧初始化信号失效，推送、批删回执和本地回执均不得写回', async t => {
+  const f = setup(t, [{ id: 'old', version: '1' }])
+  const release = f.holdNext()
+  await flush()
+  f.view.beginDeletion('all')
+  f.account.abort()
+  assert.equal(f.signals[0].aborted, true)
+  change(ResourceAction.DELETED, 'old', 2n)
+  await f.view.finishDeletion('all', ['old'])
+  await f.view.createdLocally({ id: 'old', version: '1' })
+  release()
+  await f.view.initial
+  assert.equal(f.view.isDeleted('old'), false)
+  assert.deepEqual(f.removed, [])
+  assert.deepEqual(f.bucket.items, [])
+  assert.deepEqual(f.pages, [1])
+})
+
+test('同版本正版本回查在途时，零版本排序提示仍要求补读', async t => {
+  const rows = [{ id: 'a', version: '1' }, { id: 'b', version: '1' }]
+  const f = setup(t, rows)
+  await f.view.initial
+  rows[0] = { id: 'a', version: '2' }
+  const release = f.holdNext()
+  change(ResourceAction.UPDATED, 'a', 2n)
+  await flush()
+  const pending = f.view.updatedLocally('a', { version: '2' })
+  rows.reverse()
+  change(ResourceAction.UPDATED, 'a', 0n)
+  release()
+  await pending
+  assert.deepEqual(f.pages, [1, 1, 1])
+  assert.deepEqual(f.bucket.items, rows)
 })
 
 test('初始化期间的分支与更新按列表回查，取消置顶后采用服务端的新顺序和描述', async t => {
@@ -335,7 +488,7 @@ test('改名只提交标题的原值和目标值，取消不发通知，冲突�
   })
   const mutations = f.evaluate(
     readFileSync(new URL('./sessionMutations.ts', import.meta.url), 'utf8'),
-    { '@/api/chat': api },
+    { '@/api/chat': api, '../utils/requestContext': {} },
   )
   const events: any[] = []
   f.window.addEventListener(mutations.SESSION_MUTATION_EVENT, e =>

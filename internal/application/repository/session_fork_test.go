@@ -253,9 +253,9 @@ func TestListUnconsumedForksIncludesSoftDeletedUnopenedFork(t *testing.T) {
 		},
 	}
 	require.NoError(t, repo.CreateForked(ctx, stale, nil))
-	n, err := repo.Delete(ctx, 1, "u1", "deleted-fork")
+	deleted, err := repo.DeleteCommittedSessions(ctx, 1, map[string][]string{"u1": {stale.ID}})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), n)
+	require.Equal(t, []string{stale.ID}, sessionIDsForTest(deleted))
 
 	got, err := repo.ListUnconsumedForks(ctx, cutoff)
 	require.NoError(t, err)
@@ -348,9 +348,9 @@ func TestHasOtherUnconsumedForkSnapshotIgnoresSoftDeletedSibling(t *testing.T) {
 	}
 	require.NoError(t, repo.CreateForked(ctx, self, nil))
 	require.NoError(t, repo.CreateForked(ctx, sibling, nil))
-	n, err := repo.Delete(ctx, 1, "u1", "sibling")
+	deleted, err := repo.DeleteCommittedSessions(ctx, 1, map[string][]string{"u1": {sibling.ID}})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), n)
+	require.Equal(t, []string{sibling.ID}, sessionIDsForTest(deleted))
 
 	got, err := repo.HasOtherUnconsumedForkSnapshot(ctx, "snap-shared", "self")
 	require.NoError(t, err)

@@ -174,12 +174,15 @@ func NewHandler(
 // @Summary      创建会话
 // @Description  创建新的对话会话。
 // @Description  kind 为空时为普通会话，assistant 为助手会话。
+// @Description  本人普通网页会话可带 client_request_id，同键同参返回首次创建回执，不重复发布事件。
 // @Tags         会话
 // @Accept       json
 // @Produce      json
 // @Param        request  body      CreateSessionRequest  true  "会话创建请求"
 // @Success      201      {object}  map[string]interface{}  "创建的会话"
 // @Failure      400      {object}  errors.AppError         "请求参数错误"
+// @Failure      404      {object}  errors.AppError         "关联会话已删除或不可见"
+// @Failure      409      {object}  map[string]string       "创建请求号已用于不同参数"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /sessions [post]
@@ -238,8 +241,27 @@ func (h *Handler) CreateSession(c *gin.Context) {
 
 	// Call service to create session
 	logger.Infof(ctx, "Calling session service to create session")
-	createdSession, err := h.sessionService.CreateSession(ctx, createdSession)
+	var err error
+	if request.ClientRequestID == "" {
+		createdSession, err = h.sessionService.CreateSession(ctx, createdSession)
+	} else {
+		createdSession, err = h.sessionService.CreateSessionOnce(ctx, createdSession, request.ClientRequestID)
+	}
 	if err != nil {
+		switch {
+		case stderrors.Is(err, errors.ErrInvalidSessionCreateRequest):
+			_ = c.Error(errors.NewBadRequestError(err.Error()))
+			return
+		case stderrors.Is(err, errors.ErrSessionNotFound):
+			_ = c.Error(errors.NewNotFoundError(errors.ErrSessionNotFound.Error()))
+			return
+		case stderrors.Is(err, errors.ErrSessionCreateConflict):
+			c.JSON(http.StatusConflict, gin.H{
+				"code":       "idempotency_conflict",
+				"request_id": c.GetString(types.RequestIDContextKey.String()),
+			})
+			return
+		}
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return
@@ -611,15 +633,21 @@ func (h *Handler) BatchDeleteSessions(c *gin.Context) {
 	}
 
 	if req.DeleteAll {
-		if err := h.sessionService.DeleteAllSessions(ctx); err != nil {
+		deleted, err := h.sessionService.DeleteAllSessions(ctx)
+		if err != nil {
 			logger.ErrorWithFields(ctx, err, nil)
 			c.Error(errors.NewInternalServerError(err.Error()))
 			return
 		}
-		h.browserSkill.ForgetAll(browserSkillScope(ctx))
+		// 全删只覆盖服务端读取的普通会话，不得清除其他类型或刚创建的会话。
+		if deleted == nil {
+			deleted = []string{}
+		}
+		h.browserSkill.ForgetDeletedTasks(browserSkillScope(ctx), deleted)
 		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "All sessions deleted successfully",
+			"success":     true,
+			"message":     "All sessions deleted successfully",
+			"deleted_ids": deleted,
 		})
 		return
 	}
@@ -643,7 +671,8 @@ func (h *Handler) BatchDeleteSessions(c *gin.Context) {
 		return
 	}
 
-	if err := h.sessionService.BatchDeleteSessions(ctx, sanitizedIDs); err != nil {
+	deleted, err := h.sessionService.BatchDeleteSessions(ctx, sanitizedIDs)
+	if err != nil {
 		if stderrors.Is(err, errors.ErrSessionNotFound) {
 			logger.Warnf(ctx, "No visible sessions found for batch delete")
 			c.Error(errors.NewNotFoundError(err.Error()))
@@ -654,10 +683,11 @@ func (h *Handler) BatchDeleteSessions(c *gin.Context) {
 		return
 	}
 
-	h.browserSkill.Forget(browserSkillScope(ctx), sanitizedIDs)
+	h.browserSkill.Forget(browserSkillScope(ctx), deleted)
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "Sessions deleted successfully",
+		"success":     true,
+		"message":     "Sessions deleted successfully",
+		"deleted_ids": deleted,
 	})
 }
 

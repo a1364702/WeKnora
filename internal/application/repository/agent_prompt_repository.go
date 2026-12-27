@@ -120,7 +120,7 @@ func (r *AgentPromptRepository) ListStaleLeases(
 	var rows []*types.AgentPrompt
 	err := r.db.WithContext(ctx).
 		Where("status IN ? AND lease_until < ?", statuses, before).
-		Order("lease_until").
+		Order("lease_until, id").
 		Limit(limit).
 		Find(&rows).Error
 	if err != nil {
@@ -136,7 +136,7 @@ func (r *AgentPromptRepository) ListExpired(
 	var rows []*types.AgentPrompt
 	err := r.db.WithContext(ctx).
 		Where("status = ? AND expires_at < ?", types.AgentPromptSuspended, before).
-		Order("expires_at").
+		Order("expires_at, id").
 		Limit(limit).
 		Find(&rows).Error
 	if err != nil {
@@ -152,7 +152,7 @@ func (r *AgentPromptRepository) ListBySession(
 	var rows []*types.AgentPrompt
 	err := r.db.WithContext(ctx).
 		Where("session_id = ? AND status IN ?", sessionID, statuses).
-		Order("created_at").
+		Order("created_at, id").
 		Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list session agent prompts: %w", err)
@@ -171,7 +171,7 @@ func (r *AgentPromptRepository) ListByMessages(
 	}
 	err := r.db.WithContext(ctx).
 		Where("session_id = ? AND assistant_message_id IN ? AND status IN ?", sessionID, messageIDs, statuses).
-		Order("created_at").
+		Order("created_at, id").
 		Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list message agent prompts: %w", err)

@@ -2230,6 +2230,7 @@ onBeforeUnmount(() => {
 });
 
 onUnmounted(() => {
+  uploadedImages.value.forEach(img => URL.revokeObjectURL(img.preview));
   window.removeEventListener('keydown', onVoiceKeydown, true);
   window.removeEventListener('keyup', onVoiceKeyup, true);
   window.removeEventListener('blur', onVoiceWindowBlur);
@@ -2418,6 +2419,9 @@ const createSession = async (
 
   ensureModelSelection();
   emit('send-msg', val, selectedModelId.value, mentionedItems, imageFiles, attachmentFiles, options);
+
+  // 创建页要等回执和导航成功再随组件卸载释放草稿，失败时保留原文、图片和附件。
+  if (!props.sessionId) return;
 
   // Clean up image previews
   uploadedImages.value.forEach(img => URL.revokeObjectURL(img.preview));

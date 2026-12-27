@@ -1,6 +1,7 @@
 package hitl
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -35,10 +36,15 @@ func (s *memoryStore) Create(_ context.Context, row *types.AgentPrompt) error {
 	if _, exists := s.rows[row.ID]; exists {
 		return errors.New("agent prompt already exists")
 	}
+	// 与 GORM 创建记录时一致，只补齐零值，保留历史审批的原始时间。
 	now := time.Now()
-	stored := *row
-	stored.CreatedAt, stored.UpdatedAt = now, now
-	s.rows[row.ID] = stored
+	if row.CreatedAt.IsZero() {
+		row.CreatedAt = now
+	}
+	if row.UpdatedAt.IsZero() {
+		row.UpdatedAt = now
+	}
+	s.rows[row.ID] = *row
 	return nil
 }
 
@@ -152,7 +158,10 @@ func (s *memoryStore) list(
 			out = append(out, &r)
 		}
 	}
-	slices.SortFunc(out, func(a, b *types.AgentPrompt) int { return key(*a).Compare(key(*b)) })
+	// 时间相同也按主键排序，避免结果依赖 map 的遍历顺序。
+	slices.SortFunc(out, func(a, b *types.AgentPrompt) int {
+		return cmp.Or(key(*a).Compare(key(*b)), cmp.Compare(a.ID, b.ID))
+	})
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

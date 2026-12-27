@@ -1,4 +1,3 @@
-import type { DescMessage, MessageShape } from '@bufbuild/protobuf'
 import type { ServerPublicationContext } from 'centrifuge/build/protobuf'
 import { onScopeDispose, ref, watch, watchEffect, type WatchEffect } from 'vue'
 import { useRoute } from 'vue-router'
@@ -7,13 +6,6 @@ import { useAuthStore } from '@/stores/auth'
 import { getApiBaseUrl } from '@/utils/api-base'
 import { authStorageRevision, isEmbedPage } from '@/utils/authRefresh'
 import { readRequestCredentials } from '@/utils/requestContext'
-
-/** 随当前 Vue 作用域解除监听，也可提前手动解除。 */
-export function useRealtimeEvent<S extends DescMessage>(schema: S, handler: (message: MessageShape<S>) => void) {
-  const off = realtime.on(schema, handler)
-  onScopeDispose(off)
-  return off
-}
 
 /** 由网页版 App 持有连接，凭据更换或组件卸载时停止旧客户端的重连。 */
 export function useRealtime() {

@@ -12,6 +12,8 @@ import (
 type SessionService interface {
 	// CreateSession creates a session
 	CreateSession(ctx context.Context, session *types.Session) (*types.Session, error)
+	// CreateSessionOnce 仅用于本人普通网页会话。重试返回首次创建回执，不重复发布创建事件。
+	CreateSessionOnce(ctx context.Context, session *types.Session, requestID string) (*types.Session, error)
 	// GetSession gets a session, honoring the caller's per-user scope with an
 	// Admin+ read fallback for tenant channel sessions (API / IM / embed).
 	// Use only for read paths.
@@ -29,10 +31,6 @@ type SessionService interface {
 	ListEmbedVisitorSessions(
 		ctx context.Context, tenantID uint64, ownerID, channelDescription string, limit int,
 	) ([]*types.EmbedVisitorSessionItem, error)
-	// GetSessionsByTenant gets all sessions of a tenant
-	GetSessionsByTenant(ctx context.Context) ([]*types.Session, error)
-	// GetPagedSessionsByTenant gets paged sessions of a tenant
-	GetPagedSessionsByTenant(ctx context.Context, page *types.Pagination) (*types.PageResult, error)
 	// UpdateSession 仅修改用户提交的字段，返回该次写入后的会话。
 	UpdateSession(ctx context.Context, update types.SessionUpdate) (*types.Session, error)
 	// UpdateSessionLastRequestState records the input-bar state used for the
@@ -41,10 +39,10 @@ type SessionService interface {
 	UpdateSessionLastRequestState(ctx context.Context, sessionID string, state *types.SessionLastRequestState) error
 	// DeleteSession deletes a session
 	DeleteSession(ctx context.Context, id string) error
-	// BatchDeleteSessions deletes multiple sessions by IDs
-	BatchDeleteSessions(ctx context.Context, ids []string) error
-	// DeleteAllSessions deletes all sessions for the current tenant
-	DeleteAllSessions(ctx context.Context) error
+	// BatchDeleteSessions 只返回已授权且本次实际软删除的会话 ID，不回显未命中的请求项。
+	BatchDeleteSessions(ctx context.Context, ids []string) ([]string, error)
+	// DeleteAllSessions 仅返回本次普通会话快照中已删除的 ID，不含并发新建的会话。
+	DeleteAllSessions(ctx context.Context) ([]string, error)
 	// ListSessions returns a page of sessions for the current tenant/user with
 	// search/source filters and pin-aware ordering. User scope is pulled from ctx.
 	ListSessions(ctx context.Context, query *types.SessionListQuery) (*types.PageResult, error)
@@ -86,6 +84,10 @@ type SessionService interface {
 type SessionRepository interface {
 	// Create creates a session
 	Create(ctx context.Context, session *types.Session) (*types.Session, error)
+	// CreateOnce 仅用于已核实归属的普通网页会话，requestID 由服务层校验并规范化。
+	// 重放返回最初的创建结果；只有首次提交成功才返回 inserted=true。
+	CreateOnce(ctx context.Context, session *types.Session, requestID string) (created *types.Session, inserted bool, err error)
+
 	// Get gets a session visible to the tenant/user scope.
 	Get(ctx context.Context, tenantID uint64, userID string, id string) (*types.Session, error)
 	// GetByID loads a session by tenant and id without user scoping. Callers
@@ -95,14 +97,16 @@ type SessionRepository interface {
 	// im_channel_sessions, or "" when the session has no IM mapping. Used to
 	// classify a session's origin folder on read without a full list query.
 	GetIMPlatform(ctx context.Context, tenantID uint64, sessionID string) (string, error)
+	// GetIMSessionIDs 仅标记指定租户和 ID 中曾绑定 IM 的会话，包括已清除的映射和已软删除的会话。
+	// 查询失败时不能将来源未知的会话视为网页会话。
+	GetIMSessionIDs(ctx context.Context, tenantID uint64, ids []string) (map[string]bool, error)
 	// GetByTenantID gets all sessions visible to the tenant/user scope.
 	GetByTenantID(ctx context.Context, tenantID uint64, userID string) ([]*types.Session, error)
-	// GetPagedByTenantID gets paged sessions visible to the tenant/user scope.
-	GetPagedByTenantID(ctx context.Context, tenantID uint64, userID string, page *types.Pagination) ([]*types.Session, int64, error)
 	// QueryPaged lists sessions with filters, user-scoped ownership and pin-aware ordering.
 	QueryPaged(ctx context.Context, q *types.SessionListQuery) ([]*types.SessionListItem, int64, error)
-	// Update 按已授权的会话快照比较提交的字段，返回写入结果和变化字段。条件失效时返回空行供重读。
-	Update(ctx context.Context, current *types.Session, update types.SessionUpdate) (*types.Session, []string, error)
+	// Update 按已授权的快照比较提交字段，只有实际写入才返回 true。无变化返回原快照，
+	// 字段冲突返回错误，写入条件失效则返回 nil, false, nil 供重读。
+	Update(ctx context.Context, current *types.Session, update types.SessionUpdate) (*types.Session, bool, error)
 	// SetGeneratedTitle 只命名仍未手动编辑的空标题，返回实际写入的行。
 	SetGeneratedTitle(ctx context.Context, session *types.Session, title string) (*types.Session, error)
 	// SetOwnerID assigns sessions.user_id for a tenant-scoped row.
@@ -129,12 +133,6 @@ type SessionRepository interface {
 	DeleteCommittedSessions(
 		ctx context.Context, tenantID uint64, idsByOwner map[string][]string,
 	) ([]*types.Session, error)
-	// Delete deletes a session visible to the tenant/user scope.
-	Delete(ctx context.Context, tenantID uint64, userID string, id string) (int64, error)
-	// BatchDelete deletes multiple sessions visible to the tenant/user scope.
-	BatchDelete(ctx context.Context, tenantID uint64, userID string, ids []string) (int64, error)
-	// DeleteAllByTenantID deletes all sessions visible to the tenant/user scope.
-	DeleteAllByTenantID(ctx context.Context, tenantID uint64, userID string) (int64, error)
 	// CreateForked persists a forked session and its copied history atomically.
 	CreateForked(ctx context.Context, session *types.Session, messages []*types.Message) error
 	// UpdateForkBootstrap overwrites a session's fork bootstrap. Passing nil clears it.

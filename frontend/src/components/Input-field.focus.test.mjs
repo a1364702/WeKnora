@@ -27,6 +27,26 @@ test('host page navigation preserves the assistant draft and uploads but clears 
   }
 })
 
+test('新对话提交后仍保留正文、图片预览和本地附件，供创建失败时重试', async () => {
+  const image = { file: {}, preview: 'blob:preview' }
+  const attachment = { file: {}, status: 'local' }
+  const uploadedImages = { value: [image] }, uploadedAttachments = { value: [attachment] }
+  const sent = []
+  const send = vm.runInNewContext(ts.transpile(`${sendCode}\ncreateSession`), {
+    props: {}, uploadedImages, uploadedAttachments, selectedModelId: { value: 'model' },
+    allSelectedItems: { value: [] }, selectedAgent: { value: { config: {} } },
+    settingsStore: {}, chatResources: { isLoaded: () => true }, ensureModelSelection() {},
+    collectAgentNotReadyReasons: () => ({ keys: [], labels: [] }),
+    emit: (...args) => sent.push(args), clearvalue: () => assert.fail('不能提前清空正文'),
+  })
+  await send('draft')
+  assert.equal(sent[0][1], 'draft')
+  assert.equal(sent[0][4][0], image.file)
+  assert.equal(sent[0][5][0], attachment)
+  assert.equal(uploadedImages.value[0], image)
+  assert.equal(uploadedAttachments.value[0], attachment)
+})
+
 for (const mode of ['normal', 'embedded', 'after', 'inject']) {
   test(`${mode} send clears the draft and restores focus after the DOM update`, async () => {
     const effects = [], ticks = []
@@ -37,7 +57,7 @@ for (const mode of ['normal', 'embedded', 'after', 'inject']) {
       blur: () => { throw new Error('sending must not blur the textarea') },
     }
     const context = {
-      props: { isReplying: ['after', 'inject'].includes(mode), canSteer: true, embeddedMode: mode === 'embedded' },
+      props: { sessionId: 'existing', isReplying: ['after', 'inject'].includes(mode), canSteer: true, embeddedMode: mode === 'embedded' },
       uploadedAttachments: { value: [] }, uploadedImages: { value: [] },
       allSelectedItems: { value: [] }, selectedModelId: { value: 'model' },
       composerModelId: { value: 'host-model' },

@@ -1,6 +1,6 @@
 # 06.S03 数据库与变化记录
 
-v1.2 · 2026-12-26 · 已有迁移，创建回执待做 · [总目录](../../../README.md) · [协议](02-protocol.md) · [会话写入](06-create.md) · [服务端](04-server.md)
+v1.3 · 2026-12-27 · [总目录](../../../README.md) · [协议](02-protocol.md) · [会话写入](06-create.md) · [服务端](04-server.md)
 
 ## 先划清保存范围
 
@@ -21,11 +21,11 @@ PostgreSQL `migrations/versioned/000150_session_changes` 与 SQLite `migrations/
 | --- | --- |
 | `sessions.version` | 从 1 开始。标题、描述实际变化及软删除递增；置顶和活跃时间不递增，需触发回查。Go 和 Protobuf 用 `int64`，HTTP JSON 用十进制字符串。 |
 | `sessions.title_manual` | 默认假，显式修改或清空标题时置真。省略标题字段时保留原值。 |
-| `session_create_requests`（待新增） | 以当前租户隔离范围、本人 ID 和 `client_request_id` 唯一定位创建意图，保存规范化参数、正式会话 ID 和创建时间。删除后清理敏感参数并按策略防止旧请求复建。详见[创建](06-create.md)。 |
+| `session_create_requests` | [PostgreSQL 000152](../../../../../../migrations/versioned/000152_session_create_requests.up.sql) 与 [SQLite 000067](../../../../../../migrations/sqlite/000067_session_create_requests.up.sql) 以租户、本人和 `client_request_id` 定位创建意图。保存摘要而非原参数，删除后只保留防重键。先部署迁移再启用新客户端，执行 down 会丢失防重历史。详见[创建](06-create.md)。 |
 
 现有 `tenant_id` 继续限制物理访问范围，不能据此推断所有账号。本人网页同步条目需要明确归属，继续排除维护、IM、嵌入、API 和委派记录。权限与迁移原则见[数据模型](../../../02-architecture/02-domain-model.md)。
 
-## 事务边界（含待补的创建回执与投递）
+## 事务边界
 
 ```mermaid
 flowchart TD
@@ -34,11 +34,11 @@ flowchart TD
     C --> D{最外层事务提交成功吗}
     D -->|否| E[返回错误，不发通知]
     D -->|是| F[发布进程内业务事件]
-    F -.会话适配待恢复.-> G[按权限通知在线连接]
+    F --> G[按权限通知在线连接]
     F --> H[通知故障由当前状态查询校准]
 ```
 
-标题与描述按[字段旧值](07-list.md)条件更新；手动命名优先于迟到的自动标题。模型调用和网络投递放在事务外。后续在 `Create` 和 `lockLiveWebUser` 所在事务确认请求号、写入会话、回填回执。重复提交原请求应只返回原结果。
+标题与描述按[字段旧值](07-list.md)条件更新；手动命名优先于迟到的自动标题。模型调用和网络投递放在事务外。`CreateOnce` 在同一事务确认请求号、核实账号、写入会话和回执，重放不重复写入或通知。
 
 `QueryPaged` 目前分开查总数和行。一致读方案待验证：PostgreSQL 可使用只读 `REPEATABLE READ`，SQLite 在同一连接开启读事务。首次读取和重连都查询业务表。1C 计划由消息与运行记录提供当前片段、工具和终态，按消息历史单独分页。
 

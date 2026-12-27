@@ -93,7 +93,9 @@ func TestDeleteAllSessionsKeepsAssistantAndItsCleanupState(t *testing.T) {
 	require.NoError(t, db.Create(normal).Error)
 	require.NoError(t, db.Create(assistant).Error)
 	ctx := testSessionScopeContext(1, "alice")
-	require.NoError(t, svc.DeleteAllSessions(ctx))
+	deleted, err := svc.DeleteAllSessions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{normal.ID}, deleted)
 	require.Equal(t, []string{normal.ID}, cleanup.ids)
 	var stored types.Session
 	require.NoError(t, db.First(&stored, "id = ?", assistant.ID).Error)

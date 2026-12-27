@@ -17,7 +17,7 @@ type deleteForkMessageRepo struct {
 	interfaces.MessageRepository
 }
 
-func (deleteForkMessageRepo) GetKnowledgeIDsBySessionID(context.Context, string) ([]string, error) {
+func (deleteForkMessageRepo) GetKnowledgeIDsBySessionIDs(context.Context, []string) ([]string, error) {
 	return nil, nil
 }
 
@@ -33,7 +33,7 @@ func newSessionServiceForForkDeleteTest(t *testing.T) (*sessionService, *gorm.DB
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.ForkSnapshotLease{}))
+	require.NoError(t, db.AutoMigrate(&types.Session{}, &types.ForkSnapshotLease{}, &testListSessionsIMChannelSession{}))
 	snapshots := &fakeForkSessionSnapshotDeleter{}
 	svc := &sessionService{
 		sessionRepo:        repository.NewSessionRepository(db),
@@ -99,7 +99,8 @@ func TestBatchDeleteSessionsReleasesUnopenedForkSnapshotsAfterAllRowsAreGone(t *
 		ID: "fork-2", TenantID: 1, UserID: "u1", Title: "b", ForkBootstrap: bootstrap,
 	}).Error)
 
-	require.NoError(t, svc.BatchDeleteSessions(ctx, []string{"fork-1", "fork-2"}))
+	_, err := svc.BatchDeleteSessions(ctx, []string{"fork-1", "fork-2"})
+	require.NoError(t, err)
 
 	require.Equal(t, []string{"snap-shared"}, snapshots.forkDeleted,
 		"shared snapshot must be deleted once, after both rows are gone")

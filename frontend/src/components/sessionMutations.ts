@@ -7,6 +7,7 @@ import {
   type SessionSummary,
 } from '@/api/chat'
 import type { Change } from '@/types/change'
+import { requestIdentity } from '../utils/requestContext'
 
 export const SESSION_MUTATION_EVENT = 'weknora:session-mutation'
 
@@ -23,12 +24,17 @@ export interface SessionMutationDetail {
   remoteDeleted?: boolean
   patch?: SessionMutationPatch
   messagesCleared?: boolean
+  /** 本机发起删除时为 true，失败或取消时为 false；成功仍用 removed 通知所有消费方。 */
+  deleting?: boolean
   removed?: boolean
 }
 
-export function notifySessionMutation(detail: SessionMutationDetail): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent<SessionMutationDetail>(SESSION_MUTATION_EVENT, { detail }))
+/** 删除失败时，已收到删除推送的侧栏可取消默认错误提示。 */
+export function notifySessionMutation(detail: SessionMutationDetail): boolean {
+  if (typeof window === 'undefined') return true
+  return window.dispatchEvent(new CustomEvent<SessionMutationDetail>(SESSION_MUTATION_EVENT, {
+    detail, cancelable: detail.deleting === false,
+  }))
 }
 
 function ensureSuccess(response: any): any {
@@ -63,7 +69,18 @@ export async function clearSession(sessionId: string): Promise<void> {
   notifySessionMutation({ sessionId, messagesCleared: true })
 }
 
-export async function removeSession(sessionId: string): Promise<void> {
-  ensureSuccess(await delSession(sessionId))
+/** 返回 false 表示由远端删除通知接管提示，不把 HTTP 失败报成本机成功。 */
+export async function removeSession(sessionId: string): Promise<boolean> {
+  const signal = requestIdentity()?.signal
+  notifySessionMutation({ sessionId, deleting: true })
+  try {
+    ensureSuccess(await delSession(sessionId))
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (!notifySessionMutation({ sessionId, deleting: false })) return false
+    throw error
+  }
+  signal?.throwIfAborted()
   notifySessionMutation({ sessionId, removed: true })
+  return true
 }

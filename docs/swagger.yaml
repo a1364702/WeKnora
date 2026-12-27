@@ -2268,6 +2268,13 @@ definitions:
       temp_region:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types.Change-string:
+    properties:
+      new:
+        type: string
+      old:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types.ChatHistoryConfig:
     properties:
       embedding_model_id:
@@ -3436,6 +3443,20 @@ definitions:
           model.
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types.DevicePlatform:
+    enum:
+    - web
+    - ios
+    - desktop
+    - android
+    - vm
+    type: string
+    x-enum-varnames:
+    - DevicePlatformWeb
+    - DevicePlatformIos
+    - DevicePlatformDesktop
+    - DevicePlatformAndroid
+    - DevicePlatformVm
   github_com_Tencent_WeKnora_internal_types.DockerSandboxConfig:
     properties:
       cpu_limit:
@@ -6344,6 +6365,10 @@ definitions:
       session_id:
         description: ID of the session this message belongs to
         type: string
+      source_platform:
+        allOf:
+        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.DevicePlatform'
+        description: 当前消息是从哪个设备发送过来的 区分不同的设备
       updated_at:
         description: Last update timestamp
         type: string
@@ -8199,112 +8224,6 @@ definitions:
       share_count:
         type: integer
     type: object
-  github_com_Tencent_WeKnora_internal_types.Session:
-    properties:
-      created_at:
-        type: string
-        x-agent: true
-        x-agent-response: true
-      deleted_at:
-        $ref: '#/definitions/gorm.DeletedAt'
-      description:
-        description: Description
-        type: string
-      forked_from_message_id:
-        description: |-
-          ForkedFromMessageID is the user or assistant message, IN THE PARENT
-          SESSION, that the fork branched at. For a user point, messages strictly
-          before it were copied here. For an assistant point, that answer is
-          included so the branch continues after it.
-        type: string
-      host_workspace_dir:
-        description: |-
-          HostWorkspaceDir is the user-selected project directory this session
-          operates in, for the WeKnora Lite host sandbox only. Empty means the session
-          gets an auto-allocated workspace instead.
-
-          Written once at creation and never updated: re-pointing a live session
-          at a different directory would leave its transcript describing files
-          that are no longer there. Standard edition never writes it.
-        type: string
-      id:
-        description: ID
-        type: string
-        x-agent: session_id
-        x-agent-response: true
-      im_platform:
-        description: |-
-          IMPlatform is the originating IM platform (e.g. "feishu", "wecom") when
-          this session is bound to an IM channel. It is not stored on the sessions
-          table (it lives in im_channel_sessions) and is populated on read so the
-          Web console can classify a session's origin folder without a list query.
-        type: string
-      is_pinned:
-        description: IsPinned indicates whether the session is pinned in the list.
-        type: boolean
-        x-agent: true
-        x-agent-response: true
-      kind:
-        description: |-
-          Kind is empty for ordinary chats and SessionKindAssistant for assistant
-          conversations; it is set at creation and never updated.
-        type: string
-      last_request_state:
-        allOf:
-        - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.SessionLastRequestState'
-        description: |-
-          LastRequestState records the input-bar state used the last time this
-          session sent a question (agent, model, KB scope, web search, MCPs).
-          Persisted on every successful POST to /knowledge-chat or /agent-chat so
-          that reopening the session can restore the original request context to
-          the chat UI. Stored in the legacy sessions.agent_config JSONB column to
-          avoid a new migration; the shape used today is `SessionLastRequestState`.
-      owner_auth_source:
-        description: |-
-          OwnerAuthSource records, server-side, how UserID was authenticated when
-          the session was created or its owner first bound (AuthSource*).
-          Per-user sandbox allocation reads it; client input never sets it
-          (CreateSession overwrites). Empty on rows created before the column
-          existed, which means "unknown".
-        type: string
-      parent_session_id:
-        description: |-
-          ParentSessionID names the session this one was forked from. Empty for
-          ordinary sessions. Deliberately not a foreign key: the parent may be
-          deleted while the branch lives on, and a branch must not cascade away
-          with it. A dangling value simply renders as an ordinary session.
-        type: string
-      pinned_at:
-        description: PinnedAt records when the session was pinned; nil when not pinned.
-        type: string
-      sandbox_config_id:
-        description: |-
-          SandboxConfigID pins which sandbox config this session's CURRENT live
-          sandbox was created on. Empty means no live sandbox;
-          SandboxConfigIDGlobalDefault means the deployment-wide default config.
-
-          This is an ephemeral pin that dies with the sandbox, not a permanent
-          owner: sessions outlive sandboxes by months, so treating it as
-          permanent would make "no session references this config" never true.
-        type: string
-      tenant_id:
-        description: Workspace ID
-        type: integer
-      title:
-        description: Title
-        type: string
-        x-agent: true
-        x-agent-response: true
-      updated_at:
-        type: string
-        x-agent: true
-        x-agent-response: true
-      user_id:
-        description: |-
-          UserID is the owner scope for this session. WeKnora user UUIDs, API
-          external-user principals, and embed visitor principals all use this column.
-        type: string
-    type: object
   github_com_Tencent_WeKnora_internal_types.SessionLastRequestState:
     properties:
       agent_enabled:
@@ -8354,6 +8273,9 @@ definitions:
         $ref: '#/definitions/gorm.DeletedAt'
       description:
         description: Description
+        type: string
+      environment_id:
+        description: 会话当前选中的执行环境 nil 表示未指定额外的执行环境，走普通对话的默认流程；非 nil 表示选中了某个环境。
         type: string
       forked_from_message_id:
         description: |-
@@ -8427,6 +8349,9 @@ definitions:
       pinned_at:
         description: PinnedAt records when the session was pinned; nil when not pinned.
         type: string
+      project_id:
+        description: 会话所属的项目Id 可以是空字符串代表普通会话不属于任何的项目
+        type: string
       sandbox_config_id:
         description: |-
           SandboxConfigID pins which sandbox config this session's CURRENT live
@@ -8454,6 +8379,17 @@ definitions:
           UserID is the owner scope for this session. WeKnora user UUIDs, API
           external-user principals, and embed visitor principals all use this column.
         type: string
+      version:
+        description: Version 用于同步标题、描述和删除。置顶与活跃时间按通知回查。
+        example: "0"
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types.SessionUpdate:
+    properties:
+      description:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.Change-string'
+      title:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.Change-string'
     type: object
   github_com_Tencent_WeKnora_internal_types.ShareKnowledgeBaseRequest:
     properties:
@@ -14730,6 +14666,10 @@ definitions:
     type: object
   internal_handler_session.CreateSessionRequest:
     properties:
+      client_request_id:
+        description: 本人普通网页会话的创建请求 UUID。重试沿用同一值，省略时不提供请求防重。
+        format: uuid
+        type: string
       description:
         description: Description for the session (optional)
         type: string
@@ -27125,6 +27065,7 @@ paths:
       description: |-
         创建新的对话会话。
         kind 为空时为普通会话，assistant 为助手会话。
+        本人普通网页会话可带 client_request_id，同键同参返回首次创建回执，不重复发布事件。
       parameters:
       - description: 会话创建请求
         in: body
@@ -27144,6 +27085,16 @@ paths:
           description: 请求参数错误
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 关联会话已删除或不可见
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: 创建请求号已用于不同参数
+          schema:
+            additionalProperties:
+              type: string
+            type: object
       security:
       - Bearer: []
       - ApiKeyAuth: []
@@ -27210,7 +27161,7 @@ paths:
     put:
       consumes:
       - application/json
-      description: 更新会话属性
+      description: 标题和描述分别提交 old、new，冲突时返回当前值。
       parameters:
       - description: 会话ID
         in: path
@@ -27222,7 +27173,7 @@ paths:
         name: request
         required: true
         schema:
-          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.Session'
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.SessionUpdate'
       produces:
       - application/json
       responses:
@@ -27231,8 +27182,16 @@ paths:
           schema:
             additionalProperties: true
             type: object
+        "400":
+          description: 提交的字段不完整
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "404":
           description: 会话不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: 会话字段已被修改
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       security:

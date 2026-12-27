@@ -89,7 +89,8 @@ func TestMessageArtifactsRoundTripThroughTable(t *testing.T) {
 	require.Len(t, session, 1)
 
 	// Soft-deleted messages drop out of the session listing.
-	require.NoError(t, repo.DeleteMessage(ctx, "s1", msg.ID))
+	_, err = repo.DeleteMessage(ctx, "s1", msg.ID)
+	require.NoError(t, err)
 	session, err = repo.GetSessionArtifacts(ctx, "s1")
 	require.NoError(t, err)
 	require.Empty(t, session)
@@ -251,7 +252,8 @@ func TestListArtifactLibraryScopesAndGroupsVersions(t *testing.T) {
 	add(clearedIMChat, base.Add(5*time.Hour), testArtifact("cleared.xlsx", "/w/c.xlsx", base.Add(5*time.Hour)))
 	add(embedChat, base.Add(5*time.Hour), testArtifact("widget.pdf", "/w/widget.pdf", base.Add(5*time.Hour)))
 	deleted := add(mine, base.Add(4*time.Hour), testArtifact("gone.pptx", "/w/gone.pptx", base.Add(4*time.Hour)))
-	require.NoError(t, repo.DeleteMessage(ctx, mine, deleted.ID))
+	_, err := repo.DeleteMessage(ctx, mine, deleted.ID)
+	require.NoError(t, err)
 
 	items, total, err := repo.ListArtifactLibrary(ctx, &types.ArtifactLibraryQuery{
 		TenantID: 7, UserID: "alice", Page: 1, PageSize: 20,

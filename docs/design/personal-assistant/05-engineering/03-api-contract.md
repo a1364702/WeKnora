@@ -16,7 +16,7 @@ sequenceDiagram
     A->>S: POST /api/v1/sessions
     S->>S: 提交后发进程内会话信号
     S-->>A: 已创建及正式 ID
-    opt 推送接通后
+    opt 属于普通网页会话且仍有权限
         S-->>B: Event 携带 ResourceChanged
         B->>S: 按需重查列表
         S-->>B: 当前可见状态
@@ -25,7 +25,7 @@ sequenceDiagram
 
 | 通道 | 合同与边界 |
 | --- | --- |
-| HTTP 创建 | `POST /api/v1/sessions` 尚无 `client_request_id` 幂等。目标是同租户、账号和动作下同键同参复用结果，异参返回 409。 |
+| HTTP 创建 | `POST /api/v1/sessions` 本人普通网页会话可带 `client_request_id`。同租户同账号同键同参重放原始 201，异参返回 409，原会话已删除返回 404。详见 [S06](../06-roadmap/phases/sync/06-create.md)。 |
 | HTTP 编辑 | `PUT /api/v1/sessions/:id` 分别提交标题、描述的 `old` 和 `new`。当前值等于 `old` 才改，等于 `new` 无需改，否则返回 409 和冲突字段当前值。不用整行版本判冲突。 |
 | HTTP 查询 | `GET /api/v1/sessions?source=web` 查列表，`GET /api/v1/sessions/:id` 查详情。会话 `version` 为十进制字符串，按整数比较。 |
 | 账号连接 | Centrifuge WebSocket `/api/v1/realtime/connect`。服务端仅订阅 `account:<userId>` 和核权后的 `account:<userId>:tenant:<tenantId>`。列表可先查，首次连接和重连收到 `connected` 后再校准。 |

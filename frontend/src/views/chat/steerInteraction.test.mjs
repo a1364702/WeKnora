@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto'
 import vm from 'node:vm'
 import test from 'node:test'
 import { makeSteerClientId } from '../../utils/steerId.ts'
+import { isRequestCanceled } from '../../utils/requestContext.ts'
 import ts from 'typescript'
 import { reactive } from 'vue'
 import { previewSteerMessage, discardSteerPreview, forkAfterInjectedUser, reconcileSteerMessageId, persistedAssistantId } from '../../utils/steerStreamFork.ts'
@@ -21,7 +22,7 @@ function harness(overrides = {}) {
     isReplying: { value: true }, isStreaming: { value: true },
     composerLocked: { value: false },
     steerQueue: { value: [] }, messagesList: reactive([]), crypto: webcrypto, makeSteerClientId,
-    previewSteerMessage, discardSteerPreview, reconcileSteerMessageId,
+    previewSteerMessage, discardSteerPreview, reconcileSteerMessageId, isRequestCanceled,
     scrollToBottom() {}, sendMsg() { throw new Error('must not start a second run') },
     MessagePlugin: { info() {}, error() {} }, t: key => key,
     console: { error() {} }, ...overrides,

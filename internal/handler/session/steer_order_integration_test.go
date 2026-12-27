@@ -126,7 +126,7 @@ func runSteerOrderIntegration(t *testing.T, failFirst bool) {
 	events, err := event.NewEvents(event.NewEventBus())
 	require.NoError(t, err)
 	msgs := &recoveringSteerMessages{MessageService: service.NewMessageService(
-		repository.NewMessageRepository(db), repository.NewSessionRepository(db), nil, nil, nil, nil, nil, nil, events), db: db}
+		repository.NewMessageRepository(db), repository.NewSessionRepository(db), nil, nil, nil, nil, nil, events), db: db}
 	tenantCtx := context.WithValue(t.Context(), types.TenantIDContextKey, uint64(1))
 	ctx, cancel := context.WithTimeout(tenantCtx, 10*time.Second)
 	defer cancel()

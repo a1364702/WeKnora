@@ -1,6 +1,6 @@
 # 06.S04 服务端事件与订阅
 
-v1.2 · 2026-12-26 · 公共服务已实现，会话适配待恢复 · [总目录](../../../README.md) · [同步框架](../../../04-framework/03-sync.md) · [协议](02-protocol.md) · [存储](03-storage.md) · [客户端](05-client.md)
+v1.3 · 2026-12-27 · 网页会话已接入 · [总目录](../../../README.md) · [同步框架](../../../04-framework/03-sync.md) · [协议](02-protocol.md) · [存储](03-storage.md) · [客户端](05-client.md)
 
 ## 公共服务接入
 
@@ -9,16 +9,16 @@ v1.2 · 2026-12-26 · 公共服务已实现，会话适配待恢复 · [总目�
 | 职责 | 输入与结果 |
 | --- | --- |
 | `auth.go` | 在 `onConnecting` 校验协议、令牌、账号和可选的当前租户。刷新时复查账号与令牌，不等同于逐资源核权。 |
-| `observer.go` | `RegisterResourceObserver` 注册创建、更新、删除的监听。业务提供 `ResourceSource.Resolve`，观察者过滤空归属，发布前复查所有者在目标租户的 Viewer 权限。 |
-| `resource.go`、`publisher.go` | 将已核权的引用编码为 `ResourceChanged`，封装为 `Event.payload` 后发布到指定频道。`Publisher` 不代替业务做鉴权。 |
+| `syncService` | 各模块通过强类型回调决定投递范围，复查权限并构造允许外发的 Protobuf 消息。 |
+| `publisher.go` | `Publish(ctx, target, message)` 只将消息封装为 `Event.payload` 后发布到指定频道，不解释业务动作或代替业务鉴权。 |
 
-## 1A 缺口：恢复会话到发布器的适配
+## 1A 接入：本人普通网页会话
 
-`internal/container/container.go` 提供了 `NewNode` 和 `NewPublisher`，但提供构造函数不等于注册订阅。`RegisterResourceObserver` 只在测试中调用。`bindEvents` 已绑定消息建议清理，不能自动推导会话的投递范围。
+`registerRealtime` 在 `bindEvents` 之前提供节点、发布器与[统一同步服务](../../../../../../internal/application/service/sync.go)。`registerEvents` 直接用 `Signal.On` 订阅创建、更新和删除。清空消息不是删除会话，不发送会话删除通知。
 
-1. 在生产启动路径订阅创建、更新和删除。按实际 `OwnerID`、`TenantID` 及普通网页列表规则核实来源，排除 IM、嵌入、API、维护及委派等记录。旧行来源不明或查询失败时不发送私有 ID。
-2. `SessionEventData` 不含版本、字段差异或来源。删除后普通查询可能已经读不到记录，需能核实删除前的可见范围。无法提供准确版本时可按 [S02](02-protocol.md) 发送无版本回查提示；不能用版本缺省绕过授权。
-3. 用生产装配执行真实会话写入，从另一条已认证连接解码通知。覆盖自动标题、重复操作、回滚、删除、其他账号、其他租户和撤权。测试不得自行补注册缺失的观察者。
+1. [写入方](../../../../../../internal/application/service/session_events.go)根据归属、种类、来源和保留标记识别普通会话，更新和删除还批量查历史 IM 映射。来源不明或查询失败时不推送，不阻止内部清理。
+2. [会话策略](../../../../../../internal/application/service/sync_session.go)只处理普通网页来源。每个删除批次复查一次实际所有者的租户 Viewer 权限，按会话发送 `ResourceChanged` 到本人租户频道。置顶和活跃时间仅在外发时将版本置零提示回查。
+3. [接入测试](../../../../../../internal/container/sync_test.go)复用生产注册函数和 `bindEvents`。其他业务的全量或增量载荷约束见[同步决策](../../../../../../.agents/notes/implemented/architecture/2026-12-26-shared-sync-service.md)。
 
 ## 共享路由目标（未实施）
 

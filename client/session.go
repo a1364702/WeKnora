@@ -36,9 +36,10 @@ type SummaryConfig struct {
 // Sessions are now knowledge-base-independent and serve as conversation containers.
 // All configuration comes from custom agent at query time.
 type CreateSessionRequest struct {
-	Kind        string `json:"kind,omitempty"`
-	Title       string `json:"title"`       // Session title (optional)
-	Description string `json:"description"` // Session description (optional)
+	ClientRequestID string `json:"client_request_id,omitempty"` // 仅本人普通网页会话支持，重试同一次创建时复用 UUID。
+	Kind            string `json:"kind,omitempty"`
+	Title           string `json:"title"`       // Session title (optional)
+	Description     string `json:"description"` // Session description (optional)
 }
 
 // Session session information
@@ -160,21 +161,28 @@ func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 
 // BatchDeleteSessions deletes multiple sessions by their IDs.
 func (c *Client) BatchDeleteSessions(ctx context.Context, sessionIDs []string) error {
+	_, err := c.BatchDeleteSessionsWithResult(ctx, sessionIDs)
+	return err
+}
+
+// BatchDeleteSessionsWithResult 返回本次真正删除的会话 ID。旧服务端没有回执时返回 nil，不能推断全部命中。
+func (c *Client) BatchDeleteSessionsWithResult(ctx context.Context, sessionIDs []string) ([]string, error) {
 	request := struct {
-		IDs []string `json:"ids"`
+		IDs []string `json:"ids"` // 指定删除目标，不等于实际命中集合。
 	}{IDs: sessionIDs}
 
 	resp, err := c.doRequest(ctx, http.MethodDelete, "/api/v1/sessions/batch", request, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var response struct {
-		Success bool   `json:"success"`
-		Message string `json:"message,omitempty"`
+		DeletedIDs []string `json:"deleted_ids"` // 空数组表示没有实际删除，nil 表示服务端未提供结果。
 	}
-
-	return parseResponse(resp, &response)
+	if err := parseResponse(resp, &response); err != nil {
+		return nil, err
+	}
+	return response.DeletedIDs, nil
 }
 
 // GenerateTitleRequest title generation request

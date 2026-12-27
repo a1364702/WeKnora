@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import * as vue from 'vue'
 import { fixture, flush } from '../../test-utils/vueFixture.ts'
-import { isRequestCanceled } from '../../utils/requestContext'
 
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 
@@ -87,8 +86,7 @@ async function agentSetup(t: TestContext, initialScope = 'mine') {
     ...commonDeps(scope),
     '@/api/agent': { deleteAgent: async () => {}, copyAgent: async () => {} },
     '@/api/chat/index': { createSessions: async () => ({}) },
-    '@/components/sessionMutations': { notifySessionMutation() {} },
-    '@/utils/requestContext': { isRequestCanceled },
+    '@/components/useWebSessionCreate': { useWebSessionCreate: () => ({}) },
     '@/api/organization': {
       setSharedAgentDisabledByMe: async () => ({}),
       listOrganizationSharedAgents,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -340,7 +341,7 @@ func (r *messageRepository) DeleteMessagesFrom(
 			return tx.Where("session_id = ?", sessionID).
 				Where(condition, boundary, boundary, boundaryID)
 		}
-		if err := scope().Order("created_at ASC, id ASC").Find(&deleted).Error; err != nil {
+		if err := forUpdate(scope()).Order("created_at ASC, id ASC").Find(&deleted).Error; err != nil {
 			return err
 		}
 		if len(deleted) == 0 {
@@ -349,7 +350,15 @@ func (r *messageRepository) DeleteMessagesFrom(
 		if err := invalidateDependentCheckpoints(tx, deleted[0]); err != nil {
 			return err
 		}
-		return scope().Delete(&types.Message{}).Error
+		// 已锁住读到的消息；若又有新消息落入回退范围，回滚并由回退服务重试。
+		result := scope().Delete(&types.Message{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(deleted)) {
+			return fmt.Errorf("rewind message count changed: expected %d, deleted %d", len(deleted), result.RowsAffected)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -357,11 +366,19 @@ func (r *messageRepository) DeleteMessagesFrom(
 	return deleted, nil
 }
 
-// DeleteMessage deletes a message
-func (r *messageRepository) DeleteMessage(ctx context.Context, sessionID string, messageID string) error {
-	return r.db.WithContext(ctx).Where(
-		"id = ? AND session_id = ?", messageID, sessionID,
-	).Delete(&types.Message{}).Error
+// DeleteMessage 从实际软删除的行读取知识引用，不使用可能早于索引写回的消息快照。
+func (r *messageRepository) DeleteMessage(ctx context.Context, sessionID, messageID string) (string, error) {
+	ids, knowledgeIDs, err := r.deleteMessages(ctx, sessionID, &messageID)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) == 0 {
+		return "", gorm.ErrRecordNotFound
+	}
+	if len(knowledgeIDs) == 0 {
+		return "", nil
+	}
+	return knowledgeIDs[0], nil
 }
 
 // GetFirstMessageOfUser retrieves the first message from a user in a session
@@ -527,14 +544,14 @@ func (r *messageRepository) GetMessagesByRequestIDs(
 	return results, nil
 }
 
-// GetKnowledgeIDsBySessionID retrieves all knowledge IDs for messages in a session
-func (r *messageRepository) GetKnowledgeIDsBySessionID(
-	ctx context.Context, sessionID string,
+// GetKnowledgeIDsBySessionIDs 只查有效消息，调用方按已删除会话分批传入全局唯一 ID。
+func (r *messageRepository) GetKnowledgeIDsBySessionIDs(
+	ctx context.Context, sessionIDs []string,
 ) ([]string, error) {
 	var knowledgeIDs []string
 	if err := r.db.WithContext(ctx).
-		Model(&types.Message{}).
-		Where("session_id = ? AND knowledge_id != '' AND knowledge_id IS NOT NULL AND deleted_at IS NULL", sessionID).
+		Model(&types.Message{}).Distinct().
+		Where("session_id IN ? AND knowledge_id != ''", sessionIDs).
 		Pluck("knowledge_id", &knowledgeIDs).Error; err != nil {
 		return nil, err
 	}
@@ -602,19 +619,83 @@ func (r *messageRepository) GetLatestContextCheckpoint(
 	return messages[0], nil
 }
 
-// DeleteMessagesBySessionID deletes all messages belonging to a session (soft delete)
-func (r *messageRepository) DeleteMessagesBySessionID(ctx context.Context, sessionID string) error {
-	return r.db.WithContext(ctx).Where("session_id = ?", sessionID).Delete(&types.Message{}).Error
+// DeleteMessagesBySessionID 仅清理实际命中的消息及其不再被引用的知识。
+func (r *messageRepository) DeleteMessagesBySessionID(ctx context.Context, sessionID string) ([]string, []string, error) {
+	return r.deleteMessages(ctx, sessionID, nil)
 }
 
-// UpdateMessageKnowledgeID updates the knowledge_id field for a message
+// 仅 nil 表示整场清空，单删传入空字符串也不能扩大范围。
+func (r *messageRepository) deleteMessages(ctx context.Context, sessionID string, messageID *string) ([]string, []string, error) {
+	var messageIDs, knowledgeIDs []string
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		query := `UPDATE messages SET deleted_at = ? WHERE session_id = ? AND deleted_at IS NULL`
+		args := []any{tx.NowFunc(), sessionID}
+		if messageID != nil {
+			query += " AND id = ?"
+			args = append(args, *messageID)
+		}
+		var rows []struct {
+			ID          string // 本次软删除实际命中的消息 ID。
+			KnowledgeID string // 删除时关联的历史知识，空值不清理。
+		}
+		if err := tx.Raw(query+" RETURNING id, knowledge_id", args...).Scan(&rows).Error; err != nil {
+			return err
+		}
+		messageIDs = make([]string, 0, len(rows))
+		for _, row := range rows {
+			messageIDs = append(messageIDs, row.ID)
+			if strings.TrimSpace(row.KnowledgeID) != "" {
+				knowledgeIDs = append(knowledgeIDs, row.KnowledgeID)
+			}
+		}
+		var err error
+		knowledgeIDs, err = unreferencedMessageKnowledge(tx, knowledgeIDs)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return messageIDs, knowledgeIDs, nil
+}
+
+// 只按候选知识 ID 排除仍有有效消息引用的记录，不从会话重新推断删除范围。
+func unreferencedMessageKnowledge(tx *gorm.DB, ids []string) ([]string, error) {
+	referenced := make(map[string]bool)
+	for batch := range slices.Chunk(ids, 900) {
+		var live []string
+		if err := tx.Model(&types.Message{}).Distinct().Where("knowledge_id IN ?", batch).
+			Pluck("knowledge_id", &live).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range live {
+			referenced[id] = true
+		}
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return referenced[id] }), nil
+}
+
+// UpdateMessageKnowledgeID 仅在已确认新知识没有被引用时允许补偿；提交失败时结果可能不明。
 func (r *messageRepository) UpdateMessageKnowledgeID(
-	ctx context.Context, messageID string, knowledgeID string,
-) error {
-	return r.db.WithContext(ctx).
-		Model(&types.Message{}).
-		Where("id = ?", messageID).
-		Update("knowledge_id", knowledgeID).Error
+	ctx context.Context, tenantID uint64, sessionID, messageID, knowledgeID string,
+) (bool, error) {
+	var discard bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// PostgreSQL 下普通 EXISTS 只能看到语句快照。锁住会话直到提交，确保会话删除
+		// 要么先完成使写回落空，要么在写回提交后才能查询待回收的知识。
+		session := forUpdate(tx.Model(&types.Session{}).
+			Select("id").Where("id = ? AND tenant_id = ?", sessionID, tenantID))
+		result := tx.Model(&types.Message{}).
+			Where("id = ? AND session_id IN (?)", messageID, session).
+			Where("knowledge_id IS NULL OR knowledge_id = ''").
+			Update("knowledge_id", knowledgeID)
+		if result.Error != nil || result.RowsAffected != 0 {
+			return result.Error
+		}
+		unused, err := unreferencedMessageKnowledge(tx, []string{knowledgeID})
+		discard = len(unused) != 0
+		return err
+	})
+	return discard && err == nil, err
 }
 
 // RewriteSandboxCheckpoints retargets copied checkpoints onto the forked

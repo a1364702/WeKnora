@@ -8,7 +8,9 @@ import (
 // Sessions are now knowledge-base-independent and serve as conversation containers.
 // All configuration (knowledge bases, model settings, etc.) comes from custom agent at query time.
 type CreateSessionRequest struct {
-	Kind string `json:"kind,omitempty" enums:",assistant"`
+	// 本人普通网页会话的创建请求 UUID。重试沿用同一值，省略时不提供请求防重。
+	ClientRequestID string `json:"client_request_id,omitempty" format:"uuid"`
+	Kind            string `json:"kind,omitempty" enums:",assistant"`
 	// Title for the session (optional)
 	Title string `json:"title"`
 	// Description for the session (optional)

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import * as vue from 'vue'
 import * as sorting from '../../utils/resourceSorting.ts'
 import { isRequestCanceled } from '../../utils/requestContext'
+import { makeSteerClientId } from '../../utils/steerId'
 import { change, fixture, flush } from '../../test-utils/vueFixture.ts'
 
 function setup(t: TestContext, initialScope = 'all') {
@@ -13,19 +15,23 @@ function setup(t: TestContext, initialScope = 'all') {
   const listOrganizationSharedAgents = t.mock.fn(async (_orgId: string) => ({
     success: true, data: [{ agent: { id: 'shared-agent' } }],
   }))
-  const page = f.component(new URL('./AgentList.vue', import.meta.url), {
-    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({}) },
+  const push = t.mock.fn(async (_to: any) => {})
+  const router = { currentRoute: vue.shallowRef({ query: {} }), push }
+  const createSessions = t.mock.fn(async (_data: any) => ({ data: { id: 'new' } }))
+  const deps = {
+    'vue-router': { useRoute: () => router.currentRoute.value, useRouter: () => router },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
-    'tdesign-vue-next': { MessagePlugin: {} },
-    '@/stores/auth': { useAuthStore: () => ({ hasRole: () => true }) },
+    'tdesign-vue-next': { MessagePlugin: { error() {} } },
+    '@/stores/auth': { useAuthStore: () => ({ hasRole: () => true, workspaceContext: { signal: new AbortController().signal } }) },
     '@/stores/ui': { useUIStore: () => ({}) },
     '@/stores/organization': { useOrganizationStore: () => ({
       sharedAgents: [], async fetchOrganizations() {}, async fetchSharedAgents() {},
     }) },
     '@/stores/chatResources': { useChatResourcesStore: () => ({ fetchAgentsForList }) },
-    '@/stores/settings': { useSettingsStore: () => ({}) },
-    '@/stores/menu': { useMenuStore: () => ({}) },
-    '@/components/sessionMutations': { notifySessionMutation() {} },
+    '@/stores/settings': { useSettingsStore: () => ({ selectAgent() {} }) },
+    '@/stores/menu': { useMenuStore: () => ({ changeIsFirstSession() {} }) },
+    './sessionMutations': { notifySessionMutation() {} },
+    '@/utils/steerId': { makeSteerClientId },
     '@/utils/requestContext': { isRequestCanceled },
     '@/components/settings/useConfirmDelete': { useConfirmDelete: () => ({}) },
     '@/composables/useTenantModelReadiness': { useTenantModelReadiness: () => ({ loaded: vue.ref(true), isReadyForAgent: vue.ref(true) }) },
@@ -33,12 +39,44 @@ function setup(t: TestContext, initialScope = 'all') {
     '@/composables/useResourcePins': { useResourcePins: () => ({ favorites: vue.ref([]), recents: vue.ref([]) }) },
     '@/composables/useAssistantPageContext': { useAssistantPageContext() {} },
     '@/stores/assistant': { useAssistantStore: () => ({ pageAccess: true }) },
-    '@/api/agent': {}, '@/api/chat/index': {}, '@/api/organization': { listOrganizationSharedAgents },
+    '@/api/agent': {}, '@/api/chat/index': { createSessions }, '@/api/organization': { listOrganizationSharedAgents },
     '@/config/contextualGuides': { markContextualGuideDone() {} }, '@/config/settingsRoute': {},
     '@/utils/resourceListSearch': {}, '@/utils/card-list-badge': {}, '@/utils/resourceSorting': sorting,
+  }
+  const page = f.component(new URL('./AgentList.vue', import.meta.url), {
+    ...deps,
+    '@/components/useWebSessionCreate': f.evaluate(readFileSync(new URL('../../components/useWebSessionCreate.ts', import.meta.url), 'utf8'), { vue, ...deps }),
   })
-  return { ...f, ...page, fetchAgentsForList, listOrganizationSharedAgents }
+  return { ...f, ...page, fetchAgentsForList, listOrganizationSharedAgents, createSessions, push }
 }
+
+test('共享智能体只创建普通网页会话，重试复用请求号，切换来源后旧回执不能抢走导航', async t => {
+  const f = setup(t)
+  const use = (source: number) => f.vm.handleUseSharedAgentInChat({ agent: { id: 'shared' }, source_tenant_id: source })
+  f.createSessions.mock.mockImplementationOnce(async () => { throw new Error('timeout') })
+  await use(7)
+  let release!: () => void
+  f.createSessions.mock.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ data: { id: 'old' } })
+  }))
+  const old = use(7)
+  await use(7)
+  await use(8)
+  release()
+  await old
+
+  const requests = f.createSessions.mock.calls.map(call => call.arguments[0])
+  assert.equal(requests.length, 3)
+  assert.deepEqual(Object.keys(requests[0]), ['client_request_id'])
+  assert.ok(requests[0].client_request_id)
+  assert.equal(requests[0].client_request_id, requests[1].client_request_id)
+  assert.notEqual(requests[0].client_request_id, requests[2].client_request_id)
+  assert.equal(f.push.mock.callCount(), 1)
+  const target = f.push.mock.calls[0].arguments[0]
+  assert.equal(target.path, '/platform/chat/new')
+  assert.equal(target.query.source_tenant_id, '8')
+  assert.equal(target.query.agent_id, 'shared')
+})
 
 test('reserved scopes do not request organization agents on mount or selection changes', async t => {
   for (const scope of ['all', 'mine', 'shared', 'favorites', 'recents', '']) {

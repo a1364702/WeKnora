@@ -24,10 +24,13 @@ type MessageSuggestionRepository interface {
 		set *types.MessageSuggestionSet,
 		regenerate bool,
 	) (*types.MessageSuggestionSet, bool, error)
-	Save(ctx context.Context, set *types.MessageSuggestionSet) error
+	// FinishGeneration 仅在当前租约仍持有时更新结果，不得重建已删除或覆盖已被接管的建议。
+	FinishGeneration(ctx context.Context, set *types.MessageSuggestionSet) error
 	CreateEvent(ctx context.Context, event *types.MessageSuggestionEvent) error
-	DeleteByMessageID(ctx context.Context, tenantID uint64, sessionID string, messageID string) error
-	DeleteBySessionID(ctx context.Context, tenantID uint64, sessionID string) error
+	// DeleteByMessageIDs 仅清理指定租户、会话中已删除消息的建议，空列表不操作。
+	DeleteByMessageIDs(ctx context.Context, tenantID uint64, sessionID string, messageIDs []string) error
+	// DeleteBySessionIDs 批量清理同一租户内已删除会话的建议，空列表不操作。
+	DeleteBySessionIDs(ctx context.Context, tenantID uint64, sessionIDs []string) error
 }
 
 type MessageSuggestionService interface {

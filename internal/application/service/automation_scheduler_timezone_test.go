@@ -332,7 +332,7 @@ func TestAutomationExpireLeasesClosesAbandonedMessageWithoutTenantContext(t *tes
 	require.NoError(t, err)
 	f.svc.messages = NewMessageService(
 		repository.NewMessageRepository(f.db), repository.NewSessionRepository(f.db),
-		nil, nil, nil, nil, nil, nil, events,
+		nil, nil, nil, nil, nil, events,
 	)
 	f.svc.streams = streams
 

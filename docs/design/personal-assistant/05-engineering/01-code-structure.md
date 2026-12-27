@@ -13,7 +13,7 @@ flowchart LR
     S --> R[仓储及事务]
     R --> D[会话表]
     S -->|EmitAfterCommit| N[进程内会话信号]
-    N -.生产注册待恢复.-> Q[核权并发布 ResourceChanged]
+    N -->|syncService| Q[核权并发布 ResourceChanged]
     Q --> C1[在线客户端去重]
     C1 -->|查询现状| H
 ```

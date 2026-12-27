@@ -8,7 +8,9 @@ Status: proposed
 
 ## Proposal
 
-按 [P01](../../../../docs/design/personal-assistant/06-roadmap/phases/01-multi-platform-sync.md) 将[提交后信号](../../implemented/architecture/2026-12-24-typed-session-signals.md)接到[账号通知](../../implemented/architecture/2026-12-18-centrifuge-resource-notifications.md)。确认实际所有者、租户成员资格和普通网页可见性后只发引用，另一端[回查列表](../../implemented/architecture/2026-12-17-online-state-refresh.md)。创建写入的[请求防重](2026-12-15-session-create-idempotency.md)与列表去重分别验证。
+按 [P01](../../../../docs/design/personal-assistant/06-roadmap/phases/01-multi-platform-sync.md) 将[提交后信号](../../implemented/architecture/2026-12-24-typed-session-signals.md)接到[账号通知](../../implemented/architecture/2026-12-18-centrifuge-resource-notifications.md)。确认实际所有者、租户成员资格和普通网页可见性后只发引用，另一端[回查列表](../../implemented/architecture/2026-12-17-online-state-refresh.md)。创建写入的[请求防重](../../implemented/feature/2026-12-15-session-create-idempotency.md)与列表去重分别验证。
+
+[统一同步服务](../../implemented/architecture/2026-12-26-shared-sync-service.md)和创建防重已接入会话列表，真实双浏览器验收未完成。
 
 ## Alternatives considered
 

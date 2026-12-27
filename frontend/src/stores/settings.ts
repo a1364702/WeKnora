@@ -120,6 +120,8 @@ export const useSettingsStore = defineStore("settings", {
     _defaultsSnapshot: null as Settings | null,
     // 全局搜索可为下一次新对话显式指定 KB/文件；仅供一次路由跳转使用。
     _pendingNewChatReferences: null as { kbIds: string[]; fileIds: string[] } | null,
+    // 同页点击新对话或从搜索重新发起时，路由和输入都可能不变。仅在内存中区分这两次创建。
+    newChatRevision: 0,
     /** 正在从 session.last_request_state 恢复输入栏，避免 agent 切换 watch 覆盖 KB 选择 */
     _isApplyingSessionState: false,
     // Session-only preference: never written into global settings/localStorage.
@@ -371,6 +373,7 @@ export const useSettingsStore = defineStore("settings", {
 
     // 新对话从空的 @ 引用开始，避免上一个会话的检索范围成为新会话默认值。
     clearChatReferences() {
+      this.newChatRevision++;
       this.settings.selectedKnowledgeBases = [];
       this.settings.selectedFiles = [];
       this.settings.selectedFileKbMap = {};
