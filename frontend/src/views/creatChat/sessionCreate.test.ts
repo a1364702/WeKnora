@@ -46,7 +46,7 @@ async function setup(t: TestContext) {
     '@/utils/desktopProjectDir': {}, '@/utils/questionOrigin': {}, '@/api/agent/index': {},
     '@/hooks/useKnowledgeBaseCreationNavigation': { useKnowledgeBaseCreationNavigation: () => ({}) },
     '@/api/chat/index': f.evaluate(read('../../api/chat/index.ts'), { '../../utils/request': { post } }),
-    './sessionMutations': { notifySessionMutation: notify },
+    '@/components/sessionMutations': { notifySessionMutation: notify },
     '@/i18n': { __esModule: true, default: { global: { t: (key: string) => key, locale: vue.ref('zh') } } },
   }
   const menu = f.evaluate(read('../../stores/menu.ts'), deps).useMenuStore(pinia.createPinia())
@@ -55,7 +55,7 @@ async function setup(t: TestContext) {
   const page = f.component(new URL('./creatChat.vue', import.meta.url), {
     ...deps,
     '@/stores/menu': { useMenuStore: () => menu },
-    '@/components/useWebSessionCreate': f.evaluate(read('../../components/useWebSessionCreate.ts'), deps),
+    '@/composables/useWebSessionCreate': f.evaluate(read('../../composables/useWebSessionCreate.ts'), deps),
   })
   const send = (text = '首问', name = '知识库') => page.vm.createNewSession(text, 'model', [{ type: 'kb', id: 'kb', name }])
   return { ...f, ...page, auth, settings, menu, send, router, push, notify, error, requests, handoff }

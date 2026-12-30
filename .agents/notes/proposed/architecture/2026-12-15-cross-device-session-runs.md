@@ -8,6 +8,8 @@ Status: proposed
 
 ## Proposal
 
+当前网页已单独接入[在线跟随](../../implemented/architecture/2026-12-30-web-remote-turn.md)。以下跨设备持久运行及完整快照恢复仍是提案。
+
 [S08](../../../../docs/design/personal-assistant/06-roadmap/phases/sync/08-messages.md) 和 [S09](../../../../docs/design/personal-assistant/06-roadmap/phases/sync/09-streaming.md) 提议服务端持有运行，观察者通过授权快照恢复消息、片段和工具状态。独立详情 SSE 是候选方案；[公共账号通道](../../implemented/architecture/2026-12-18-centrifuge-resource-notifications.md)的选型不等于详情协议已经落地。
 
 ## Alternatives considered

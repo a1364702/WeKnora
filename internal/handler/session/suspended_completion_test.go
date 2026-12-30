@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
+	sessionv1 "github.com/Tencent/WeKnora/internal/gen/weknora/session/v1"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -13,7 +14,8 @@ import (
 func TestSuspendedRunIsSavedIncompleteAndAnnounced(t *testing.T) {
 	messages := &imageCompletionMessages{}
 	stream := &imageCompletionStream{}
-	h := &Handler{messageService: messages, streamManager: stream}
+	notices := &runNotifications{updates: make(chan event.SessionRunEventData, 2)}
+	h := &Handler{messageService: messages, streamManager: stream, sessionService: notices}
 	bus := event.NewEventBus()
 	message := &types.Message{ID: "m", SessionID: "s", Role: "assistant"}
 	ctx := types.WithExecutionTenant(context.Background(), 1)
@@ -38,8 +40,11 @@ func TestSuspendedRunIsSavedIncompleteAndAnnounced(t *testing.T) {
 
 	h.completeStreamAssistantMessage(ctx, &sseStreamContext{
 		eventBus: bus, streamHandler: streamHandler, assistantMessage: message,
+		session: &types.Session{ID: "s", TenantID: 1}, userMessageID: "u1",
 	}, "the question", "u1")
 
+	require.Len(t, notices.updates, 1)
+	require.Equal(t, sessionv1.SessionRunStatus_SESSION_RUN_STATUS_AWAITING_INPUT, (<-notices.updates).Status)
 	require.NotNil(t, messages.saved)
 	require.False(t, messages.saved.IsCompleted)
 	require.Equal(t, types.MessageRunStateAwaitingInput, messages.saved.RunState)

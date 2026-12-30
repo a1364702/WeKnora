@@ -15,7 +15,7 @@ func TestSignalEmitStopsOnFirstError(t *testing.T) {
 	bus := NewEventBus()
 	events, err := NewEvents(bus)
 	require.NoError(t, err)
-	data := SessionEventData{SessionID: "s", TenantID: 1}
+	data := SessionEventData{SessionScope: SessionScope{SessionID: "s", TenantID: 1}}
 	failure := errors.New("handler failed")
 	var calls []int
 	for i := range 3 {

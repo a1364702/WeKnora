@@ -156,29 +156,37 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 	// Set headers for SSE
 	setSSEHeaders(c)
 
-	// Check if stream is already completed
-	streamCompleted := false
-	for _, evt := range events {
-		if evt.Type == "complete" {
-			streamCompleted = true
-			break
+	// 回放和轮询共用结束规则。普通完成仍发完同批事件，主动停止则立即截断。
+	emitBatch := func(batch []interfaces.StreamEvent) bool {
+		completed := false
+		for _, evt := range batch {
+			stop := evt.Type == types.ResponseType(event.EventStop)
+			if stop {
+				// 与发起端一样，先发出资源链接改写时暂存的正文，再通知页面停止。
+				flushHeldStreamContent(ctx, c, message.RequestID, resourceRewriter)
+				evt.Content = "Generation stopped by user"
+				evt.Done = true
+			}
+
+			emitStreamEvent(ctx, c, evt, message.RequestID, resourceRewriter)
+			if stop || isFinalPersistenceError(evt) {
+				return true
+			}
+			if evt.Type == types.ResponseTypeComplete {
+				completed = true
+			}
 		}
+		if completed {
+			logger.Infof(ctx, "Stream completed, session ID: %s, message ID: %s", sessionID, messageID)
+			sendCompletionEvent(c, message.RequestID)
+		}
+		return completed
 	}
 
 	// Replay existing events, a segment's worth of chunks per frame
 	replay := coalesceReplayEvents(events)
 	logger.Debugf(ctx, "Replaying %d existing events as %d frames", len(events), len(replay))
-	for _, evt := range replay {
-		emitStreamEvent(ctx, c, evt, message.RequestID, resourceRewriter)
-		if isFinalPersistenceError(evt) {
-			return
-		}
-	}
-
-	// If stream is already completed, send final event and return
-	if streamCompleted {
-		logger.Infof(ctx, "Stream already completed, session ID: %s, message ID: %s", sessionID, messageID)
-		sendCompletionEvent(c, message.RequestID)
+	if emitBatch(replay) {
 		return
 	}
 
@@ -207,29 +215,10 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 				return
 			}
 
-			// Send new events
-			streamCompletedNow := false
-			for _, evt := range newEvents {
-				// Check for completion event
-				if evt.Type == "complete" {
-					streamCompletedNow = true
-				}
-
-				emitStreamEvent(ctx, c, evt, message.RequestID, resourceRewriter)
-				if isFinalPersistenceError(evt) {
-					return
-				}
-			}
-
-			// Update offset
-			currentOffset = newOffset
-
-			// If stream completed, send final event and exit
-			if streamCompletedNow {
-				logger.Infof(ctx, "Stream completed, session ID: %s, message ID: %s", sessionID, messageID)
-				sendCompletionEvent(c, message.RequestID)
+			if emitBatch(newEvents) {
 				return
 			}
+			currentOffset = newOffset
 		}
 	}
 }

@@ -239,7 +239,8 @@ import { useRoute, useRouter } from 'vue-router';
 import { getSessionsList, batchDelSessions, deleteAllSessions, getSession } from "@/api/chat/index";
 import { isRequestCanceled, type WorkspaceContext } from '@/utils/requestContext';
 import { resourceVersion } from '@/realtime/version';
-import { useWebSessionList } from './useWebSessionList';
+import { useWebSessionList } from '@/composables/useWebSessionList';
+import { useSessionActivitySync } from '@/composables/useSessionActivitySync';
 import type { Change } from '@/types/change';
 import { sessionTitleConflict, type SessionTitleDraft } from './sessionTitleEdit';
 import { useChatResourcesStore } from '@/stores/chatResources';
@@ -1095,6 +1096,8 @@ const initSessionBuckets = async (
         install: installWebBucket,
         onDeleted: handleSessionDeletion,
     }));
+
+    lifetime.run(useSessionActivitySync)
     await Promise.all([webSessions?.initial, initChannelBuckets(token)]);
     if (token !== bucketRequestToken) return;
     sessionListBooting.value = false;

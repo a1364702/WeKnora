@@ -12,7 +12,7 @@ assert.ok(start > 0 && end > start)
 
 function fixture() {
   const entries = reactive<Record<string, SessionActivity>>({})
-  const sessionActivity = createSessionActivityState(entries, async () => [])
+  const sessionActivity = { entries, ...createSessionActivityState(entries, async () => []) }
   const refs = {
     activitySessionId: ref('session-a'), isReplying: ref(false), isStreaming: ref(false),
     isImRecovering: ref(false), currentAssistantMessageId: ref('reply-a'),
@@ -35,6 +35,19 @@ test('a terminal reply clears the sidebar even while its SSE connection remains 
     f.isStreaming.value = true
     assert.equal(f.entries['session-a'], undefined, 'transport changes cannot restart the turn indicator')
   } finally { f.close() }
+})
+
+test('详情初始化不能抹掉远端通知，接流后再切换为本页接收', t => {
+  const f = fixture()
+  t.after(f.close)
+  f.sessionActivity.update('session-b', true, 'reply-b', true)
+  f.activitySessionId.value = 'session-b'
+  f.currentAssistantMessageId.value = 'reply-b'
+  assert.equal(f.entries['session-b'].detached, true)
+
+  f.isReplying.value = true
+  assert.equal(f.entries['session-b'].detached, false)
+  assert.equal(f.entries['session-b'].messageId, 'reply-b')
 })
 
 test('generation remains active during connection setup and IM recovery', () => {

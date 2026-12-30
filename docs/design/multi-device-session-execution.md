@@ -269,7 +269,7 @@ Agent 执行时，Session 消息流中显示运行卡片：
 
 网页通过 Centrifuge WebSocket `/api/v1/realtime/connect` 建立公共账号连接。登录后可先查会话列表，首次连接和重连触发 `connected` 后再校准。客户端按会话 ID 和版本合并，远端新建会话不打断本端输入。
 
-账号通知用 Protobuf `Event` 的 `Any` 载荷传递 `ResourceChanged`，详情按权限回查。空间与资源关注仍是目标，投递范围及进度见[施工单](personal-assistant/06-roadmap/phases/01-multi-platform-sync.md)。
+账号通知用 Protobuf `Event` 的 `Any` 载荷传递[会话通知](personal-assistant/06-roadmap/phases/sync/02-protocol.md)。创建和更新按 `Invalidation` 中的 `SessionInfoKey` 回查，删除通过 `SessionDeleted` 立即处理。空间与资源关注仍是目标，投递范围及进度见[施工单](personal-assistant/06-roadmap/phases/01-multi-platform-sync.md)。
 
 1C 会话详情仍是提案：打开会话时独立连接 SSE `GET /api/v1/sessions/:id/events`。收到该流的 `ready` 后查 `GET /api/v1/sessions/:id/snapshot`，显示已生成的消息、活跃运行、工具结果和待确认事项。查询期间暂存片段，按消息和段合并，段序号有缺口就重取快照。
 

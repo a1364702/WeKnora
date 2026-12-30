@@ -9,16 +9,31 @@ v1.3 · 2026-12-27 · 网页会话已接入 · [总目录](../../../README.md) �
 | 职责 | 输入与结果 |
 | --- | --- |
 | `auth.go` | 在 `onConnecting` 校验协议、令牌、账号和可选的当前租户。刷新时复查账号与令牌，不等同于逐资源核权。 |
-| `syncService` | 各模块通过强类型回调决定投递范围，复查权限并构造允许外发的 Protobuf 消息。 |
-| `publisher.go` | `Publish(ctx, target, message)` 只将消息封装为 `Event.payload` 后发布到指定频道，不解释业务动作或代替业务鉴权。 |
+| `syncService` | 业务回调核权、确定接收者并裁剪消息，返回 `([]realtime.Delivery, error)`。每条 `Delivery` 包含投递目标 `Target` 和 Protobuf 消息 `Message`。 |
+| [handle.go](../../../../../../internal/realtime/handle.go) | `realtime.Handle` 将业务回调适配为 `Signal.On` 接受的处理函数。核权和整批发布共用一个超时为两秒的上下文。 |
+| [publisher.go](../../../../../../internal/realtime/publisher.go) | `Publisher.Publish(ctx, target, message)` 每次只把一条消息封入 `Event.payload`，发布到指定频道，不代替业务核权。 |
+
+业务回调返回错误时，`Handle` 不发送任何消息，即使回调同时返回了部分结果。单条发布失败时，继续发送后续消息，最后汇总返回错误。上下文取消或超时后停止发送剩余消息。
 
 ## 1A 接入：本人普通网页会话
 
-`registerRealtime` 在 `bindEvents` 之前提供节点、发布器与[统一同步服务](../../../../../../internal/application/service/sync.go)。`registerEvents` 直接用 `Signal.On` 订阅创建、更新和删除。清空消息不是删除会话，不发送会话删除通知。
+`registerRealtime` 在 `bindEvents` 之前提供节点、发布器与[统一同步服务](../../../../../../internal/application/service/sync.go)。`registerEvents` 沿用内部的 `Signal.On`，创建和更新共用一个处理函数，删除按批处理。清空消息不触发会话删除通知。
 
-1. [写入方](../../../../../../internal/application/service/session_events.go)根据归属、种类、来源和保留标记识别普通会话，更新和删除还批量查历史 IM 映射。来源不明或查询失败时不推送，不阻止内部清理。
-2. [会话策略](../../../../../../internal/application/service/sync_session.go)只处理普通网页来源。每个删除批次复查一次实际所有者的租户 Viewer 权限，按会话发送 `ResourceChanged` 到本人租户频道。置顶和活跃时间仅在外发时将版本置零提示回查。
-3. [接入测试](../../../../../../internal/container/sync_test.go)复用生产注册函数和 `bindEvents`。其他业务的全量或增量载荷约束见[同步决策](../../../../../../.agents/notes/implemented/architecture/2026-12-26-shared-sync-service.md)。
+```go
+info := realtime.Handle(s.publisher, s.sessionInfo)
+deleted := realtime.Handle(s.publisher, s.sessionsDeleted)
+runState := realtime.Handle(s.publisher, s.sessionRunStatusUpdate)
+
+s.events.Session.Created.On(info)
+s.events.Session.Updated.On(info)
+s.events.Session.Deleted.On(deleted)
+s.events.Session.RunStatusChanged.On(runState)
+```
+
+1. [写入方](../../../../../../internal/application/service/session_events.go)根据会话记录构造 `SessionScope`（会话 ID、租户、实际所有者和来源）。摘要和运行事件通过 `authorizeSession` 共用这份范围核权。更新、删除和 `NotifyRunStatusChanged` 还会复查历史 IM 映射。来源不明或查询失败时不推送，不阻止内部清理。
+2. [会话策略](../../../../../../internal/application/service/sync_session.go)只保留同一租户、同一所有者的普通网页会话。遇到空会话 ID 或负版本时，若同批还有有效行，记录一次警告并跳过坏行；否则返回错误。对有有效行的批次，只复查一次实际所有者的租户成员资格和 Viewer 权限。无权或查询失败时整批不投递，核权通过后只投递到本人租户频道。
+3. `sessionInfo` 用 `realtime.Invalidate(target, key, version)` 构造失效通知，将 `SessionInfoKey` 封入 `Invalidation.target`。置顶和活跃时间变化仅在外发时将版本置零。`sessionsDeleted` 为每条有效记录生成 `SessionDeleted` 消息，直接构造 `realtime.Delivery{Target: target, Message: message}`，按批返回。
+4. [接入测试](../../../../../../internal/container/sync_test.go)复用生产注册函数和 `bindEvents`。其他业务的全量或增量载荷约束见[同步决策](../../../../../../.agents/notes/implemented/architecture/2026-12-26-shared-sync-service.md)。
 
 ## 共享路由目标（未实施）
 

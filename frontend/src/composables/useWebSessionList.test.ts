@@ -5,33 +5,40 @@ import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as flush } from 'node:timers/promises'
 import { create, toBinary } from '@bufbuild/protobuf'
-import { anyPack } from '@bufbuild/protobuf/wkt'
+import { anyPack, type Any } from '@bufbuild/protobuf/wkt'
 import { CanceledError } from 'axios'
 import * as pinia from 'pinia'
 import * as vue from 'vue'
 import { fixture } from '../test-utils/vueFixture'
-import { ResourceAction, ResourceChangedSchema } from '../gen/weknora/common/v1/resource_pb'
 import { EventSchema } from '../gen/weknora/realtime/v1/event_pb'
+import { SessionDeletedSchema, SessionInfoKeySchema } from '../gen/weknora/session/v1/session_pb'
+import { InvalidationSchema } from '../gen/weknora/sync/v1/invalidation_pb'
 import { realtime } from '../realtime/dispatcher'
 import type { WorkspaceContext } from '../utils/requestContext'
-import type { SessionForGrouping } from './sessionGrouping'
-import { createEmptyBucket, SIDEBAR_BUCKET_PAGE_SIZE } from './sessionSidebarBuckets'
+import type { SessionForGrouping } from '../components/sessionGrouping'
+import { createEmptyBucket, SIDEBAR_BUCKET_PAGE_SIZE } from '../components/sessionSidebarBuckets'
 import { useWebSessionList } from './useWebSessionList'
 
 let eventId = 0
 
-function change(action: ResourceAction, id: string, version: bigint) {
-  const change = create(ResourceChangedSchema, {
-    resourceType: 'session',
-    resource: { id, version },
-    action,
-  })
+function pushEvent(payload: Any) {
   realtime.dispatch(
     toBinary(EventSchema, create(EventSchema, {
       eventId: String(++eventId),
-      payload: anyPack(ResourceChangedSchema, change),
+      payload,
     })),
   )
+}
+
+function pushInvalidation(sessionId: string, version: bigint) {
+  pushEvent(anyPack(InvalidationSchema, create(InvalidationSchema, {
+    target: anyPack(SessionInfoKeySchema, create(SessionInfoKeySchema, { sessionId })),
+    version,
+  })))
+}
+
+function pushDeleted(sessionId: string, version: bigint) {
+  pushEvent(anyPack(SessionDeletedSchema, create(SessionDeletedSchema, { key: { sessionId }, version })))
 }
 
 function setup(t: TestContext, rows: SessionForGrouping[], connected = true) {
@@ -87,6 +94,18 @@ function setup(t: TestContext, rows: SessionForGrouping[], connected = true) {
   }
 }
 
+test('缺少会话 ID 的通知不能触发整表回查或删除', async t => {
+  const f = setup(t, [{ id: 'a', title: '原会话', version: '1' }])
+  await f.view.initial
+  const before = f.pages.length
+  pushInvalidation('', 0n)
+  pushDeleted(' ', 2n)
+  pushEvent(anyPack(SessionDeletedSchema, create(SessionDeletedSchema, { version: 2n })))
+  await flush()
+  assert.equal(f.pages.length, before)
+  assert.deepEqual(f.removed, [])
+})
+
 test('没有实时连接也能读列表，创建回执和前后到达的本机回声只占一行', async t => {
   const rows = [{ id: 'a', title: '原会话', version: '1' }]
   const f = setup(t, rows, false)
@@ -101,15 +120,15 @@ test('没有实时连接也能读列表，创建回执和前后到达的本机�
   realtime.setReady(true)
   await flush()
   const calls = f.pages.length
-  change(ResourceAction.CREATED, 'b', 1n)
+  pushInvalidation('b', 1n)
   await flush()
   assert.equal(f.pages.length, calls)
 
   rows.unshift({ id: 'c', title: '手动标题', version: '9007199254740993' })
-  change(ResourceAction.UPDATED, 'c', 9007199254740993n)
+  pushInvalidation('c', 9007199254740993n)
   await flush()
   await f.view.createdLocally({ id: 'c', version: '1' })
-  change(ResourceAction.UPDATED, 'c', 9007199254740992n)
+  pushInvalidation('c', 9007199254740992n)
   await flush()
   assert.deepEqual(f.bucket.items, rows)
   assert.equal(f.bucket.total, 3)
@@ -123,8 +142,8 @@ test('推送先到且回查在途，同版本创建和改名回执不补读，�
   rows.unshift({ id: 'b', title: '创建', version: '1' })
   rows[1] = { id: 'a', title: '新', version: '2' }
   const release = f.holdNext()
-  change(ResourceAction.CREATED, 'b', 1n)
-  change(ResourceAction.UPDATED, 'a', 2n)
+  pushInvalidation('b', 1n)
+  pushInvalidation('a', 2n)
   await flush()
   const creation = f.view.createdLocally(rows[0])
   const rename = f.view.updatedLocally('a', { title: '新', version: '2' })
@@ -136,7 +155,7 @@ test('推送先到且回查在途，同版本创建和改名回执不补读，�
 
   const finish = f.holdNext()
   rows[1] = { id: 'a', title: '三', version: '3' }
-  change(ResourceAction.UPDATED, 'a', 3n)
+  pushInvalidation('a', 3n)
   await flush()
   rows[1] = { id: 'a', title: '四', version: '4' }
   const newer = f.view.updatedLocally('a', { title: '四', version: '4' })
@@ -179,14 +198,14 @@ test('单删和批删重叠时，先失败的请求不能把另一请求的回�
   f.view.beginDeletion(['a'])
   f.view.beginDeletion(['a', 'b'])
   rows.splice(0)
-  change(ResourceAction.DELETED, 'a', 2n)
+  pushDeleted('a', 2n)
   await f.view.finishDeletion(['a'], [])
   await f.view.createdLocally({ id: 'a', version: '3', title: '迟到的回执' })
   assert.deepEqual(f.removed, [])
   assert.deepEqual(f.pages, [1])
 
   await f.view.finishDeletion(['a', 'b'], ['a', 'b'])
-  change(ResourceAction.DELETED, 'b', 2n)
+  pushDeleted('b', 2n)
   await flush()
   assert.deepEqual(f.removed, ['a', 'b'])
   assert.deepEqual(f.bucket.items, [])
@@ -218,9 +237,9 @@ test('初始化期间删除立即生效，断线不能丢掉删除事实，旧�
   const f = setup(t, rows)
   const release = f.holdNext()
   await flush()
-  change(ResourceAction.DELETED, 'a', -1n)
+  pushDeleted('a', -1n)
   assert.deepEqual(f.removed, [])
-  change(ResourceAction.DELETED, 'a', 2n)
+  pushDeleted('a', 2n)
   assert.deepEqual(f.removed, ['a'])
   realtime.setReady(false)
   assert.equal(f.signals[0].aborted, true)
@@ -241,7 +260,7 @@ test('工作区取消后旧初始化信号失效，推送、批删回执和本�
   f.view.beginDeletion('all')
   f.account.abort()
   assert.equal(f.signals[0].aborted, true)
-  change(ResourceAction.DELETED, 'old', 2n)
+  pushDeleted('old', 2n)
   await f.view.finishDeletion('all', ['old'])
   await f.view.createdLocally({ id: 'old', version: '1' })
   release()
@@ -258,11 +277,11 @@ test('同版本正版本回查在途时，零版本排序提示仍要求补读',
   await f.view.initial
   rows[0] = { id: 'a', version: '2' }
   const release = f.holdNext()
-  change(ResourceAction.UPDATED, 'a', 2n)
+  pushInvalidation('a', 2n)
   await flush()
   const pending = f.view.updatedLocally('a', { version: '2' })
   rows.reverse()
-  change(ResourceAction.UPDATED, 'a', 0n)
+  pushInvalidation('a', 0n)
   release()
   await pending
   assert.deepEqual(f.pages, [1, 1, 1])
@@ -276,8 +295,8 @@ test('初始化期间的分支与更新按列表回查，取消置顶后采用�
   await flush()
 
   rows.unshift({ id: 'branch', parent_session_id: 'a', version: '2', is_pinned: true })
-  change(ResourceAction.CREATED, 'branch', 1n)
-  change(ResourceAction.UPDATED, 'branch', 2n)
+  pushInvalidation('branch', 1n)
+  pushInvalidation('branch', 2n)
   assert.deepEqual(f.pages, [1])
   finish()
   await flush()
@@ -292,8 +311,8 @@ test('初始化期间的分支与更新按列表回查，取消置顶后采用�
     description: '编辑后的描述',
   })
   rows[0] = { id: 'a', version: '2', updated_at: '2026-12-21T13:00:00Z' }
-  change(ResourceAction.UPDATED, 'branch', 3n)
-  change(ResourceAction.UPDATED, 'a', 2n)
+  pushInvalidation('branch', 3n)
+  pushInvalidation('a', 2n)
   await flush()
   assert.deepEqual(f.bucket.items, rows)
   assert.equal(f.bucket.total, 2)
@@ -310,14 +329,14 @@ test('置顶与活跃时间通知合并回查，内容版本相同时也采用�
   rows.reverse()
   rows[0] = { ...rows[0], is_pinned: true }
   rows[1] = { ...rows[1], updated_at: '2026-12-22T12:00:00Z' }
-  change(ResourceAction.UPDATED, 'b', 0n)
-  change(ResourceAction.UPDATED, 'a', 0n)
+  pushInvalidation('b', 0n)
+  pushInvalidation('a', 0n)
   await flush()
   assert.deepEqual(f.pages, [1, 1])
   assert.deepEqual(f.bucket.items, rows)
 
   rows[0] = { ...rows[0], is_pinned: false }
-  change(ResourceAction.UPDATED, 'b', 0n)
+  pushInvalidation('b', 0n)
   await flush()
   assert.deepEqual(f.pages, [1, 1, 1])
   assert.deepEqual(f.bucket.items, rows)
@@ -334,7 +353,7 @@ test('三页中置顶末行，合并跨页删除并拒绝迟到旧页，清空�
   await f.view.loadMore()
 
   rows.unshift({ ...rows.pop()!, is_pinned: true, pinned_at: '2026-12-21' })
-  change(ResourceAction.UPDATED, '61', 0n)
+  pushInvalidation('61', 0n)
   await flush()
   assert.deepEqual(f.bucket.items, rows)
   assert.deepEqual(f.pages, [1, 2, 3, 1, 2, 3])
@@ -344,9 +363,9 @@ test('三页中置顶末行，合并跨页删除并拒绝迟到旧页，清空�
   await flush()
   rows.splice(30, 1)
   rows.splice(29, 1)
-  change(ResourceAction.DELETED, '29', 2n)
-  change(ResourceAction.DELETED, '30', 2n)
-  change(ResourceAction.DELETED, '30', 2n)
+  pushDeleted('29', 2n)
+  pushDeleted('30', 2n)
+  pushDeleted('30', 2n)
   release()
   await stale
   assert.deepEqual(f.removed, ['29', '30'])
@@ -355,10 +374,10 @@ test('三页中置顶末行，合并跨页删除并拒绝迟到旧页，清空�
   assert.equal(f.bucket.total, 59)
   assert.deepEqual(f.pages.slice(6), [1, 1, 2])
 
-  for (const row of rows.splice(0)) change(ResourceAction.DELETED, row.id, 3n)
+  for (const row of rows.splice(0)) pushDeleted(row.id, 3n)
   await flush()
   await f.view.createdLocally({ id: '61', version: '1' })
-  change(ResourceAction.CREATED, '61', 1n)
+  pushInvalidation('61', 1n)
   assert.deepEqual(f.bucket.items, [])
   assert.equal(f.bucket.total, 0)
   assert.equal(f.bucket.page, 1)
@@ -374,7 +393,7 @@ test('续页未返回时移动排序边界，重新拉取后再放行旧响应',
   await flush()
 
   rows.unshift({ ...rows.pop()!, version: '2' })
-  change(ResourceAction.UPDATED, '30', 2n)
+  pushInvalidation('30', 2n)
   await flush()
   assert.equal(f.signals[1].aborted, true)
   assert.deepEqual(f.bucket.items, rows)
@@ -406,7 +425,7 @@ test('重连替换离线前的列表和分页，租户切换后拒绝旧请求',
 
   const finish = f.holdNext()
   rows.unshift({ id: 'old-tenant', version: '1' })
-  change(ResourceAction.CREATED, 'old-tenant', 1n)
+  pushInvalidation('old-tenant', 1n)
   await flush()
   f.account.abort()
   f.lifetime.stop()
@@ -487,7 +506,7 @@ test('改名只提交标题的原值和目标值，取消不发通知，冲突�
     '../../utils/request': { put },
   })
   const mutations = f.evaluate(
-    readFileSync(new URL('./sessionMutations.ts', import.meta.url), 'utf8'),
+    readFileSync(new URL('../components/sessionMutations.ts', import.meta.url), 'utf8'),
     { '@/api/chat': api, '../utils/requestContext': {} },
   )
   const events: any[] = []

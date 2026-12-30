@@ -25,7 +25,9 @@ type suggestionEventRepo struct {
 func (r *suggestionEventRepo) DeleteBySessionIDs(_ context.Context, tenantID uint64, ids []string) error {
 	r.batches++
 	for _, id := range ids {
-		r.deleted = append(r.deleted, event.SessionEventData{TenantID: tenantID, SessionID: id})
+		r.deleted = append(r.deleted, event.SessionEventData{
+			SessionScope: event.SessionScope{TenantID: tenantID, SessionID: id},
+		})
 	}
 	return r.err
 }
@@ -53,7 +55,7 @@ func TestMessageSuggestionSessionEvents(t *testing.T) {
 	require.NoError(t, db.Create(second).Error)
 
 	ctx := testSessionScopeContext(first.TenantID, first.UserID)
-	cleared := event.SessionEventData{TenantID: first.TenantID, SessionID: first.ID}
+	cleared := event.SessionEventData{SessionScope: event.SessionScope{TenantID: first.TenantID, SessionID: first.ID}}
 	events.Session.Created.EmitAfterCommit(ctx, cleared)
 	events.Session.Updated.EmitAfterCommit(ctx, cleared)
 	require.ErrorIs(t, messages.ClearSessionMessages(ctx, first.ID), context.Canceled)
@@ -79,7 +81,7 @@ func TestMessageSuggestionSessionEvents(t *testing.T) {
 	require.NoError(t, sessions.DeleteSession(ctx, second.ID))
 	require.ErrorIs(t, db.First(&types.Session{}, "id = ?", second.ID).Error, gorm.ErrRecordNotFound)
 	require.Equal(t, []event.SessionEventData{
-		{TenantID: second.TenantID, SessionID: second.ID},
+		{SessionScope: event.SessionScope{TenantID: second.TenantID, SessionID: second.ID}},
 	}, repo.deleted)
 }
 
@@ -140,23 +142,25 @@ func TestMessageSuggestionCleanupForCommittedSessions(t *testing.T) {
 	deleted, err := sessions.BatchDeleteSessions(ctx, []string{rows[0].ID, rows[0].ID, rows[2].ID, rows[3].ID})
 	require.NoError(t, err)
 	require.Equal(t, []string{rows[0].ID}, deleted)
-	require.Equal(t, []event.SessionEventData{{TenantID: 1, SessionID: rows[0].ID}}, repo.deleted)
+	require.Equal(t, []event.SessionEventData{
+		{SessionScope: event.SessionScope{TenantID: 1, SessionID: rows[0].ID}},
+	}, repo.deleted)
 	_, err = sessions.DeleteAllSessions(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 2, repo.batches)
 	require.ElementsMatch(t, []event.SessionEventData{
-		{TenantID: 1, SessionID: rows[1].ID},
-		{TenantID: 1, SessionID: rows[4].ID},
+		{SessionScope: event.SessionScope{TenantID: 1, SessionID: rows[1].ID}},
+		{SessionScope: event.SessionScope{TenantID: 1, SessionID: rows[4].ID}},
 	}, repo.deleted[1:])
 }
 
 func TestMessageSuggestionRejectsMixedSessionBatch(t *testing.T) {
 	repo := &suggestionEventRepo{}
 	svc := &messageSuggestionService{repo: repo}
-	first := event.SessionEventData{TenantID: 1, OwnerID: "alice", SessionID: "a"}
+	first := event.SessionEventData{SessionScope: event.SessionScope{TenantID: 1, OwnerID: "alice", SessionID: "a"}}
 	for _, other := range []event.SessionEventData{
-		{TenantID: 2, OwnerID: "alice", SessionID: "b"},
-		{TenantID: 1, OwnerID: "bob", SessionID: "b"},
+		{SessionScope: event.SessionScope{TenantID: 2, OwnerID: "alice", SessionID: "b"}},
+		{SessionScope: event.SessionScope{TenantID: 1, OwnerID: "bob", SessionID: "b"}},
 	} {
 		require.Error(t, svc.clearDeletedSessionSuggestions(t.Context(), []event.SessionEventData{first, other}))
 	}

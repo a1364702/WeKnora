@@ -20,7 +20,7 @@ sequenceDiagram
     S-->>P: Centrifuge 建连结果
     P-->>B: SDK connected，校准列表
     A->>S: 创建 s7
-    S-->>P: ResourceChanged
+    S-->>P: Invalidation，SessionInfoKey 指向 s7
     P-->>B: 立即转发，按需回查列表
     B->>P: 打开 s7
     P->>S: 详情流就绪后取快照

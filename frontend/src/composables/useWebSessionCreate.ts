@@ -6,7 +6,7 @@ import type { createSessions } from '@/api/chat/index'
 import { useAuthStore } from '@/stores/auth'
 import { isRequestCanceled } from '@/utils/requestContext'
 import { makeSteerClientId } from '@/utils/steerId'
-import { notifySessionMutation } from './sessionMutations'
+import { notifySessionMutation } from '@/components/sessionMutations'
 
 /** 每个普通网页创建入口只保留当前意图。比较值和文件引用仅用于页内重试，不写入存储。 */
 export function useWebSessionCreate() {

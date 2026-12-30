@@ -30,7 +30,7 @@ function setup(t: TestContext, initialScope = 'all') {
     '@/stores/chatResources': { useChatResourcesStore: () => ({ fetchAgentsForList }) },
     '@/stores/settings': { useSettingsStore: () => ({ selectAgent() {} }) },
     '@/stores/menu': { useMenuStore: () => ({ changeIsFirstSession() {} }) },
-    './sessionMutations': { notifySessionMutation() {} },
+    '@/components/sessionMutations': { notifySessionMutation() {} },
     '@/utils/steerId': { makeSteerClientId },
     '@/utils/requestContext': { isRequestCanceled },
     '@/components/settings/useConfirmDelete': { useConfirmDelete: () => ({}) },
@@ -45,7 +45,7 @@ function setup(t: TestContext, initialScope = 'all') {
   }
   const page = f.component(new URL('./AgentList.vue', import.meta.url), {
     ...deps,
-    '@/components/useWebSessionCreate': f.evaluate(readFileSync(new URL('../../components/useWebSessionCreate.ts', import.meta.url), 'utf8'), { vue, ...deps }),
+    '@/composables/useWebSessionCreate': f.evaluate(readFileSync(new URL('../../composables/useWebSessionCreate.ts', import.meta.url), 'utf8'), { vue, ...deps }),
   })
   return { ...f, ...page, fetchAgentsForList, listOrganizationSharedAgents, createSessions, push }
 }

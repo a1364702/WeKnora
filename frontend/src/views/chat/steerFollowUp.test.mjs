@@ -35,9 +35,11 @@ test('resume and stop address the persisted assistant id, not a fork id', () => 
   const hook = source.slice(start, end)
 
   assert.match(hook, /persistedAssistantId\(lastMessage\)/)
-  assert.match(hook, /currentAssistantMessageId\.value = resumeId/)
-  assert.match(hook, /query: resumeId/)
-  assert.doesNotMatch(hook, /query: lastMessage\.id/)
+  assert.match(hook, /resumeAssistant\(session_id\.value, resumeId,/)
+  const resume = source.slice(source.indexOf('async function resumeAssistant('), source.indexOf('const showGlobalTypingIndicator = '))
+  assert.match(resume, /currentAssistantMessageId\.value = resumeId/)
+  assert.match(resume, /query: resumeId/)
+  assert.doesNotMatch(resume, /query: lastMessage\.id/)
 
   // An injected user row can be the last entry in the list. Keying the resume
   // off the tail row would then skip continue-stream and the still-running

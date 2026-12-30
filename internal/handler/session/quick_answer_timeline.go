@@ -38,17 +38,21 @@ type quickAnswerTimelineRecorder struct {
 // for the lifetime of one fast-answer turn. Agent mode is excluded on purpose:
 // its own steps are written by the agent stream handler, which overwrites
 // AgentSteps wholesale.
-func registerQuickAnswerTimelineRecorder(bus *event.EventBus, msg *types.Message) {
-	if bus == nil || msg == nil {
-		return
-	}
+func registerQuickAnswerTimelineRecorder(stream *sseStreamContext) {
 	rec := &quickAnswerTimelineRecorder{
-		msg:       msg,
+		msg:       stream.assistantMessage,
 		pending:   make(map[string]map[string]any),
 		startedAt: make(map[string]time.Time),
 	}
-	bus.On(event.EventAgentToolCall, rec.onToolCall)
-	bus.On(event.EventAgentToolResult, rec.onToolResult)
+	stream.eventBus.On(event.EventAgentToolCall, rec.onToolCall)
+	stream.eventBus.On(event.EventAgentToolResult, func(ctx context.Context, evt event.Event) error {
+		stream.endMu.Lock()
+		defer stream.endMu.Unlock()
+		if stream.endStatus != 0 {
+			return nil
+		}
+		return rec.onToolResult(ctx, evt)
+	})
 }
 
 func (r *quickAnswerTimelineRecorder) onToolCall(_ context.Context, evt event.Event) error {

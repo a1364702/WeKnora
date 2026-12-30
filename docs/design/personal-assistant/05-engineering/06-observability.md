@@ -8,7 +8,8 @@ v1.0 · L2 目标设计 · [总目录](../README.md) · [可靠性](05-reliabili
 flowchart LR
     Q[请求] --> W[事务提交]
     W --> E[进程内会话信号]
-    E -->|syncService| D[核权后推送资源变化]
+    E -->|realtime.Handle| S[syncService 核权并返回 Delivery]
+    S --> D[发布会话失效通知]
     D --> F[重查会话列表]
     C[账号连接成功] --> F
     F --> A[本端合并]

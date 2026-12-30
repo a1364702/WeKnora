@@ -78,6 +78,8 @@ type SessionService interface {
 	) (*types.RetrievalResult, error)
 	// AgentQA performs agent-based question answering with conversation history and streaming support.
 	AgentQA(ctx context.Context, req *types.QARequest, eventBus *event.EventBus) error
+	// NotifyRunStatusChanged 在本轮状态已确认后通知订阅者，归属取自服务端会话记录。
+	NotifyRunStatusChanged(ctx context.Context, session *types.Session, data event.SessionRunEventData)
 }
 
 // SessionRepository defines the session repository interface

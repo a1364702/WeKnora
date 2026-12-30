@@ -31,7 +31,7 @@ flowchart LR
 
 ## 从修改说明到生成产物
 
-接口提案以 `/api/v1` 为前缀。`GET/POST /projects` 管理列表与创建，`GET/PATCH/DELETE /projects/:id` 负责详情、条件修改和移除。归档通过条件修改完成。项目创建、修改、归档提交后分别发内部事件 `project.created`、`project.updated`、`project.archived`。调整会话默认项目成功后另发内部事件 `session.updated`。在线端拟通过账号 WebSocket 接收 `ResourceChanged`，项目页只在本地监听。
+接口提案以 `/api/v1` 为前缀。`GET/POST /projects` 管理列表与创建，`GET/PATCH/DELETE /projects/:id` 负责详情、条件修改和移除。归档通过条件修改完成。项目创建、修改、归档提交后分别发内部事件 `project.created`、`project.updated`、`project.archived`。调整会话默认项目成功后另发内部事件 `session.updated`。在线端拟通过账号 WebSocket 接收 `Invalidation`，项目页在本地按[项目 Key](../06-roadmap/phases/sync/02-protocol.md)监听。
 
 ```mermaid
 sequenceDiagram

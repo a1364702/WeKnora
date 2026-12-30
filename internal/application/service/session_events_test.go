@@ -7,6 +7,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/event"
+	sessionv1 "github.com/Tencent/WeKnora/internal/gen/weknora/session/v1"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
@@ -98,7 +99,10 @@ func TestSessionEventsPublishAfterSuccessfulWrites(t *testing.T) {
 	session, err := svc.CreateSession(ctx, &types.Session{TenantID: 1, UserID: "alice", Title: "Old title", Description: "Unchanged"})
 	require.NoError(t, err)
 	data := event.SessionEventData{
-		SessionID: session.ID, TenantID: session.TenantID, OwnerID: "alice", Version: 1, Source: types.AuthSourceWeb,
+		SessionScope: event.SessionScope{
+			SessionID: session.ID, TenantID: session.TenantID, OwnerID: "alice", Source: types.AuthSourceWeb,
+		},
+		Version: 1,
 	}
 	require.Len(t, received, 1)
 	require.Equal(t, event.EventType("session.created"), received[0].Type)
@@ -165,8 +169,34 @@ func TestSessionEventWebScope(t *testing.T) {
 		row.ID, row.UserID, row.TenantID = name, "alice", 1
 		data := sessionEventData(&row)
 		require.NotEqual(t, types.SessionSourceWeb, data.Source, name)
-		require.NoError(t, (&syncService{}).onSessionCreated(t.Context(), data), name)
+		deliveries, err := (&syncService{}).sessionInfo(t.Context(), data)
+		require.NoError(t, err, name)
+		require.Empty(t, deliveries, name)
 	}
+}
+
+func TestSessionEventRunStatus(t *testing.T) {
+	svc := syncService{members: &collaborationMembers{active: true}}
+	data := event.SessionRunEventData{
+		SessionScope: event.SessionScope{
+			SessionID: "s", TenantID: 1, OwnerID: "alice", Source: types.AuthSourceWeb,
+		},
+		AssistantMessageID: "assistant",
+		Revision:           1,
+	}
+
+	for _, status := range []sessionv1.SessionRunStatus{sessionv1.SessionRunStatus_SESSION_RUN_STATUS_UNSPECIFIED, -1} {
+		data.Status = status
+		deliveries, err := svc.sessionRunStatusUpdate(t.Context(), data)
+		require.Error(t, err)
+		require.Empty(t, deliveries)
+	}
+
+	data.Status = sessionv1.SessionRunStatus_SESSION_RUN_STATUS_AWAITING_INPUT
+	deliveries, err := svc.sessionRunStatusUpdate(t.Context(), data)
+	require.NoError(t, err)
+	require.Len(t, deliveries, 1)
+	require.Equal(t, data.Status, deliveries[0].Message.(*sessionv1.SessionRunState).Status)
 }
 
 func TestSessionEventDeletedWithUnverifiedOrigin(t *testing.T) {

@@ -89,8 +89,10 @@ function setup(t: TestContext, mode: 'ordinary' | 'quick-timeline' | 'agent') {
   const loading = vue.ref(true), isReplying = vue.ref(true)
   const currentAssistantMessageId = vue.ref('assistant'), fullContent = vue.ref('')
   const replies: string[] = [], turns: unknown[] = [], errors: string[] = []
+  const onGenerationStopped = t.mock.fn()
   const handler = useChatStreamHandler({
     messagesList, loading, isReplying, currentAssistantMessageId, fullContent,
+    onGenerationStopped,
     isAgentStreamSession: () => mode === 'agent', scrollToBottom() {},
     onReplyComplete: content => replies.push(content), onTurnComplete: message => turns.push(message),
     onError: error => errors.push(error),
@@ -116,6 +118,9 @@ function setup(t: TestContext, mode: 'ordinary' | 'quick-timeline' | 'agent') {
   }
   return {
     message, messagesList, loading, isReplying, currentAssistantMessageId, replies, turns, errors, img, requests, answer, send, revealed,
+    mergeRemoteTurn: handler.mergeRemoteTurn,
+    markInFlightAssistantStopped: handler.markInFlightAssistantStopped,
+    onGenerationStopped, fullContent,
     persist: () => { persisted = true },
     render: () => hydrateProtectedFileImages(root, access()),
     flush: async () => {
@@ -124,6 +129,75 @@ function setup(t: TestContext, mode: 'ordinary' | 'quick-timeline' | 'agent') {
       await new Promise(resolve => setImmediate(resolve))
     },
   }
+}
+
+test('远端补齐问题和占位后，续流从头回放只显示一次正文', async t => {
+  const h = setup(t, 'agent')
+  h.messagesList.splice(0)
+  const question = { id: 'user', request_id: 'request', role: 'user', content: '问题', is_completed: true }
+  const reply = { id: 'assistant', request_id: 'request', role: 'assistant', content: '已', is_completed: false }
+  h.mergeRemoteTurn([question, reply])
+  h.mergeRemoteTurn([question, reply])
+  assert.deepEqual(h.messagesList.map(row => row.id), ['user', 'assistant'])
+
+  h.send('agent_query')
+  h.send('answer', '已', false, { event_id: 'answer' })
+  await vue.nextTick()
+  assert.equal(h.messagesList[1].agentEventStream[0].content, '已')
+  h.send('answer', '收到', false, { event_id: 'answer' })
+  h.send('complete')
+  assert.equal(h.messagesList[1].agentEventStream[0].content, '已收到')
+  assert.equal(h.messagesList[1].is_completed, true)
+  assert.equal(h.messagesList.length, 2)
+})
+
+test('已完成的远端快照能更新同 ID 的未完成助手，保留消息位置', t => {
+  const h = setup(t, 'ordinary')
+  h.mergeRemoteTurn([{ id: 'assistant', role: 'assistant', content: '最终结果', is_completed: true }])
+  assert.equal(h.messagesList.length, 1)
+  assert.equal(h.message.content, '最终结果')
+  assert.equal(h.message.is_completed, true)
+})
+
+test('观察端回放中收到停止帧，保留已收到的回答并结束当前片段', t => {
+  const h = setup(t, 'agent')
+  h.messagesList.splice(0)
+  h.mergeRemoteTurn([{ id: 'assistant', role: 'assistant', request_id: 'request', is_completed: false }])
+  h.send('agent_query')
+  h.send('answer', '已收到', false, { event_id: 'answer' })
+  h.send('stop', '', true)
+
+  const [reply] = h.messagesList
+  assert.equal(reply.content, '已收到')
+  assert.equal(reply.agentEventStream[0].content, '已收到')
+  assert.equal(reply.agentEventStream[0].done, true)
+  assert.equal(reply.agentEventStream[1].type, 'stop')
+  assert.equal(reply.is_completed, true)
+  assert.equal(h.isReplying.value, false)
+  assert.equal(h.currentAssistantMessageId.value, '')
+  assert.equal(h.onGenerationStopped.mock.callCount(), 1)
+  assert.deepEqual(h.turns, [])
+})
+
+for (const remote of [false, true]) {
+  test(`插入追问后${remote ? '远端' : '本地'}停止，只在最后一段标记停止`, t => {
+    const h = setup(t, 'agent')
+    h.send('agent_query')
+    h.send('answer', '前段', false, { event_id: 'first' })
+    h.send('user_message_injected', '', false, { steer_id: 'steer', content: '追问' })
+    h.send('thinking', '后段', false, { event_id: 'second' })
+    if (remote) h.send('stop', 'Generation stopped by user', true)
+    else h.markInFlightAssistantStopped('assistant')
+
+    const [first, , last] = h.messagesList
+    assert.equal(first.content, '前段')
+    assert.equal(first.agentEventStream.length, 1)
+    assert.equal(last.is_completed, true)
+    assert.equal(last.agentEventStream[0].content, '后段')
+    assert.equal(last.agentEventStream[0].thinking, false)
+    assert.equal(last.agentEventStream[1].type, 'stop')
+    assert.equal(last.agentEventStream.length, 2)
+  })
 }
 
 test('a continuation created during replay renders each answer chunk before completion', async t => {
@@ -150,6 +224,22 @@ test('a continuation created during replay renders each answer chunk before comp
 })
 
 for (const mode of ['ordinary', 'quick-timeline', 'agent'] as const) {
+  test(`${mode}：发起端收到远端停止，保留正文并清理输入状态，不触发正常完成回调`, t => {
+    const h = setup(t, mode)
+    h.send('answer', '已有正文', false, { event_id: 'answer' })
+    h.send('stop', 'Generation stopped by user', true)
+
+    assert.equal(h.message.content, '已有正文')
+    assert.equal(h.message.is_completed, true)
+    assert.equal(h.loading.value, false)
+    assert.equal(h.isReplying.value, false)
+    assert.equal(h.fullContent.value, '')
+    assert.equal(h.currentAssistantMessageId.value, '')
+    assert.equal(h.onGenerationStopped.mock.callCount(), 1)
+    assert.deepEqual(h.replies, [])
+    assert.deepEqual(h.turns, [])
+  })
+
   test(`${mode}: answer.done → persistence → complete retries the image exactly once`, async t => {
     const h = setup(t, mode)
     h.send('answer', h.answer, false, { event_id: 'answer' })

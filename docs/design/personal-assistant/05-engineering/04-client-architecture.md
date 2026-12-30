@@ -28,8 +28,8 @@ flowchart TB
 
 ## 现有 Vue 接入顺序
 
-1. `useWebSessionList` 用 `useResourceSync` 注册本地监听，登录后即可查列表。首次连接和重连收到 `connected` 后重查已加载页，校准排序和总数，再处理初始化期间收到的变化。
-2. `dispatcher.ts` 解码 Protobuf `Event`，按 `event_id` 去重，解包 `Any` 并分发 `ResourceChanged`。侧栏收到较新或无版本的变化时回查；远端创建不触发跳转。服务端接入见 [S04](../06-roadmap/phases/sync/04-server.md)。
+1. `useWebSessionList` 用 `useInvalidation` 监听 `SessionInfoKey`，登录后即可查列表。首次连接和重连收到 `connected` 后重查已加载页，校准排序和总数，再处理初始化期间收到的回查提示。
+2. `dispatcher.ts` 解码 Protobuf `Event`，按 `event_id` 去重，解包 `Any` 并按消息全名分发。侧栏按 `Invalidation` 的版本决定是否回查，远端创建不触发跳转。列表直接监听 `SessionDeleted`，立即登记有效删除。服务端接入见 [S04](../06-roadmap/phases/sync/04-server.md)。
 3. `frontend/src/api/chat/streame.ts` 继续处理单轮 SSE。后续联网桌面代理需支持账号 WebSocket 升级和单轮 SSE 逐段转发；独立 Lite 与联网模式分开存储。
 
 后续目标：回到前台和定期校准时重查当前视图，点击通知时重取详情。1C 只拼接同一消息、同一段的连续片段，跳号时重取快照。

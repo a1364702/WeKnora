@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package weknora.sync.v1;
+
+import "google/protobuf/any.proto";
+
+option go_package = "github.com/Tencent/WeKnora/internal/gen/weknora/sync/v1;syncv1";
+
+// 提醒接收端按当前权限重新读取数据。各业务用独立的 Key 描述可单独刷新的范围。
+message Invalidation {
+  // 必填，封装业务 Key。按完整消息名匹配，未知类型不触发回查。
+  google.protobuf.Any target = 1;
+  // 仅在同一访问范围、同一 Key 下比较。0 表示直接回查，负数无效。
+  int64 version = 2;
+}

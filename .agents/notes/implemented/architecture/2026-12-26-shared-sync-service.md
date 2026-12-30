@@ -10,7 +10,7 @@ Status: implemented
 
 一个 [syncService](../../../../internal/application/service/sync.go) 通过既有 `registerEvents` 接入。首个模块是[网页会话列表](../../proposed/feature/2026-12-15-web-session-discovery.md)。初版经 `RegisterResourceObserver` 复用成员复查和资源投递，注册及发布方式现由[强类型订阅与通用转发](2026-12-27-typed-sync-and-generic-publish.md)替代。单一服务和[业务信号](2026-12-24-typed-session-signals.md)不引入网络对象的约束不变。
 
-后续确需全量或增量时，在同一服务注册对应强类型回调，按接收者授权裁剪成专用 Protobuf 消息，再用现有 `Publisher.Publish`。不能直接序列化内部事件，也不能假定该方法会替调用方核权。本次没有新增此类消息协议或接收端。
+后续确需全量或增量时，在同一服务注册对应强类型回调，按接收者授权裁剪成专用 Protobuf 消息。回调交给[统一投递入口](2026-12-28-realtime-handle.md)执行。不能直接序列化内部事件，也不能假定发布器会替调用方核权。本次没有新增此类消息协议或接收端。
 
 ## Alternatives considered
 

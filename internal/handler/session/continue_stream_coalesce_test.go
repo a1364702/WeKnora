@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tencent/WeKnora/internal/event"
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -211,4 +213,78 @@ func TestContinueStream_ReplayHoldbackSurvivesToThePollLoop(t *testing.T) {
 	assert.Contains(t, body, `![fig](https://cdn.example.com/signed.png) shows the flow.`)
 	assert.Less(t, strings.LastIndex(body, `"response_type":"answer"`),
 		strings.Index(body, `"response_type":"complete"`))
+}
+
+func TestContinueStream_StopEndsReplayAndPolling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	events := []interfaces.StreamEvent{
+		chunk("answer-1", types.ResponseTypeAnswer, "Before stop ![fig](resource://xifDo7"),
+		{
+			ID: "stop-1", Type: types.ResponseType(event.EventStop), Done: true,
+			Data: map[string]interface{}{"reason": "user_requested"},
+		},
+		chunk("answer-1", types.ResponseTypeAnswer, "after stop"),
+		{ID: "complete-1", Type: types.ResponseTypeComplete, Done: true},
+	}
+
+	for _, tt := range []struct {
+		// name 标明停止事件在哪次读取中出现。
+		name string
+		// visible 是首次回放能读到的事件数。
+		visible int
+		// total 限定事件总数，取 2 时停止后没有后续帧。
+		total int
+		// reads 是收到停止事件为止的读取次数。
+		reads int
+	}{
+		{"replay", 2, 2, 1},
+		{"replay with trailing frames", len(events), len(events), 1},
+		{"poll", 1, 2, 2},
+		{"poll with trailing frames", 1, len(events), 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stream := &growingStreamManager{
+				stubStreamManager: stubStreamManager{events: events[:tt.total]},
+				visible:           tt.visible,
+			}
+			h := &Handler{
+				sessionService: &stubSessionService{},
+				messageService: &stubMessageServiceForStream{},
+				streamManager:  stream,
+				fileService:    &stubResourceFileService{},
+			}
+			r := gin.New()
+			r.GET("/sessions/continue-stream/:session_id", h.ContinueStream)
+			recorder := httptest.NewRecorder()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			r.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet,
+				"/sessions/continue-stream/sess1?message_id=msg1&resource_urls=public", nil))
+
+			require.NoError(t, ctx.Err())
+			require.Equal(t, http.StatusOK, recorder.Code)
+			assert.Equal(t, tt.reads, stream.reads)
+
+			var frames []types.StreamResponse
+			for line := range strings.SplitSeq(recorder.Body.String(), "\n") {
+				if data, ok := strings.CutPrefix(line, "data:"); ok {
+					var frame types.StreamResponse
+					require.NoError(t, json.Unmarshal([]byte(data), &frame))
+					frames = append(frames, frame)
+				}
+			}
+
+			require.Len(t, frames, 3)
+			assert.Equal(t, types.ResponseTypeAnswer, frames[0].ResponseType)
+			assert.Equal(t, "Before stop ", frames[0].Content)
+			assert.Equal(t, types.ResponseTypeAnswer, frames[1].ResponseType)
+			assert.Equal(t, "![fig](resource://xifDo7", frames[1].Content)
+			assert.Equal(t, "answer-1", frames[1].Data["event_id"])
+			assert.Equal(t, types.ResponseType(event.EventStop), frames[2].ResponseType)
+			assert.Equal(t, "req-1", frames[2].ID)
+			assert.Equal(t, "Generation stopped by user", frames[2].Content)
+			assert.True(t, frames[2].Done)
+			assert.Equal(t, "user_requested", frames[2].Data["reason"])
+		})
+	}
 }

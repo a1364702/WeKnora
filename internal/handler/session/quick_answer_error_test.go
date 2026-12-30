@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
+	sessionv1 "github.com/Tencent/WeKnora/internal/gen/weknora/session/v1"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +28,7 @@ func newQuickAnswerFailureHarness(
 		assistantMessage: msg,
 		releaseTurn:      func() { released = true },
 	}
-	h.registerQuickAnswerFailureHandler(streamCtx, new(bool), 1)
+	h.registerQuickAnswerFailureHandler(streamCtx, 1)
 	return streamCtx, messages, stream, &released
 }
 
@@ -93,8 +94,8 @@ func TestQuickAnswerFailureAfterCompletionIsIgnored(t *testing.T) {
 	h.setupStreamHandler(ctx, "s", "m", "req", 1, time.Now(), msg, bus)
 	streamCtx := &sseStreamContext{eventBus: bus, assistantMessage: msg}
 
-	handled := true
-	h.registerQuickAnswerFailureHandler(streamCtx, &handled, 1)
+	streamCtx.endStatus = sessionv1.SessionRunStatus_SESSION_RUN_STATUS_COMPLETED
+	h.registerQuickAnswerFailureHandler(streamCtx, 1)
 
 	require.NoError(t, bus.Emit(ctx, event.Event{
 		Type: event.EventError,

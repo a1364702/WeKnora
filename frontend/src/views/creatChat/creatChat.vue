@@ -76,7 +76,7 @@ import InputField from '@/components/Input-field.vue';
 import type { AttachmentFile } from '@/components/AttachmentUpload.vue';
 import type { MentionRequestItem } from '@/types/mention';
 import { createSessions } from "@/api/chat/index";
-import { useWebSessionCreate } from '@/components/useWebSessionCreate';
+import { useWebSessionCreate } from '@/composables/useWebSessionCreate';
 import { isRequestCanceled } from '@/utils/requestContext';
 import { pickHostProjectDir } from '@/utils/desktopProjectDir';
 import { projectDirBasename, shouldRenderHostProjectSettings, withOptionalProjectDir } from '@/utils/hostWorkspace';

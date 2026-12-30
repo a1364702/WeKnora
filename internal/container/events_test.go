@@ -43,7 +43,7 @@ func TestContainerBindsEventSubscribersOnce(t *testing.T) {
 	require.NoError(t, c.bindEvents())
 	batch := event.MessageDeletedData{TenantID: 1, SessionID: "s", MessageIDs: []string{"m"}}
 	require.NoError(t, c.Invoke(func(events *event.Events) {
-		data := event.SessionEventData{TenantID: 1, SessionID: "s"}
+		data := event.SessionEventData{SessionScope: event.SessionScope{TenantID: 1, SessionID: "s"}}
 		events.Session.MessageCleared.EmitAfterCommit(t.Context(), batch)
 		events.Session.Deleted.EmitAfterCommit(t.Context(), []event.SessionEventData{data})
 	}))

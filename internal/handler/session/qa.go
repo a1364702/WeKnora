@@ -19,6 +19,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/event"
+	sessionv1 "github.com/Tencent/WeKnora/internal/gen/weknora/session/v1"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/api"
@@ -781,7 +782,12 @@ type sseStreamContext struct {
 	// final answer event, so completeQuickAnswerTurn can report it on the
 	// complete event and persist it with the message (issue #3865). Nil for
 	// turns that never received usage (stop, failure, usage-less providers).
-	turnUsage *types.TokenUsage
+	turnUsage     *types.TokenUsage
+	session       *types.Session             // 本轮回答所属会话，用于运行状态通知。
+	userMessageID string                     // 停止和异常时也要能定位原问题，不能依赖收尾时的索引参数。
+	endMu         sync.Mutex                 // 串行化快答正文写入与本轮收尾权的领取，不覆盖数据库或网络调用。
+	endStatus     sessionv1.SessionRunStatus // 零值表示尚未收尾；重复停止和迟到的完成不能覆盖首个终态。
+	checkStop     func() bool                // 与后台轮询共用游标，收尾前检查尚未消费的停止标记。
 }
 
 // setupSSEStream sets up the SSE streaming context
@@ -843,6 +849,8 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 		asyncCtx:         asyncCtx,
 		cancel:           cancel,
 		assistantMessage: reqCtx.assistantMessage,
+		session:          reqCtx.session,
+		userMessageID:    reqCtx.userMessageID,
 	}
 
 	// Mid-run steering: only ReAct agent turns (qaModeAgent) have an engine
@@ -891,20 +899,6 @@ func (h *Handler) setupSSEStream(reqCtx *qaRequestContext, generateTitle bool, m
 	if reqCtx.resume != nil {
 		h.writeRunResumedEvent(reqCtx.ctx, reqCtx.sessionID, reqCtx.assistantMessage.ID, reqCtx.resume.Prompt.ID)
 	}
-
-	// Setup stop event handler
-	h.setupStopEventHandler(eventBus, reqCtx.sessionID, reqCtx.session.TenantID, reqCtx.assistantMessage, cancel)
-
-	// Watch for stop events independently of the client SSE connection so a
-	// user-requested stop reliably cancels generation even when the client
-	// has already disconnected (e.g. API-Key callers that close the stream
-	// before POSTing /stop). The watcher self-terminates on a terminal stream
-	// event, so its lifetime is decoupled from when the QA service call
-	// returns (KnowledgeQA returns immediately while streaming continues in a
-	// background goroutine, whereas AgentQA blocks until done). Use a
-	// connection-independent context derived from baseCtx so it survives the
-	// client disconnect.
-	h.startStopWatcher(logger.CloneContext(baseCtx), reqCtx.sessionID, reqCtx.assistantMessage.ID, eventBus)
 
 	// Setup stream handler
 	streamCtx.streamHandler = h.setupStreamHandler(asyncCtx, reqCtx.sessionID, reqCtx.assistantMessage.ID,
@@ -1521,7 +1515,7 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		// Persist the pipeline's retrieval/attachment stages so a reloaded
 		// conversation redraws the timeline it showed while streaming, including
 		// turns that searched and cited nothing.
-		registerQuickAnswerTimelineRecorder(streamCtx.eventBus, streamCtx.assistantMessage)
+		registerQuickAnswerTimelineRecorder(streamCtx)
 
 		// Persist reasoning_content into agent_steps so historical reload can
 		// reconstruct the thinking card (same shape as Agent-mode steps).
@@ -1532,11 +1526,15 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 			if !ok || data.Content == "" {
 				return nil
 			}
-			appendQuickAnswerReasoning(streamCtx.assistantMessage, data.Content)
+			streamCtx.endMu.Lock()
+			defer streamCtx.endMu.Unlock()
+			if streamCtx.endStatus == 0 {
+				appendQuickAnswerReasoning(streamCtx.assistantMessage, data.Content)
+			}
 			return nil
 		})
 
-		completionHandled := h.registerQuickAnswerCompletionHandler(
+		h.registerQuickAnswerCompletionHandler(
 			streamCtx, sessionID, reqCtx.query, reqCtx.userMessageID, reqCtx.session.TenantID,
 		)
 
@@ -1544,15 +1542,22 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		// so the turn would otherwise end with an empty, incomplete assistant
 		// row: the live UI shows the error event, but a refresh renders a blank
 		// bubble and the SSE stream never closes (issue #4145).
-		h.registerQuickAnswerFailureHandler(streamCtx, completionHandled, reqCtx.session.TenantID)
+		h.registerQuickAnswerFailureHandler(streamCtx, reqCtx.session.TenantID)
 	}
+
+	// 先准备所有收尾回调再通知开始。停止标记保存在流里，观察器从头读取，不依赖发起页在线。
+	h.setupStopEventHandler(streamCtx, mode)
+	h.notifyRunState(ctx, streamCtx, sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING)
+	streamCtx.checkStop = h.startStopWatcher(streamCtx.asyncCtx, sessionID, reqCtx.assistantMessage.ID, streamCtx.eventBus)
 
 	// Execute QA asynchronously
 	asyncDone := make(chan struct{})
 	go func() {
 		defer close(asyncDone)
+		var serviceErr error
 		defer func() {
 			if r := recover(); r != nil {
+				serviceErr = fmt.Errorf("QA panic: %v", r)
 				if streamCtx.releaseTurn != nil {
 					streamCtx.releaseTurn()
 				}
@@ -1576,44 +1581,11 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 						return // The new owner controls persistence and the live-run marker.
 					}
 				}
-				// Use WithoutCancel so a user-triggered stop (which cancels
-				// asyncCtx) doesn't also cancel the GORM UPDATE that persists
-				// AgentSteps/Content. Without this, cancelled-ctx makes
-				// GORM skip the write and the agent's intermediate steps
-				// (thinking / tool_call history) are lost on page refresh.
 				updateCtx := context.WithValue(
-					context.WithoutCancel(streamCtx.asyncCtx),
-					types.TenantIDContextKey, reqCtx.session.TenantID,
+					context.WithoutCancel(streamCtx.asyncCtx), types.TenantIDContextKey, reqCtx.session.TenantID,
 				)
+				h.finishAgentTurn(updateCtx, reqCtx, streamCtx, serviceErr)
 
-				// Claim any follow-up before completing this row. liveAgentRun
-				// treats a completed assistant as idle and would ClearLiveRun
-				// the old marker — exactly the new_run window. The follow-up
-				// SetLiveRun's first; this run's CAS ClearLiveRun then no-ops.
-				if streamCtx.asyncCtx.Err() != nil {
-					// The turn was cancelled — a user stop. Stopping means
-					// stopping: queued follow-ups are dropped rather than
-					// fired off as a brand-new run the user did not ask for.
-					injected := map[string]struct{}{}
-					if streamCtx.steerSink != nil {
-						injected = streamCtx.steerSink.InjectedIDs()
-					}
-					h.discardSteerBacklog(updateCtx, sessionID, streamCtx.assistantMessage.ID, injected)
-					h.completeStreamAssistantMessage(
-						updateCtx, streamCtx, reqCtx.query, reqCtx.userMessageID,
-					)
-				} else {
-					kicked := h.kickNextRunFromSteerBacklog(updateCtx, reqCtx, streamCtx)
-					h.completeStreamAssistantMessage(
-						updateCtx, streamCtx, reqCtx.query, reqCtx.userMessageID,
-					)
-					// A /steer that landed while we were completing still sits
-					// on this run. Claim it before ClearLiveRun so it is not
-					// stranded on a list nobody will drain.
-					if !kicked {
-						h.kickNextRunFromSteerBacklog(updateCtx, reqCtx, streamCtx)
-					}
-				}
 				if err := h.streamManager.ClearLiveRun(
 					updateCtx, sessionID, streamCtx.assistantMessage.ID,
 				); err != nil {
@@ -1643,7 +1615,6 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		// Build QA request and invoke the appropriate service
 		qaReq := reqCtx.buildQARequest()
 
-		var serviceErr error
 		var stageName string
 		if mode == qaModeNormal {
 			stageName = "knowledge_qa_execution"
@@ -2168,44 +2139,50 @@ func (h *Handler) completeQuickAnswerTurn(
 // message, so the failed turn does not save an empty answer.
 const quickAnswerFailureContent = "Failed to generate the answer"
 
-// registerQuickAnswerCompletionHandler completes the KnowledgeQA turn when the
-// stream's final answer event arrives, accumulating answer text, fallback and
-// truncation flags onto the assistant message and forwarding the provider's
-// token usage (issue #3865) to completeQuickAnswerTurn. Returns the shared
-// completion flag the failure handler must honor so a turn cannot complete
-// twice.
+// 收到最后一段时，在同一个临界区内写入正文并领取收尾权，避免与停止并发保存。
 func (h *Handler) registerQuickAnswerCompletionHandler(
 	streamCtx *sseStreamContext, sessionID, query, userMessageID string, sessionTenantID uint64,
-) *bool {
-	completionHandled := new(bool)
+) {
 	streamCtx.eventBus.On(event.EventAgentFinalAnswer, func(_ context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.AgentFinalAnswerData)
 		if !ok {
 			return nil
 		}
-		streamCtx.assistantMessage.Content += data.Content
-		if data.IsFallback {
-			streamCtx.assistantMessage.IsFallback = true
+		if data.Done && streamCtx.checkStop != nil {
+			streamCtx.checkStop()
 		}
-		if data.Truncated {
-			markQuickAnswerTruncated(streamCtx.assistantMessage)
+		if !streamCtx.appendQuickAnswer(data) {
+			return nil
 		}
-		if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
-			streamCtx.turnUsage = usage
-		}
-		if data.Done {
-			if *completionHandled {
-				return nil
-			}
-			*completionHandled = true
 
-			logger.Infof(streamCtx.asyncCtx, "Knowledge QA service completed for session: %s", sessionID)
-			updateCtx := context.WithValue(streamCtx.asyncCtx, types.TenantIDContextKey, sessionTenantID)
-			h.completeQuickAnswerTurn(updateCtx, streamCtx, query, userMessageID)
-		}
+		logger.Infof(streamCtx.asyncCtx, "Knowledge QA service completed for session: %s", sessionID)
+		updateCtx := context.WithValue(streamCtx.asyncCtx, types.TenantIDContextKey, sessionTenantID)
+		h.completeQuickAnswerTurn(updateCtx, streamCtx, query, userMessageID)
 		return nil
 	})
-	return completionHandled
+}
+
+func (s *sseStreamContext) appendQuickAnswer(data event.AgentFinalAnswerData) bool {
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	if s.endStatus != 0 {
+		return false
+	}
+
+	s.assistantMessage.Content += data.Content
+	if data.IsFallback {
+		s.assistantMessage.IsFallback = true
+	}
+	if data.Truncated {
+		markQuickAnswerTruncated(s.assistantMessage)
+	}
+	if usage, ok := data.Usage.(*types.TokenUsage); ok && usage != nil {
+		s.turnUsage = usage
+	}
+	if data.Done {
+		s.endStatus = sessionv1.SessionRunStatus_SESSION_RUN_STATUS_COMPLETED
+	}
+	return data.Done
 }
 
 // registerQuickAnswerFailureHandler completes and persists the assistant
@@ -2213,14 +2190,19 @@ func (h *Handler) registerQuickAnswerCompletionHandler(
 // keeps the failed turn out of the chat-history index, follow-up suggestions
 // and memory writes — only the visible error text belongs in history.
 func (h *Handler) registerQuickAnswerFailureHandler(
-	streamCtx *sseStreamContext, completionHandled *bool, sessionTenantID uint64,
+	streamCtx *sseStreamContext, sessionTenantID uint64,
 ) {
 	streamCtx.eventBus.On(event.EventError, func(ctx context.Context, evt event.Event) error {
 		data, ok := evt.Data.(event.ErrorData)
-		if !ok || *completionHandled {
+		if !ok {
 			return nil
 		}
-		*completionHandled = true
+		if streamCtx.checkStop != nil {
+			streamCtx.checkStop()
+		}
+		if !streamCtx.claimEnd(sessionv1.SessionRunStatus_SESSION_RUN_STATUS_FAILED) {
+			return nil
+		}
 
 		errorContent := strings.TrimSpace(data.Error)
 		if errorContent == "" {
@@ -2279,6 +2261,7 @@ func (h *Handler) completeStreamAssistantMessage(
 	persist := func() error {
 		return h.completeAssistantMessage(ctx, streamCtx.assistantMessage, query, userMessageID)
 	}
+
 	if streamCtx.streamHandler != nil && streamCtx.streamHandler.Suspension() != nil {
 		// The turn is not over: indexing, memory and follow-ups run when the
 		// resumed run completes.
@@ -2288,6 +2271,7 @@ func (h *Handler) completeStreamAssistantMessage(
 		}
 	}
 	if err := persist(); err != nil {
+		h.notifyRunState(ctx, streamCtx, sessionv1.SessionRunStatus_SESSION_RUN_STATUS_FAILED)
 		if streamCtx.streamHandler != nil {
 			_ = streamCtx.streamHandler.handleError(ctx, event.Event{
 				ID: uuid.New().String(), Type: event.EventError, SessionID: streamCtx.assistantMessage.SessionID,
@@ -2296,6 +2280,13 @@ func (h *Handler) completeStreamAssistantMessage(
 		}
 		return
 	}
+
+	status := streamCtx.endStatus
+	if streamCtx.assistantMessage.RunState == types.MessageRunStateAwaitingInput {
+		status = sessionv1.SessionRunStatus_SESSION_RUN_STATUS_AWAITING_INPUT
+	}
+	h.notifyRunState(ctx, streamCtx, status)
+
 	if streamCtx.streamHandler != nil {
 		if err := streamCtx.streamHandler.publishCompletion(ctx); err != nil {
 			logger.Errorf(ctx, "Append persisted message completion failed: %v", err)

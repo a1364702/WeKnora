@@ -1,16 +1,23 @@
+import { onScopeDispose } from 'vue'
+import {
+  SessionDeletedSchema,
+  SessionInfoKeySchema,
+  type SessionDeleted,
+  type SessionInfoKey,
+} from '../gen/weknora/session/v1/session_pb'
+import { realtime } from '../realtime/dispatcher'
+import { useInvalidation } from '../realtime/invalidation'
 import { useResourceRefresh } from '../realtime/refresh'
-import type { ResourceRef } from '../gen/weknora/common/v1/resource_pb'
-import { useResourceSync } from '../realtime/resource'
 import { isNewerVersion, resourceVersion } from '../realtime/version'
 import { isRequestCanceled, type WorkspaceContext } from '../utils/requestContext'
-import { resolveSessionOrigin, type SessionForGrouping } from './sessionGrouping'
-import type { SessionMutationPatch } from './sessionMutations'
+import { resolveSessionOrigin, type SessionForGrouping } from '../components/sessionGrouping'
+import type { SessionMutationPatch } from '../components/sessionMutations'
 import {
   bucketHasMore,
   mergeBucketPage,
   prependSessionToWebBucket,
   type SidebarSessionBucket,
-} from './sessionSidebarBuckets'
+} from '../components/sessionSidebarBuckets'
 
 interface WebSessionList {
   bucket: () => SidebarSessionBucket
@@ -64,12 +71,13 @@ export function useWebSessionList(context: WorkspaceContext, list: WebSessionLis
     return refresh()
   }
 
-  function changed({ id, version }: ResourceRef) {
-    if (shouldRefresh(id, version)) return refreshVersion(id, version)
+  function invalidate({ sessionId }: SessionInfoKey, version: bigint) {
+    if (sessionId.trim() && shouldRefresh(sessionId, version)) return refreshVersion(sessionId, version)
   }
 
-  function removed({ id, version }: ResourceRef) {
-    if (!shouldRefresh(id, version)) return
+  function removed({ key, version }: SessionDeleted) {
+    const id = key?.sessionId
+    if (!connection || connection.aborted || !id?.trim() || !shouldRefresh(id, version)) return
     deleted.add(id)
     // 回声可能早于 HTTP 回执。先拦截旧页，等请求结束再决定提示和导航。
     if (deletingAll || deleting.has(id)) {
@@ -168,12 +176,15 @@ export function useWebSessionList(context: WorkspaceContext, list: WebSessionLis
     const signal = connection && !connection.aborted ? AbortSignal.any([connection, lifetime]) : lifetime
     const bucket = list.bucket()
     bucket.loading = firstPage > 1 || !bucket.loaded
+
     try {
       const previous = new Map(bucket.items.map(row => [row.id, row]))
       let next = firstPage === 1 ? { ...bucket, items: [] } : bucket
+
       for (let page = firstPage; page <= targetPage; page++) {
         const result = await list.query(page, signal)
         if (signal.aborted || stale()) return
+
         const rows = result.rows
           .filter(isWebRow)
           .filter(row => !deleted.has(row.id))
@@ -181,13 +192,16 @@ export function useWebSessionList(context: WorkspaceContext, list: WebSessionLis
             const old = previous.get(row.id)
             return old && resourceVersion(old) > resourceVersion(row) ? old : row
           })
+
         next = mergeBucketPage(next, rows, result.total, page)
         if (!bucketHasMore(next) || !result.rows.length) break
       }
+
       targetPage = next.page
       list.install(next)
     } catch (error: any) {
       if (signal.aborted || isRequestCanceled(error)) return
+
       if (error?.status === 401 || error?.status === 403) {
         list.install({ ...list.bucket(), items: [], page: 0, total: 0, loaded: true, loading: false })
       } else {
@@ -197,6 +211,7 @@ export function useWebSessionList(context: WorkspaceContext, list: WebSessionLis
       if (!lifetime.aborted) {
         firstPage = 1
         list.bucket().loading = false
+
         if (!stale()) {
           refreshing.clear()
           if (signal.aborted) void refresh()
@@ -205,7 +220,9 @@ export function useWebSessionList(context: WorkspaceContext, list: WebSessionLis
     }
   }
 
-  useResourceSync('session', { initialize, created: changed, updated: changed, deleted: removed, immediateDelete: true })
+  useInvalidation(SessionInfoKeySchema, { initialize, invalidate })
+  // 删除事实不等待初始化，避免旧分页先把该行放回列表。
+  onScopeDispose(realtime.on(SessionDeletedSchema, removed))
   // 登录成功即可查询；实时连接稍后就绪时再校准一次。
   const initial = scheduler.running ?? refresh()
   return {

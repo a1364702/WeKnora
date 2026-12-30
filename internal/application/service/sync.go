@@ -22,7 +22,12 @@ func NewSyncService(
 }
 
 func (s *syncService) registerEvents() {
-	s.events.Session.Created.On(s.onSessionCreated)
-	s.events.Session.Updated.On(s.onSessionUpdated)
-	s.events.Session.Deleted.On(s.onSessionsDeleted)
+	info := realtime.Handle(s.publisher, s.sessionInfo)
+	deleted := realtime.Handle(s.publisher, s.sessionsDeleted)
+	runState := realtime.Handle(s.publisher, s.sessionRunStatusUpdate)
+
+	s.events.Session.Created.On(info)
+	s.events.Session.Updated.On(info)
+	s.events.Session.Deleted.On(deleted)
+	s.events.Session.RunStatusChanged.On(runState)
 }

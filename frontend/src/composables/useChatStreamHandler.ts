@@ -249,6 +249,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     if (!message) return
     message.run_state = ''
     message.is_completed = true
+    message.thinking = false
+    message.artifactsCollecting = false
     if (message.isAgentMode) {
       if (!message.agentEventStream) message.agentEventStream = []
       const stream = message.agentEventStream as ChatMessage[]
@@ -287,9 +289,10 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
   const markInFlightAssistantStopped = (messageId?: string) => {
     let target: ChatMessage | undefined
     if (messageId) {
-      target = messagesList.find(
+      // 追问会把同一轮拆成多段，只在已回放到的最后一段标记停止。
+      target = findLastMessage(
         (m) =>
-          m.role === 'assistant' &&
+          m.role === 'assistant' && !m._steerReplayPending &&
           (m.id === messageId ||
             m.assistant_message_id === messageId ||
             m.request_id === messageId),
@@ -302,6 +305,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         if (row.role !== 'assistant' || persistedAssistantId(row) !== turnId) continue
         row.run_state = ''
         for (const e of (row.agentEventStream as ChatMessage[] | undefined) || []) {
+          // 停止时可能收不到片段自己的结束帧，保留已收到的内容。
+          if (e.type === 'answer' || e.type === 'thinking') Object.assign(e, { done: true, thinking: false })
           if (isPromptCard(e) && !e.resolved) Object.assign(e, { resolved: true, canceled: true })
           if (e.pending) Object.assign(e, { pending: false, canceled: true })
         }
@@ -658,6 +663,28 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     isScrollType = false,
     newScrollHeight?: number,
   ) => {
+    mergeMessageRows(data, isScrollType)
+
+    if (isFirstEnter?.value) {
+      scrollToBottom(true)
+    } else if (isScrollType && scrollContainer?.value && typeof newScrollHeight === 'number') {
+      nextTick(() => {
+        if (!scrollContainer.value) return
+        const { scrollHeight } = scrollContainer.value
+        scrollContainer.value.scrollTop = scrollHeight - newScrollHeight
+      })
+    }
+
+    await onAfterMsgList?.()
+  }
+
+  // 远端只补本轮消息，不触发整页历史恢复，也不改变向上翻页的位置。
+  function mergeRemoteTurn(rows: ChatMessage[]) {
+    mergeMessageRows(rows, false, true)
+    scrollToBottom()
+  }
+
+  function mergeMessageRows(data: ChatMessage[], isScrollType: boolean, reconcileReply = false) {
     const chatlist = [...data]
     const existingIds = new Set(messagesList.map((m) => m.id).filter(Boolean))
     const processed: ChatMessage[] = []
@@ -665,7 +692,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     for (const raw of chatlist) {
       const item = preserveIncompleteStreamReactive ? raw : { ...raw }
       if (item.collaboration_status) item.collaborationStatus = item.collaboration_status
-      if (item.id && existingIds.has(item.id)) continue
+      const existing = item.id && existingIds.has(item.id)
+      if (existing && !(reconcileReply && item.role === 'assistant' && (item.is_completed || isAwaitingInput(item)))) continue
       if (item.id) existingIds.add(item.id)
 
       item.isAgentMode = false
@@ -759,7 +787,12 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         }
       }
 
-      processed.push(item)
+      if (existing) {
+        const previous = findLastMessage(row => row.id === item.id && row.role === 'assistant')
+        if (previous && !previous.is_completed) Object.assign(previous, item)
+      } else {
+        processed.push(item)
+      }
     }
 
     if (processed.length > 0) {
@@ -773,20 +806,6 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         messagesList.push(...expandSteerForksInHistory(processed))
       }
       consolidateCollaborationStatus()
-    }
-
-    if (isFirstEnter?.value) {
-      scrollToBottom(true)
-    } else if (isScrollType && scrollContainer?.value && typeof newScrollHeight === 'number') {
-      nextTick(() => {
-        if (!scrollContainer.value) return
-        const { scrollHeight } = scrollContainer.value
-        scrollContainer.value.scrollTop = scrollHeight - newScrollHeight
-      })
-    }
-
-    if (onAfterMsgList) {
-      await onAfterMsgList()
     }
   }
 
@@ -1580,12 +1599,9 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
           reason: dataPayload?.reason || 'user_requested',
         })
         markInFlightAssistantStopped(persistedAssistantId(message))
-        message.is_completed = true
         loading.value = false
         isReplying.value = false
-        fullContent.value = ''
         currentAssistantMessageId.value = ''
-        message.artifactsCollecting = false
         break
       }
     }
@@ -1756,12 +1772,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       handleAgentChunk(data)
       if (data.response_type === 'stop') {
         log('[Stop Event] Generation stopped')
-        const stoppedMessage = resolveActiveAssistantMessage(data)
-        if (stoppedMessage) markAssistantStopped(stoppedMessage)
         if (data.id) replaySegments.delete(String(data.id))
-        loading.value = false
-        isReplying.value = false
-        currentAssistantMessageId.value = ''
         onGenerationStopped?.()
       }
       return
@@ -1774,7 +1785,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         if (item.request_id === data.id) return true
         return item.id === data.id
       })
-      if (stoppedMessage) stoppedMessage.is_completed = true
+      if (stoppedMessage) markAssistantStopped(stoppedMessage)
       loading.value = false
       isReplying.value = false
       fullContent.value = ''
@@ -1859,6 +1870,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     shouldRenderAssistantMessage,
     shouldShowGlobalTypingIndicator,
     handleMsgList,
+    mergeRemoteTurn,
     processStreamChunk,
     prepareForNewOutgoingMessage,
     prepareResumedMessage,

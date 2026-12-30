@@ -64,6 +64,6 @@ flowchart LR
 
 ## 开发时使用的标识
 
-`ResourceChanged` 用 `resource_type` 和 `resource.id` 定位对象，`resource.version` 用于同步去重。[普通网页会话创建](../06-roadmap/phases/sync/06-create.md)用 `client_request_id` 防止重试时重复创建。`run_id` 跟踪一次实际运行，同一个会话可以有多个运行。
+[同步通知](../06-roadmap/phases/sync/02-protocol.md)用 `event_id` 去重，用强类型 Key 定位对象，例如 `SessionInfoKey.session_id` 指定会话。只有同一访问范围、同一 Key 的正版本才能比较新旧。[普通网页会话创建](../06-roadmap/phases/sync/06-create.md)用 `client_request_id` 防止重试时重复创建。`run_id` 跟踪一次实际运行，同一个会话可以有多个运行。
 
 检查例子：团队同一技能连续调用两次，应该有两条执行记录、同一授权引用、各自的结果。撤销授权后旧调用记录可按审计策略保留，但从记录发起重跑要重新检查授权。

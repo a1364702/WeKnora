@@ -193,9 +193,9 @@
 先确认 A 发出第一条消息后，B 手动刷新能看到同一条会话。再验证同样的操作无需手动刷新也能完成。
 
 1. **定范围。** 查看 `internal/router/routes_chat.go` 的 `RegisterSessionRoutes` 和 `internal/handler/session/handler.go` 的 `CreateSession`。已有 `POST /api/v1/sessions` 创建会话，后端不要求绑定知识库。首步仅同步当前账号普通网页会话，沿用 `kind` 为空、`source=web` 的列表权限；助手、个人 IM、维护和委派会话不能混入。
-2. **建立公共连接。** 网页连接 `/api/v1/realtime/connect`。登录后可以先查列表，SDK 报告 `connected` 时重新校准，初始化期间收到的变化等查询结束后处理。
+2. **建立公共连接。** 网页连接 `/api/v1/realtime/connect`。登录后可以先查列表，SDK 报告 `connected` 时重新校准。初始化期间暂存回查提示，立即登记有效删除。
 3. **核对两处写入。** 创建和自动标题在写入成功后分别发布 `session.created` 和 `session.updated`。自动标题仅在仍为空且未手改时写入。普通网页会话带请求号创建时同事务保存回执；创建和首问要分别确认。
-4. **验证按权限投递。** 将会话事件适配为 `ResourceChanged`，只向当前租户内仍有权的本人连接发送。归属或网页来源无法核实则不发。共享原件的多路径投递另行验证。
+4. **验证按权限投递。** 创建和更新发送带 `SessionInfoKey` 的 `Invalidation`，删除单独发送 `SessionDeleted`。只向当前租户内仍有权的本人连接发送。归属或网页来源无法核实则不发。共享原件的多路径投递另行验证。
 5. **收到 ID 再取最新状态。** 本地处理函数按需取摘要、更新列表或标记缓存过期。回查和列表用相同的权限规则。失权时停观察并清理对应数据，拒绝旧请求回写。
 6. **合并侧栏。** `frontend/src/views/creatChat/creatChat.vue` 的创建响应、`frontend/src/components/menu.vue` 的历史列表与通知拉取结果都进入 `sessionSidebarBuckets.ts` 的同一合并逻辑。按 ID 合并、按版本拒绝旧数据，保留置顶、分组与滚动位置。空标题用占位，生成后原位更新，只有创建端跳转。分页发生位移时重新取受影响的页。
 7. **验证重连。** 断线释放连接与关注。重连先核权，恢复当前关注，再重查在用模块；未打开的模块下次进入时加载。验证初始化中写入、通知重复或遗漏、晚到旧响应、离线删除和撤权。退出后旧连接停止。

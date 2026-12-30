@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`1e0af7a`、`0a4dd82` 建立的[公共协议](../../../../docs/design/personal-assistant/06-roadmap/phases/sync/02-protocol.md)使用 Centrifuge WebSocket，服务端根据已验证账号和可选租户分配频道。[发布器](../../../../internal/realtime/publisher.go)把 Protobuf 消息装入 `Event.payload`，列表用 `ResourceChanged` 提示[回查当前状态](2026-12-17-online-state-refresh.md)。接收者按完整消息名在本地注册，不为每个组件另开连接。
+`1e0af7a`、`0a4dd82` 建立的[公共协议](../../../../docs/design/personal-assistant/06-roadmap/phases/sync/02-protocol.md)使用 Centrifuge WebSocket，服务端根据已验证账号和可选租户分配频道。[发布器](../../../../internal/realtime/publisher.go)把 Protobuf 消息装入 `Event.payload`，列表用[强类型 Key 失效通知](2026-12-28-typed-key-invalidation.md)提示[回查当前状态](2026-12-17-online-state-refresh.md)。接收者按完整消息名在本地注册，不为每个组件另开连接。
 
 ## Alternatives considered
 

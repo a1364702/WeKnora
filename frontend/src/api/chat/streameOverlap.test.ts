@@ -264,6 +264,26 @@ test('聊天续期只替换令牌，切换身份后旧握手不能触发续期',
   assert.equal(stream.error.value, null)
 })
 
+test('发起端收到另一端触发的停止帧，服务端关流后正常退出', async () => {
+  let stream!: ReturnType<typeof useStream>
+  await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))
+  const chunks: string[] = []
+  stream.onChunk(data => chunks.push(data.response_type))
+  const base = transport.calls.length
+  const run = stream.startStream({ session_id: 's', query: '问题', method: 'POST', url: '/api/v1/agent-chat' })
+  const post = await nextCall(base + 1)
+  post.options.onmessage({ data: JSON.stringify({ response_type: 'agent_query', id: 'r', assistant_message_id: 'a' }) })
+  post.options.onmessage({ data: JSON.stringify({ response_type: 'stop', id: 'r', done: true }) })
+  post.options.onclose()
+  post.resolve()
+  await run
+
+  assert.deepEqual(chunks, ['agent_query', 'stop'])
+  assert.equal(stream.isStreaming.value, false)
+  assert.equal(stream.error.value, null)
+  assert.equal(transport.calls.length, base + 1)
+})
+
 test('stop during reconnect backoff prevents the old parent from attaching again', async () => {
   let stream!: ReturnType<typeof useStream>
   await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))

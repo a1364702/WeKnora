@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+内部事件可直接复用语义相同的 Protobuf 枚举。`SessionRunEventData.Status` 与 [SessionRunState](../../../../proto/weknora/session/v1/session.proto) 共用 `SessionRunStatus`，让调用方在编译时发现误传字符串，避免两份状态表不同步。接收者核权、消息裁剪和网络发送仍由同步层负责。
+
 `bbe07c2`、`e7fb5fc`、`b3bd7b2` 将[会话信号](../../../../internal/event/session.go)绑定到统一总线。写入方在提交成功后发布，所有者取自实际记录。[容器](../../../../internal/container/events.go)在启动后台工作和 HTTP 入口前集中绑定订阅。[建议服务](../../../../internal/application/service/message_suggestion_events.go)自行处理删除和清空消息。
 
 ## Alternatives considered
@@ -16,4 +18,4 @@ Status: implemented
 
 ## Consequences
 
-订阅者彼此独立，但发布方等待处理完成，失败记录日志，不保证持久重试。`37e785e` 的旧适配在 `bbe07c2` 被移除，现由[统一同步服务](2026-12-26-shared-sync-service.md)接入。创建、更新与删除信号在原标识之外补充内容版本和普通网页范围，不携带实体、网络协议或字段旧值。
+订阅者彼此独立，但发布方等待处理完成，失败记录日志，不保证持久重试。`37e785e` 的旧适配在 `bbe07c2` 被移除，现由[统一同步服务](2026-12-26-shared-sync-service.md)接入。摘要事件与运行事件共用 `SessionScope`，只复用会话归属和来源的核权规则。摘要的内容版本、排序标记和运行的修订号各自独立，避免将两类版本混用。运行事件由[会话服务](../../../../internal/application/service/session_events.go)从服务端会话重建范围，投递入口见 [S04](../../../../docs/design/personal-assistant/06-roadmap/phases/sync/04-server.md)。

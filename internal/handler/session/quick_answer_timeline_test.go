@@ -37,7 +37,7 @@ func emitTimelineStage(
 func TestQuickAnswerTimelineRecorderPersistsSearchWithoutResults(t *testing.T) {
 	bus := event.NewEventBus()
 	msg := &types.Message{}
-	registerQuickAnswerTimelineRecorder(bus, msg)
+	registerQuickAnswerTimelineRecorder(&sseStreamContext{eventBus: bus, assistantMessage: msg})
 
 	emitTimelineStage(t, bus, "call-1", "knowledge_search",
 		map[string]any{"query": "你好", "search_source": "knowledge"},
@@ -64,7 +64,7 @@ func TestQuickAnswerTimelineRecorderPersistsSearchWithoutResults(t *testing.T) {
 func TestQuickAnswerTimelineRecorderKeepsStageOrderAndIgnoresOtherTools(t *testing.T) {
 	bus := event.NewEventBus()
 	msg := &types.Message{}
-	registerQuickAnswerTimelineRecorder(bus, msg)
+	registerQuickAnswerTimelineRecorder(&sseStreamContext{eventBus: bus, assistantMessage: msg})
 
 	emitTimelineStage(t, bus, "call-1", "query_understand", nil,
 		event.AgentToolResultData{Output: "已完成问题理解", Success: true})
@@ -86,7 +86,7 @@ func TestQuickAnswerTimelineRecorderKeepsStageOrderAndIgnoresOtherTools(t *testi
 func TestQuickAnswerTimelineRecorderSkipsStagesWithoutResult(t *testing.T) {
 	bus := event.NewEventBus()
 	msg := &types.Message{}
-	registerQuickAnswerTimelineRecorder(bus, msg)
+	registerQuickAnswerTimelineRecorder(&sseStreamContext{eventBus: bus, assistantMessage: msg})
 
 	require.NoError(t, bus.Emit(context.Background(), event.Event{
 		Type: event.EventAgentToolCall,
@@ -100,7 +100,7 @@ func TestQuickAnswerTimelineRecorderSkipsStagesWithoutResult(t *testing.T) {
 func TestQuickAnswerReasoningAndTimelineShareOneStep(t *testing.T) {
 	bus := event.NewEventBus()
 	msg := &types.Message{}
-	registerQuickAnswerTimelineRecorder(bus, msg)
+	registerQuickAnswerTimelineRecorder(&sseStreamContext{eventBus: bus, assistantMessage: msg})
 
 	appendQuickAnswerReasoning(msg, "思考中")
 	emitTimelineStage(t, bus, "call-1", "knowledge_search", nil,

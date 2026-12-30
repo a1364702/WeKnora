@@ -86,7 +86,7 @@ async function agentSetup(t: TestContext, initialScope = 'mine') {
     ...commonDeps(scope),
     '@/api/agent': { deleteAgent: async () => {}, copyAgent: async () => {} },
     '@/api/chat/index': { createSessions: async () => ({}) },
-    '@/components/useWebSessionCreate': { useWebSessionCreate: () => ({}) },
+    '@/composables/useWebSessionCreate': { useWebSessionCreate: () => ({}) },
     '@/api/organization': {
       setSharedAgentDisabledByMe: async () => ({}),
       listOrganizationSharedAgents,

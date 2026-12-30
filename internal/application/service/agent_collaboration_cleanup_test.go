@@ -62,7 +62,7 @@ func TestForgetSessionsDeletesChildConversationsAndRecords(t *testing.T) {
 	s.events = events
 	RegisterEvents(s)
 	events.Session.Deleted.EmitAfterCommit(ctx, []event.SessionEventData{
-		{TenantID: 7, OwnerID: "u", SessionID: "parent"},
+		{SessionScope: event.SessionScope{TenantID: 7, OwnerID: "u", SessionID: "parent"}},
 	})
 
 	var live []string

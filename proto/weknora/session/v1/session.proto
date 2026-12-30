@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package weknora.session.v1;
+
+option go_package = "github.com/Tencent/WeKnora/internal/gen/weknora/session/v1;sessionv1";
+
+// 定位当前账号和租户下的网页会话摘要及列表排序，不包含消息和运行状态。
+message SessionInfoKey {
+  // 会话 ID 必填，空值不能表示全部会话。
+  string session_id = 1;
+}
+
+// 已提交的删除可立即从本地移除，并阻止旧分页或创建回执恢复该会话。
+message SessionDeleted {
+  // 已删除会话的定位键。
+  SessionInfoKey key = 1;
+  // 删除时的会话版本，与对应摘要的版本比较。
+  int64 version = 2;
+}
+
+enum SessionRunStatus {
+    SESSION_RUN_STATUS_UNSPECIFIED = 0;
+    SESSION_RUN_STATUS_RUNNING = 1;
+    SESSION_RUN_STATUS_AWAITING_INPUT = 2;
+    SESSION_RUN_STATUS_COMPLETED = 3;
+    SESSION_RUN_STATUS_CANCELLED = 4;
+    SESSION_RUN_STATUS_FAILED = 5;
+}
+
+message SessionRunState {
+    // 所属会话。
+    string session_id = 1;
+
+    // 本轮用户消息。
+    string user_message_id = 2;
+
+    // 本轮助手消息，也是接入回答流的定位 ID。
+    string assistant_message_id = 3;
+
+    // 当前运行状态。
+    SessionRunStatus status = 4;
+
+    // 同一会话内独立递增的运行状态版本。
+    int64 revision = 5;
+}

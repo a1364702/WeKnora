@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
@@ -316,29 +317,6 @@ func (h *Handler) setupStreamHandler(
 	return streamHandler
 }
 
-// setupStopEventHandler registers a stop event handler
-func (h *Handler) setupStopEventHandler(
-	eventBus *event.EventBus,
-	sessionID string,
-	sessionTenantID uint64,
-	assistantMessage *types.Message,
-	cancel context.CancelFunc,
-) {
-	eventBus.On(event.EventStop, func(ctx context.Context, evt event.Event) error {
-		logger.Infof(ctx, "Received stop event, cancelling async operations for session: %s", sessionID)
-		cancel()
-		// Preserve whatever has been streamed so far; do not overwrite Content.
-		// Use session's tenant for message update (ctx may have effectiveTenantID when using shared agent).
-		// Use WithoutCancel so the GORM UPDATE survives the upcoming ctx.Done triggered by cancel()/client disconnect.
-		updateCtx := context.WithValue(
-			context.WithoutCancel(ctx),
-			types.TenantIDContextKey, sessionTenantID,
-		)
-		h.completeAssistantMessage(updateCtx, assistantMessage, "", "") // empty query: stopped conversations are not indexed
-		return nil
-	})
-}
-
 // stopWatcherMaxDuration bounds the lifetime of a stop watcher as an
 // anti-leak backstop. Normally the watcher exits well before this on a
 // terminal stream event; this only guards pathological streams that never
@@ -367,53 +345,64 @@ func (h *Handler) startStopWatcher(
 	ctx context.Context,
 	sessionID, assistantMessageID string,
 	eventBus *event.EventBus,
-) {
-	go func() {
-		watchCtx, cancel := context.WithTimeout(ctx, stopWatcherMaxDuration)
-		defer cancel()
+) func() bool {
+	// 最后一段可能在下次轮询前到达。共用读取位置，收尾时只核对还没看过的事件。
+	watchCtx, cancel := context.WithTimeout(ctx, stopWatcherMaxDuration)
+	var mu sync.Mutex
+	offset := 0
+	check := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if watchCtx.Err() != nil {
+			return true
+		}
 
+		events, next, err := h.streamManager.GetEvents(watchCtx, sessionID, assistantMessageID, offset)
+		if err != nil {
+			return false
+		}
+		offset = next
+		for _, evt := range events {
+			switch evt.Type {
+			case types.ResponseType(event.EventStop):
+				_ = eventBus.Emit(watchCtx, event.Event{
+					Type:      event.EventStop,
+					SessionID: sessionID,
+					Data: event.StopData{
+						SessionID: sessionID,
+						MessageID: assistantMessageID,
+						Reason:    "user_requested",
+					},
+				})
+				return true
+			case types.ResponseTypeComplete:
+				return true
+			case types.ResponseTypeError:
+				if evt.Done {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	go func() {
+		defer cancel()
 		ticker := time.NewTicker(300 * time.Millisecond)
 		defer ticker.Stop()
 
-		offset := 0
 		for {
 			select {
 			case <-watchCtx.Done():
 				return
 			case <-ticker.C:
-				events, newOffset, err := h.streamManager.GetEvents(watchCtx, sessionID, assistantMessageID, offset)
-				if err != nil {
-					// Transient read error (e.g. Redis blip); retry next tick.
-					continue
-				}
-				offset = newOffset
-				for _, evt := range events {
-					switch {
-					case evt.Type == types.ResponseType(event.EventStop):
-						logger.Infof(watchCtx,
-							"Stop watcher detected stop event, cancelling generation for session=%s, message=%s",
-							sessionID, assistantMessageID)
-						eventBus.Emit(watchCtx, event.Event{
-							Type:      event.EventStop,
-							SessionID: sessionID,
-							Data: event.StopData{
-								SessionID: sessionID,
-								MessageID: assistantMessageID,
-								Reason:    "user_requested",
-							},
-						})
-						return
-					case evt.Type == types.ResponseTypeComplete:
-						// Generation finished normally; nothing left to stop.
-						return
-					case evt.Type == types.ResponseTypeError && evt.Done:
-						// Stream-level (terminal) error; generation has ended.
-						return
-					}
+				if check() {
+					return
 				}
 			}
 		}
 	}()
+	return check
 }
 
 // writeAgentQueryEvent writes an agent query event to the stream manager

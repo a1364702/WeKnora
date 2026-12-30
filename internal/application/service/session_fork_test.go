@@ -663,7 +663,10 @@ func TestForkHappyPathTakesSnapshotAndCopiesHistory(t *testing.T) {
 	created := sessions.created
 	require.NotNil(t, created)
 	require.Equal(t, []event.SessionEventData{{
-		SessionID: got.SessionID, TenantID: 1, OwnerID: "u1", Version: 1, Source: types.AuthSourceWeb,
+		SessionScope: event.SessionScope{
+			SessionID: got.SessionID, TenantID: 1, OwnerID: "u1", Source: types.AuthSourceWeb,
+		},
+		Version: 1,
 	}}, notifications)
 	require.Equal(t, "src", created.ParentSessionID)
 	require.Equal(t, "u-msg-2", created.ForkedFromMessageID)
@@ -1313,7 +1316,10 @@ func TestForkOnSharedMachineCopiesAndInheritsAssignment(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []event.SessionEventData{{
-		SessionID: got.SessionID, TenantID: 1, OwnerID: "u1", Version: 1, Source: types.AuthSourceWeb,
+		SessionScope: event.SessionScope{
+			SessionID: got.SessionID, TenantID: 1, OwnerID: "u1", Source: types.AuthSourceWeb,
+		},
+		Version: 1,
 	}}, created)
 	require.False(t, got.Degraded)
 	require.Empty(t, got.Reason)

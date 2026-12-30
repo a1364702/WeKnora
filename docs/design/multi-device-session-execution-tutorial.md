@@ -997,8 +997,8 @@ docker compose exec postgres psql -U postgres -d WeKnora `
 **改哪里**
 
 1. **公共连接。** 网页复用 [useRealtime.ts](../../frontend/src/composables/useRealtime.ts) 持有的 Centrifuge WebSocket `/api/v1/realtime/connect`。业务模块只注册本地监听。
-2. **会话通知。** 核对[同步服务](personal-assistant/06-roadmap/phases/sync/04-server.md)按租户和账号权限投递。客户端按 `event_id` 去重，从 Protobuf `Event` 的 `Any` 载荷解出 `ResourceChanged`，按 `resource_type=session` 处理创建、更新和删除。
-3. **列表与恢复。** [useWebSessionList.ts](../../frontend/src/components/useWebSessionList.ts) 登录后可先查 `GET /api/v1/sessions?source=web`。首次连接和重连触发 `connected` 后重查已加载的分页，再处理校准期间收到的变化。按会话 ID 和版本合并，避免迟到的旧分页恢复已删除的会话。
+2. **会话通知。** 核对[同步服务](personal-assistant/06-roadmap/phases/sync/04-server.md)按租户和账号权限投递。客户端按 `event_id` 去重，创建和更新用 `useInvalidation` 监听 `SessionInfoKey`，删除直接监听 `SessionDeleted`。
+3. **列表与恢复。** [useWebSessionList.ts](../../frontend/src/composables/useWebSessionList.ts) 登录后可先查 `GET /api/v1/sessions?source=web`。首次连接和重连触发 `connected` 后重查已加载的分页，再处理校准期间收到的回查提示。有效删除立即登记，避免迟到的旧分页恢复已删除的会话。
 4. **后续目标。** 空间和资源关注尚未实现，不要调用旧方案的 `GET /api/v1/sync/events` 或 `PUT /api/v1/sync/connections/:id/subscriptions`。
 5. **会话详情（1C 提案）。** 打开会话时独立连接 SSE `GET /api/v1/sessions/:id/events`。收到该流的 `ready` 后再查 `GET /api/v1/sessions/:id/snapshot`。暂存查询期间的片段，按消息 ID、段 ID 和快照中的段序号跳过重复内容，只追加连续的新片段，发现缺口就重取快照。
 

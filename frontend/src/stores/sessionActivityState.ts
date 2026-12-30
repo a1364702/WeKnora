@@ -65,14 +65,19 @@ export function createSessionActivityState(
   const pending = new Set<string>()
   let viewingSessionId = ''
 
-  function update(sessionId: string, running: boolean, messageId = '') {
+  function update(sessionId: string, running: boolean, messageId = '', detached = false) {
     if (!sessionId) return
+
     if (running) {
-      entries[sessionId] = { messageId, detached: false, failures: 0 }
+      entries[sessionId] = { messageId, detached, failures: 0 }
       delete unread[sessionId]
-    } else {
-      delete entries[sessionId]
+      return
     }
+
+    const current = entries[sessionId]
+    if (messageId && current?.messageId !== messageId) return
+
+    delete entries[sessionId]
   }
 
   function detach(sessionId: string) {

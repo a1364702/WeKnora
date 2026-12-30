@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-保留[统一同步服务](2026-12-26-shared-sync-service.md)，用 `Signal.On` 替代 `ResourceSource`、观察者和按动作命名的发布方法。应用服务显式选择订阅、核权、投递内容；[发布器](../../../../internal/realtime/publisher.go)只处理目标、Protobuf 信封和发送。网页会话使用通用 `ResourceChanged`，只有同步回调将 `OrderOnly` 翻译成零版本。保留主干的全局入口、异步总线、中间件、既有事件与聊天适配器，应用同步只使用容器绑定的信号，不重复监听全局或单轮事件。
+保留[统一同步服务](2026-12-26-shared-sync-service.md)，用 `Signal.On` 替代 `ResourceSource`、观察者和按动作命名的发布方法。应用服务显式选择订阅、核权、投递内容；[统一投递入口](2026-12-28-realtime-handle.md)将回调结果交给[发布器](../../../../internal/realtime/publisher.go)封装并发送。网页会话的外发格式见[强类型 Key 失效通知](2026-12-28-typed-key-invalidation.md)，只有同步回调将 `OrderOnly` 翻译成零版本。保留主干的全局入口、异步总线、中间件、既有事件与聊天适配器，应用同步只使用容器绑定的信号，不重复监听全局或单轮事件。
 
 ## Alternatives considered
 

@@ -80,7 +80,7 @@
 | --- | --- |
 | 操作 | HTTP JSON。服务端按租户、登录账号、对象权限和当前状态执行。会话标题和描述按字段 `old`、`new` 检查冲突，[网页创建防重](personal-assistant/06-roadmap/phases/sync/06-create.md)仅适用于会话创建。项目更新拟按版本检查。1C 拟用独立的 `client_request_id` 标识同一发送，创建运行返回 `run_id`、`user_message_id`、`assistant_message_id` 和当前状态，不要求发起端持续持有请求。 |
 | 查询 | HTTP JSON。返回当前可见对象或列表及各对象的业务版本。活跃运行可按空间筛选、按会话读取。列表分页使用稳定排序和分页令牌，通知使旧列表页失效时重新拉取。 |
-| 账号事件 | Centrifuge WebSocket 传输 Protobuf `Event`，含 `event_id`、`occurred_at` 和 `google.protobuf.Any payload`。资源变化用 `ResourceChanged`，只带资源类型、引用、操作和变更字段。`resource.version` 为 `int64`，正数用于比较同一资源的新旧，缺省或为 0 时回查。 |
+| 账号事件 | Centrifuge WebSocket 传输 Protobuf `Event`，含 `event_id`、`occurred_at` 和 `google.protobuf.Any payload`。`Invalidation` 用强类型 Key 指定回查目标。版本规则和前后端同步换版要求见 [S02](personal-assistant/06-roadmap/phases/sync/02-protocol.md)。 |
 
 对象状态和错误使用稳定编码。例如 `run.started` 的载荷包含 `run_id`、`session_id`、`assistant_message_id`、实际目标和开始时间。通用错误返回 `code`、`request_id` 和必要的限域详情，例如 `revision_conflict`、`run_already_active`、`target_offline`、`capability_unavailable`。客户端使用编码决定如何处理，中文文案由客户端负责。新增可选字段向后兼容；已有字段和事件类型不得改义。客户端忽略不关心的事件；关注的类型无法识别其版本时重读对象，不能用旧规则解释新载荷。
 
@@ -88,7 +88,7 @@
 
 | 订阅 | 业务事实 | 载荷边界 |
 | --- | --- | --- |
-| 公共账号连接 | 网页会话列表监听 `ResourceChanged`（`resource_type=session`）的创建、更新和删除。后续业务事件提案：`project.created/updated/archived`、`run.queued/started/waiting/finished`、`device.availability_changed`。 | 网页应用统一持有连接，业务模块只注册本地监听，完整信息按权限查询。 |
+| 公共账号连接 | 网页会话创建和更新发送 `Invalidation`，目标为 `SessionInfoKey`；删除单独发送 `SessionDeleted`。后续业务事件提案：`project.created/updated/archived`、`run.queued/started/waiting/finished`、`device.availability_changed`。 | 网页应用统一持有连接，业务模块只注册本地监听，完整信息按权限查询。 |
 | 会话事件流（1C 提案） | `message.created/updated`、`run.status_changed`、`memory.recalled`、`thinking.delta`、`answer.delta`、`tool.started/progress/finished`、`prompt.raised/resolved`、`artifact.status_changed`。 | 打开会话或明确关注时独立连接，跨轮持续。记忆和思考只发布服务端策略允许展示的内容。子 Agent 的可见进度通过父工具调用标识关联；产物传引用和状态，文件正文走下载接口。 |
 | 桌面执行连接 | 设备能力、执行派发、回执、取消、运行回报。 | 使用独立鉴权的 WebSocket。面对执行端的内部报文由服务端校验并转换成业务事实，观察端不直接消费。 |
 
@@ -100,7 +100,7 @@
 
 - **提交。** 会话变更提交后发布进程内事件，在线投递另需[业务适配](personal-assistant/06-roadmap/phases/sync/04-server.md)。业务历史、任务和幂等结果应独立持久化；通知失败不影响已提交结果。
 - **分发目标。** 发送前复核租户、当前账号权限和有效订阅。多个授权入口投递同一变化时共用 `event_id`，由客户端去重。删除通知只向仍有权获知删除的接收者发送对象引用和版本。撤权后停止相关推送，客户端清理失效数据并重查可见范围。
-- **列表。** 登录后可先查本人网页会话列表。首次连接和重连触发 `connected` 后重新查询已加载的分页，再处理校准期间收到的变化。按会话 ID 和版本合并，拦截已删除会话的迟到回执和旧分页。
+- **列表。** 登录后可先查本人网页会话列表。首次连接和重连触发 `connected` 后重新查询已加载的分页，再处理校准期间收到的回查提示。有效删除立即登记，拦截已删除会话的迟到回执和旧分页。
 - **会话（1C 提案）。** 先连独立 SSE `GET /api/v1/sessions/:id/events`，收到该流 `ready` 后再查 `GET /api/v1/sessions/:id/snapshot`。快照含已生成内容、各段末序号、活跃运行、工具和确认状态。查询期间暂存变化，按消息 ID 和段 ID 跳过已包含的片段，只追加连续的新片段，段序号有缺口就重取快照。文字可小批量保存和下发；工具及确认按各自 ID 更新，无需等待全文输出。
 - **恢复。** 退避重连时重新核权，按当前业务数据校准，不依赖同步日志、历史回放、事件游标或 `changes` 接口。后台模块按需加载。
 - **执行隔离。** 浏览器切页、桌面 WebView 重载或订阅断开只影响观察；设备执行由运行记录和执行租约管理。SSE 和 WebSocket 分别校验身份及租户，退出、令牌失效或权限撤销时关闭受影响的连接或重新授权。

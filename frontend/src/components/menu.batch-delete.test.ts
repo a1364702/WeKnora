@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as flush } from 'node:timers/promises'
 import { create, toBinary } from '@bufbuild/protobuf'
-import { anyPack } from '@bufbuild/protobuf/wkt'
+import { anyPack, type Any } from '@bufbuild/protobuf/wkt'
 import { CanceledError } from 'axios'
-import { ResourceAction, ResourceChangedSchema } from '../gen/weknora/common/v1/resource_pb'
 import { EventSchema } from '../gen/weknora/realtime/v1/event_pb'
+import { SessionDeletedSchema, SessionInfoKeySchema } from '../gen/weknora/session/v1/session_pb'
+import { InvalidationSchema } from '../gen/weknora/sync/v1/invalidation_pb'
 import { realtime } from '../realtime/dispatcher'
 import { fixture as vueFixture } from '../test-utils/vueFixture'
 import { isRequestCanceled } from '../utils/requestContext'
@@ -18,7 +19,7 @@ import {
   removeSessionsFromBuckets, SIDEBAR_BUCKET_PAGE_SIZE, type SidebarSessionBucket,
 } from './sessionSidebarBuckets'
 import { findSessionBucketKey } from './sessionSidebarSourceFilter'
-import { useWebSessionList } from './useWebSessionList'
+import { useWebSessionList } from '../composables/useWebSessionList'
 
 // Execute the sidebar handlers with deferred API responses and real bucket reconciliation.
 // Mock only the dialog and API boundaries so targets and local effects remain observable.
@@ -189,9 +190,15 @@ function fixture(t: TestContext) {
   }
 }
 
-function pushChange(eventId: string, action = ResourceAction.DELETED, id = 'A') {
-  const change = create(ResourceChangedSchema, { resourceType: 'session', resource: { id, version: 2n }, action })
-  realtime.dispatch(toBinary(EventSchema, create(EventSchema, { eventId, payload: anyPack(ResourceChangedSchema, change) })))
+function pushEvent(eventId: string, payload: Any) {
+  realtime.dispatch(toBinary(EventSchema, create(EventSchema, { eventId, payload })))
+}
+
+function pushDeleted(eventId: string, sessionId = 'A') {
+  pushEvent(eventId, anyPack(SessionDeletedSchema, create(SessionDeletedSchema, {
+    key: { sessionId },
+    version: 2n,
+  })))
 }
 
 function bindSingleDelete(t: TestContext, f: ReturnType<typeof fixture>, delSession: () => Promise<unknown>) {
@@ -207,7 +214,7 @@ function bindSingleDelete(t: TestContext, f: ReturnType<typeof fixture>, delSess
 test('初始化未完成即断线，已经收到的删除仍立即提示当前页且不导航', async t => {
   const f = fixture(t)
   realtime.setReady(true)
-  pushChange('during-init')
+  pushDeleted('during-init')
   realtime.setReady(false)
   assert.deepEqual(f.remote, ['A'])
   assert.deepEqual(f.navigation, [])
@@ -232,7 +239,7 @@ test('单删在途切换工作区，旧成功回执不能写回或导航', async
 test('单删回声先到：只清目标草稿和选中状态，只导航和校准一次', async t => {
   const f = fixture(t)
   const remove = bindSingleDelete(t, f, async () => {
-    pushChange('early')
+    pushDeleted('early')
     await flush()
     assert.deepEqual(f.remote, [])
     assert.deepEqual(f.navigation, [])
@@ -242,7 +249,7 @@ test('单删回声先到：只清目标草稿和选中状态，只导航和校�
   await flush()
   const before = f.pages.length
   assert.equal(await remove('A'), true)
-  pushChange('late')
+  pushDeleted('late')
   f.handlers.handleSessionMutation({ detail: { sessionId: 'A', removed: true } })
   await flush()
   assert.deepEqual(f.remaining(), ['B'])
@@ -257,13 +264,13 @@ test('单删回声先到：只清目标草稿和选中状态，只导航和校�
 test('单删 HTTP 失败且已收到删除回声，只保留远端提示，不报本机成功或失败', async t => {
   const f = fixture(t)
   const remove = bindSingleDelete(t, f, async () => {
-    pushChange('early')
+    pushDeleted('early')
     throw new Error('response lost')
   })
   realtime.setReady(true)
   await flush()
   assert.equal(await remove('A'), false)
-  pushChange('duplicate')
+  pushDeleted('duplicate')
   await flush()
   assert.deepEqual(f.remote, ['A'])
   assert.deepEqual(f.navigation, [])
@@ -277,11 +284,11 @@ test('批删回声先到而 HTTP 失败，已确认删除按远端处理一次�
   await flush()
   f.handlers.handleInlineBatchDelete()
   const pending = f.confirm().onConfirm()
-  pushChange('early')
+  pushDeleted('early')
   assert.deepEqual(f.remote, [])
   f.settle({ success: false })
   await pending
-  pushChange('again')
+  pushDeleted('again')
   await flush()
   assert.deepEqual(f.remote, ['A'])
   assert.deepEqual(f.notices, [])
@@ -352,9 +359,9 @@ test('全删未命中的路由、草稿、自动化和其他用户渠道均保�
   f.settle({ success: true, deleted_ids: ['A', 'unloaded'] })
   await pending
   await flush()
-  pushChange('late')
+  pushDeleted('late')
   await flush()
-  pushChange('late-outside', ResourceAction.DELETED, 'unloaded')
+  pushDeleted('late-outside', 'unloaded')
   await flush()
   assert.deepEqual(f.dismissed, ['A', 'unloaded'])
   assert.deepEqual(f.remaining(), ['B'])
@@ -375,7 +382,7 @@ test('全删跨帧回声含未知页时合并一次校准，回执外的删除�
   f.handlers.handleInlineBatchDelete()
   const pending = f.confirm().onConfirm()
   for (const id of ['unloaded', 'A', 'independent']) {
-    pushChange(id, ResourceAction.DELETED, id)
+    pushDeleted(id, id)
     await flush()
     assert.equal(f.pages.length, before)
   }
@@ -502,7 +509,10 @@ test('侧栏本机改名与推送合并，置顶和冲突仍各自回查', async
   await flush()
   const before = f.pages.length
   f.handlers.handleSessionMutation({ detail: { sessionId: 'A', patch: { title: 'new', version: '2' } } })
-  pushChange('renamed', ResourceAction.UPDATED)
+  pushEvent('renamed', anyPack(InvalidationSchema, create(InvalidationSchema, {
+    target: anyPack(SessionInfoKeySchema, create(SessionInfoKeySchema, { sessionId: 'A' })),
+    version: 2n,
+  })))
   await flush()
   f.handlers.handleSessionMutation({ detail: { sessionId: 'A', patch: { title: 'old', version: '1' } } })
   await flush()

@@ -38,7 +38,7 @@ sequenceDiagram
     A->>S: 发送第一句话
     S->>S: 自动标题提交后发进程内更新信号
     opt 属于普通网页会话且仍有权限
-        S-->>B: ResourceChanged 提示会话更新
+        S-->>B: Invalidation 提示按 SessionInfoKey 回查
         B->>S: 按需重查已加载的列表页
         B->>B: 原位更新标题
     end

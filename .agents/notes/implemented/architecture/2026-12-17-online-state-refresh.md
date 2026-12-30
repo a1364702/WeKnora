@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-[同步基线](../../../../docs/design/personal-assistant/08-decisions/004-sync-strategy.md)将业务表作为当前状态的依据。网页可先查列表，不用等待长连接；[账号连接](2026-12-18-centrifuge-resource-notifications.md)就绪或重连后，[列表模块](../../../../frontend/src/components/useWebSessionList.ts)重查已加载页，暂缓处理初始化期间的变化。此顺序替代基线中必须等连接再首查的要求。
+[同步基线](../../../../docs/design/personal-assistant/08-decisions/004-sync-strategy.md)将业务表作为当前状态的依据。网页可先查列表，不用等待长连接；[账号连接](2026-12-18-centrifuge-resource-notifications.md)就绪或重连后，[列表模块](../../../../frontend/src/composables/useWebSessionList.ts)重查已加载页，暂缓处理初始化期间的变化。此顺序替代基线中必须等连接再首查的要求。
 
 ## Alternatives considered
 

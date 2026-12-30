@@ -281,6 +281,7 @@ import { useUIStore } from '@/stores/ui';
 import KnowledgeBaseEditorModal from '@/views/knowledge/KnowledgeBaseEditorModal.vue';
 import { useKnowledgeBaseCreationNavigation } from '@/hooks/useKnowledgeBaseCreationNavigation';
 import { useChatStreamHandler, isAwaitingInput, isPromptCard } from '@/composables/useChatStreamHandler';
+import { useRemoteSessionStream } from '@/composables/useRemoteSessionStream';
 import { useChatScrollFollow } from '@/composables/useChatScrollFollow';
 import { clearCitationChunkCache } from '@/utils/citationChunkCache';
 import ChatReferencesDrawer from '@/components/ChatReferencesDrawer.vue';
@@ -789,7 +790,11 @@ watch([activitySessionId, isReplying, isImRecovering, currentAssistantMessageId]
     if (props.embeddedMode || !activitySessionId.value) return;
     // SSE may stay connected after a stop/complete event. The sidebar tracks
     // generation, not the transport, just like the composer's Stop button.
-    sessionActivity.update(activitySessionId.value, isReplying.value || isImRecovering.value, currentAssistantMessageId.value);
+    const running = isReplying.value || isImRecovering.value;
+    const activity = sessionActivity.entries[activitySessionId.value];
+    if (!running && activity?.detached) return;
+
+    sessionActivity.update(activitySessionId.value, running, currentAssistantMessageId.value);
 }, { flush: 'sync' });
 const historyLoading = ref(true);
 watch(activitySessionId, (id) => {
@@ -1154,6 +1159,7 @@ const {
     shouldRenderAssistantMessage,
     shouldShowGlobalTypingIndicator,
     handleMsgList,
+    mergeRemoteTurn,
     processStreamChunk,
     prepareForNewOutgoingMessage,
     prepareResumedMessage,
@@ -1167,11 +1173,15 @@ const {
     isAgentStreamSession,
     scrollToBottom,
     onError: (msg) => MessagePlugin.error(msg),
-    onPageAction: (prompt) => void respondToPageAction(
-        prompt,
-        !props.embeddedMode ? 'unavailable' : assistant.pageAccess ? 'enabled' : 'disabled',
-        { current: () => router.currentRoute.value.fullPath, push: (location) => router.push(location) },
-    ),
+    onPageAction: (prompt) => {
+        // 观察端回放的页面操作由发起端处理，不能抢先提交另一份结果。
+        if (lastStreamRequest.value?.method === 'GET') return;
+        void respondToPageAction(
+            prompt,
+            !props.embeddedMode ? 'unavailable' : assistant.pageAccess ? 'enabled' : 'disabled',
+            { current: () => router.currentRoute.value.fullPath, push: (location) => router.push(location) },
+        );
+    },
     preserveIncompleteStreamReactive: true,
     isFirstEnter,
     scrollContainer,
@@ -1188,46 +1198,21 @@ const {
             await hydrateSteerQueue();
         }
         if (version !== chatLoadVersion) return;
-        // Resume the trailing *assistant*, not simply the last row: a turn
-        // that absorbed a mid-run message ends with the injected user bubble
-        // in some orderings, and keying off that row would skip the resume
-        // entirely, leaving a running agent with no visible output.
+        if (isReplying.value || isImRecovering.value) return;
+
+        // 追加提问可能排在助手后面。向上翻页时不能抢占本地流或重接旧轮次。
         const lastMessage = findLastMessage(
             (message) => message.role === 'assistant' && !message.is_completed
         );
-        const locallyRunning = isReplying.value || isImRecovering.value;
-        // History reload can finish after sendMsg already marked this session
-        // running. Do not clear that marker just because the snapshot's last
-        // message still looks completed. A scanned incomplete assistant counts: a
-        // turn that absorbed a mid-run message leaves such a row in history even
-        // when the tail row is a user bubble.
-        if (!props.embeddedMode && !locallyRunning && !lastMessage) {
-            sessionActivity.update(activitySessionId.value, false);
+        const activity = !props.embeddedMode && sessionActivity.entries[activitySessionId.value];
+        if (!lastMessage) {
+            if (!props.embeddedMode && !activity?.detached) sessionActivity.update(activitySessionId.value, false);
+            return;
         }
-        if (lastMessage) {
-            isReplying.value = true;
-            // Such a turn renders as several assistant segments; only the
-            // persisted id addresses the row continue-stream and stop
-            // actually operate on.
-            const resumeId = persistedAssistantId(lastMessage);
-            currentAssistantMessageId.value = resumeId;
-            console.log('[Continue Stream] Set assistant message ID:', resumeId);
-            // Only IM-originated replies (channel === 'im') get the quiet poll-to-recover
-            // path: their answer is generated on the IM side and never streams through
-            // this server, so continue-stream always 404s even though the reply *is*
-            // coming. Web/api replies keep the original behaviour (a real failure to
-            // resume the stream still surfaces as an error) — we don't touch them.
-            isAttachingImStream.value = lastMessage.channel === 'im';
-            await startStream({
-                session_id: session_id.value,
-                query: resumeId,
-                method: 'GET',
-                url: '/api/v1/sessions/continue-stream',
-            });
-            // On success the stream resumed normally; on failure the error watcher
-            // already took over (quiet recovery for IM), so only clear the flag here.
-            if (version === chatLoadVersion && !error.value) isAttachingImStream.value = false;
-        }
+
+        const resumeId = persistedAssistantId(lastMessage);
+        if (activity?.detached && activity.messageId && activity.messageId !== resumeId) return;
+        await resumeAssistant(session_id.value, resumeId, lastMessage.channel === 'im');
     },
     onAgentQuery: (data, existingMessage) => {
         pendingStreamDebug.value = buildStreamDebugPayload();
@@ -1258,6 +1243,42 @@ const {
         void flushSteerAfterTurn(persistedAssistantId(message));
     },
 });
+
+if (!props.embeddedMode) {
+    useRemoteSessionStream({
+        sessionId: () => composerLocked.value ? '' : String(session_id.value || ''),
+        visit: () => chatLoadVersion,
+        entries: sessionActivity.entries,
+        busy: () => historyLoading.value || isReplying.value || isImRecovering.value || isStreaming.value,
+        read: async (id) => {
+            const result = await fetchMessageList({ session_id: id, created_at: '', limit: limit.value });
+            return result.data || [];
+        },
+        findReply: id => findLastMessage(row => row.role === 'assistant' && persistedAssistantId(row) === id),
+        merge: mergeRemoteTurn,
+        resume: resumeAssistant,
+    });
+}
+
+// 历史恢复和跨端跟随只读取已保存的助手消息，不重复提交用户问题。
+async function resumeAssistant(sessionId, resumeId, fromIm = false) {
+    const version = chatLoadVersion;
+    activitySessionId.value = sessionId;
+    currentAssistantMessageId.value = resumeId;
+    isReplying.value = true;
+    isAttachingImStream.value = fromIm;
+    fullContent.value = '';
+
+    await startStream({
+        session_id: sessionId,
+        query: resumeId,
+        method: 'GET',
+        url: '/api/v1/sessions/continue-stream',
+    });
+
+    // IM 回答无法续流时，由错误监听接手轮询。
+    if (version === chatLoadVersion && !error.value) isAttachingImStream.value = false;
+}
 
 const showGlobalTypingIndicator = computed(() =>
     shouldShowGlobalTypingIndicator(messagesList, loading.value, isImRecovering.value),
@@ -2003,6 +2024,8 @@ onChunk((data) => {
         return;
     }
     processStreamChunk(data);
+    // 续流收到停止事件后可能仍有心跳。只结束本地读取，不调用服务端停止接口。
+    if (data.response_type === 'stop' && lastStreamRequest.value?.method === 'GET') stopStream();
 });
 
 const handleSessionMutation = (event) => {
@@ -2133,8 +2156,8 @@ onMounted(async () => {
     }
 })
 const clearData = () => {
-    chatLoadVersion++;
     if (!props.embeddedMode) sessionActivity.detach(activitySessionId.value);
+    chatLoadVersion++;
     activitySessionId.value = '';
     stopStream();
     referencesDrawer.close();

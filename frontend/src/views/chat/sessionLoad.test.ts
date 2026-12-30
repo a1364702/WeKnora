@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { CanceledError } from 'axios'
-import { computed, ref, shallowReactive, watch } from 'vue'
+import { computed, effectScope, reactive, ref, shallowReactive, watch } from 'vue'
+import { useRemoteSessionStream } from '../../composables/useRemoteSessionStream'
+import { createSessionActivityState, type SessionActivity } from '../../stores/sessionActivityState'
 import { resourceVersion } from '../../realtime/version'
 import { isRequestCanceled } from '../../utils/requestContext'
 import { historyHasMoreAfterAttempt } from '../../utils/historyPagination'
@@ -47,6 +49,7 @@ function fixture(
     streams: any[] = [],
     errors: any[] = [],
     sent: any[] = []
+  const entries = reactive<Record<string, SessionActivity>>({})
   const context: Record<string, any> = {
     ref,
     computed,
@@ -88,7 +91,10 @@ function fixture(
     onBeforeRouteUpdate: (callback: typeof update) => {
       update = callback
     },
-    sessionActivity: { detach() {}, update() {} },
+    sessionActivity: { entries, ...createSessionActivityState(entries, async () => []) },
+    isStreaming: ref(false),
+    useRemoteSessionStream,
+    mergeRemoteTurn: (batch: any[]) => rows.push(...batch),
     activitySessionId: ref('A'),
     stopStream() {},
     referencesDrawer: { close() {} },
@@ -145,16 +151,25 @@ function fixture(
     block('const hydrateSteerQueue = ', 'const {\n    findLastMessage,') +
     block('watch(() => authStore.workspaceContext', 'const scrollFollow = ') +
     block('const getmsgList = ', '// 发送消息') +
+    block('async function resumeAssistant(', 'const showGlobalTypingIndicator = ') +
+    'function observeRemote() {\n' +
+    block('if (!props.embeddedMode) {\n    useRemoteSessionStream(', 'async function resumeAssistant(') +
+    '}\n' +
     after +
     block('const handleSessionMutation = ', 'onBeforeMount(') +
     block('const sendMsg = ', '    // 将@提及的知识库和文件信息存入用户消息') +
     'recordSend(value); };\n' +
     block('const clearData = ', '</script>') +
-    '\nreturn { currentSession, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue, handleSessionMutation, sendMsg, clearData };'
+    '\nreturn { currentSession, loadSessionAndHydrate, getmsgList, afterHistory, hydrateSteerQueue, handleSessionMutation, sendMsg, clearData, observeRemote };'
   const page = new Function(...Object.keys(context), code)(...Object.values(context))
   afterHistory = page.afterHistory
   return {
     page,
+    observe(t: TestContext) {
+      const scope = effectScope()
+      scope.run(page.observeRemote)
+      t.after(() => scope.stop())
+    },
     context,
     rows,
     hydrated,
@@ -168,6 +183,126 @@ function fixture(
     update: () => update({}, {}, () => {}),
   }
 }
+
+test('当前网页只跟随通知指定的回答，保留已有历史与分页位置', async t => {
+  const f = fixture({ messages: async () => ({ data: [
+    { id: 'old', role: 'assistant', is_completed: false },
+    { id: 'user', role: 'user', request_id: 'q1', content: '新问题' },
+    { id: 'answer', role: 'assistant', request_id: 'q1', is_completed: false },
+    { id: 'different', role: 'assistant', request_id: 'q2', is_completed: false },
+  ] }) })
+  f.rows.push({ id: 'existing' })
+  f.context.created_at.value = 'oldest'
+  f.observe(t)
+
+  f.context.sessionActivity.update('B', true, 'other', true)
+  f.context.sessionActivity.update('A', true, 'local')
+  await flush()
+  assert.deepEqual(f.calls, [])
+
+  f.context.sessionActivity.update('A', true, 'answer', true)
+  f.context.sessionActivity.update('A', true, 'answer', true)
+  await flush()
+  assert.deepEqual(f.rows.map(row => row.id), ['existing', 'user', 'answer'])
+  assert.equal(f.context.created_at.value, 'oldest')
+  assert.deepEqual(f.streams, [
+    { session_id: 'A', query: 'answer', method: 'GET', url: '/api/v1/sessions/continue-stream' },
+  ])
+})
+
+test('远端快速完成时补齐终态，不向旧的未完成消息发起续流', async t => {
+  const held = deferred()
+  const reply = { id: 'answer', role: 'assistant', request_id: 'q1' }
+  let reads = 0
+  const f = fixture({ messages: async () => ++reads === 1 ? held.promise : {
+    data: [{ ...reply, is_completed: true, content: '已完成' }],
+  } })
+  f.observe(t)
+  f.context.sessionActivity.update('A', true, 'answer', true)
+  await flush()
+  f.context.sessionActivity.update('A', false, 'answer')
+  held.resolve({ data: [{ ...reply, is_completed: false }] })
+  await flush()
+
+  assert.equal(f.rows[0].content, '已完成')
+  assert.deepEqual(f.streams, [])
+})
+
+test('历史加载期间保留远端通知，开始和结束同轮到达也能看见回答', async t => {
+  const f = fixture({ messages: async () => ({ data: [{ id: 'done', role: 'assistant', is_completed: true }] }) })
+  f.context.historyLoading.value = true
+  f.observe(t)
+  f.context.sessionActivity.update('A', true, 'done', true)
+  f.context.sessionActivity.update('A', false, 'done')
+  await flush()
+  assert.equal(f.calls.length, 0)
+
+  f.context.historyLoading.value = false
+  await flush()
+  assert.equal(f.rows[0].id, 'done')
+  assert.deepEqual(f.streams, [])
+})
+
+test('切换工作区使旧会话的远端接流请求失效', async t => {
+  const held = deferred()
+  const f = fixture({ messages: () => held.promise })
+  f.observe(t)
+  f.context.sessionActivity.update('A', true, 'answer', true)
+  await flush()
+  assert.equal(f.calls.length, 1)
+  f.context.authStore.workspaceContext = {}
+  held.resolve({ data: [{ id: 'answer', role: 'assistant', is_completed: false }] })
+  await flush()
+  assert.deepEqual(f.rows, [])
+  assert.deepEqual(f.streams, [])
+})
+
+test('后发通知先返回时，旧轮次不能插入消息或抢占流', async t => {
+  const held = deferred()
+  let reads = 0
+  const f = fixture({ messages: async () => ++reads === 1 ? held.promise : {
+    data: [{ id: 'new', role: 'assistant', is_completed: false }],
+  } })
+  f.observe(t)
+  f.context.sessionActivity.update('A', true, 'old', true)
+  await flush()
+  f.context.sessionActivity.update('A', true, 'new', true)
+  await flush()
+  held.resolve({ data: [{ id: 'old', role: 'assistant', is_completed: true }] })
+  await flush()
+
+  assert.deepEqual(f.rows.map(row => row.id), ['new'])
+  assert.deepEqual(f.streams.map(stream => stream.query), ['new'])
+})
+
+test('等待确认的回答只补历史，嵌入页不观察网页通知', async t => {
+  const f = fixture({ messages: async () => ({
+    data: [{ id: 'suspended', role: 'assistant', is_completed: false, run_state: 'awaiting_input' }],
+  }) })
+  const embedded = fixture({ embedded: true })
+  for (const page of [f, embedded]) {
+    page.observe(t)
+    page.context.sessionActivity.update('A', true, 'suspended', true)
+  }
+  await flush()
+
+  assert.equal(f.rows[0].id, 'suspended')
+  assert.deepEqual(f.streams, [])
+  assert.deepEqual(embedded.calls, [])
+})
+
+test('本机正在处理历史续流时，不再为同一轮建立第二条连接', async t => {
+  const f = fixture()
+  f.context.isReplying.value = true
+  f.context.currentAssistantMessageId.value = 'reply'
+  f.rows.push({ id: 'reply', role: 'assistant', is_completed: false })
+  f.observe(t)
+  f.context.sessionActivity.update('A', true, 'reply', true)
+  await f.page.afterHistory()
+  await flush()
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.streams, [])
+})
 
 test('工作区切换时原路由不变，待发首问也不能继续发送', async () => {
   const held = deferred()
@@ -219,6 +354,23 @@ test('远端删除只停止当前会话，保留消息和输入草稿', async ()
   assert.equal(f.context.session_id.value, 'A')
   assert.equal(f.context.firstQuery.value, '未发送')
   assert.deepEqual(f.rows, [{ id: 'message' }])
+})
+
+test('两端都处理停止帧，观察端处理完再结束本地续流', () => {
+  const chunk = new Function(
+    'onChunk', 'processStreamChunk', 'lastStreamRequest', 'stopStream',
+    block('onChunk((data) => {', 'const handleSessionMutation = '),
+  )
+  for (const method of ['GET', 'POST']) {
+    const calls: string[] = []
+    chunk(
+      (receive: Function) => receive({ response_type: 'stop', id: 'request', done: true }),
+      (data: { response_type: string }) => calls.push(data.response_type),
+      ref({ method }),
+      () => calls.push('close'),
+    )
+    assert.deepEqual(calls, method === 'GET' ? ['stop', 'close'] : ['stop'])
+  }
 })
 
 test('迟到的单轮标题只通知列表回查，旧版本回执不覆盖手动标题', () => {

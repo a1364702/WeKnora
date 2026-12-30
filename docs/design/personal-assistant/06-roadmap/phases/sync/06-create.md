@@ -6,7 +6,7 @@ v1.2 · 2026-12-27 · 1A 创建防重已接入，双端待验收 · [总目录](
 
 ## 一次创建只占一行
 
-[网页创建入口](../../../../../../frontend/src/components/useWebSessionCreate.ts)为新对话及共享智能体入口的每次创建意图分配 `client_request_id`，同页同一意图超时重发沿用原 UUID，重复点击合并。明确新建、切换身份或路由会作废旧意图；页面刷新不恢复该键。助手、非网页或代为操作的调用不支持此字段，省略时仍走原创建流程，不保证跨请求去重。
+[网页创建入口](../../../../../../frontend/src/composables/useWebSessionCreate.ts)为新对话及共享智能体入口的每次创建意图分配 `client_request_id`，同页同一意图超时重发沿用原 UUID，重复点击合并。明确新建、切换身份或路由会作废旧意图；页面刷新不恢复该键。助手、非网页或代为操作的调用不支持此字段，省略时仍走原创建流程，不保证跨请求去重。
 
 ```http
 POST /api/v1/sessions HTTP/1.1
@@ -32,12 +32,12 @@ sequenceDiagram
     G->>D: 同事务写请求回执、会话和版本
     D-->>G: 提交成功
     G-->>A: 201 和版本 1
-    G-->>B: ResourceChanged，session / CREATED
+    G-->>B: Invalidation，SessionInfoKey 指向 s7，版本 1
     B->>G: 回查列表并按 ID 合并
     A->>G: 发首问
     G->>D: 标题仍可自动填写时才写入
     D-->>G: 成功变更后提交
-    G-->>B: ResourceChanged，session / UPDATED
+    G-->>B: Invalidation，同一 SessionInfoKey，版本 2
 ```
 
 ## 让重发拿到原结果

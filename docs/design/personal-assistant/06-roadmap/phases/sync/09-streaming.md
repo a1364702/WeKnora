@@ -1,6 +1,18 @@
 # 06.S09 AI 流式运行同步
 
-v1.0 · 状态：1C 目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [消息内容](08-messages.md) · [协议](02-protocol.md) · [断线恢复](10-recovery.md)
+v1.1 · 状态：1C 网页跟随部分接入，完整运行恢复待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [消息内容](08-messages.md) · [协议](02-protocol.md) · [断线恢复](10-recovery.md)
+
+## 当前网页的跟随路径
+
+对话开始、保存完成时通过 [SessionRunState](02-protocol.md) 通知本人租户频道。[运行状态监听](../../../../../../frontend/src/composables/useSessionActivitySync.ts)更新侧栏共享标记。只有打开同一对话的[聊天页](../../../../../../frontend/src/views/chat/index.vue)会启动[远端跟随](../../../../../../frontend/src/composables/useRemoteSessionStream.ts)。页面按通知中的助手 ID 读取最近一页，用 `request_id` 配对本轮问题，只合并该轮。已完成或等待输入时直接展示历史；生成中复用 `GET /api/v1/sessions/continue-stream/{session_id}?message_id=...`。观察端不重复提交问题，不代替发起端回应页面操作。
+
+打开历史、本地发送或其他流占用页面时推迟跟随。离开会话或切换工作区后丢弃旧请求结果。开始和结束通知紧邻到达时，若在途读取仍只有占位消息，再读一次确认。该路径依赖在线通知和最近一页数据，尚不保证漏收期间的完整补齐。下文的独立运行记录、快照和片段协议仍是目标设计。
+
+### 当前网页停止生成
+
+1. 任一有权操作的网页用本轮助手消息 ID 调用 `POST /api/v1/sessions/{session_id}/stop`。[StopSession](../../../../../../internal/handler/session/stream.go) 验证所有者、租户和消息归属后写入停止标记。HTTP 成功表示停止请求已受理，生成端负责确认结果。关闭页面或切换会话只结束观察。
+2. 发起端 SSE 和后台观察器都可能读到停止标记。[本轮收尾](../../../../../../internal/handler/session/qa_run_status.go)只接受一次终态。快答停止后保存已收到的内容；Agent 等执行退出后再保存步骤和正文，并丢弃排队追问。保存成功发布 `CANCELLED`，保存失败发布 `FAILED`。等待审批的正常暂停发布 `AWAITING_INPUT`，后续恢复仍使用原消息 ID。
+3. SSE 回放和实时读取遇到 `stop` 都先发出缓存的正文，再结束读取。页面保留已显示的内容，侧栏按会话和助手消息 ID 清除运行标记。当前 `revision` 仅区分本轮开始与结束，不提供跨轮排序或服务重启恢复。
 
 ## 一次发送只启动一轮
 
@@ -34,7 +46,7 @@ flowchart TD
 
 ## 让两端拼出相同的回答
 
-在 `internal/handler/session/agent_stream_handler.go` 的 `handleFinalAnswer` 和快答输出处，把同段连续文字合成小批，更新运行快照中的内容和末序号后再发送。遇到工具、确认或结束先提交缓冲文字。账号公共连接拟只发运行状态摘要，具体消息类型待定义。会话详情流就绪后先查快照，重连时按当前状态初始化。以下 `AnswerDelta` 是 1C 独立详情 SSE 的提案示例，不是账号 WebSocket 帧。
+在 `internal/handler/session/agent_stream_handler.go` 的 `handleFinalAnswer` 和快答输出处，把同段连续文字合成小批，更新运行快照中的内容和末序号后再发送。遇到工具、确认或结束先提交缓冲文字。会话详情流就绪后先查快照，重连时按当前状态初始化。以下 `AnswerDelta` 是 1C 独立详情 SSE 的提案示例，不是账号 WebSocket 帧。
 
 ```text
 event: answer.delta
