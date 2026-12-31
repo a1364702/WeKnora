@@ -788,6 +788,7 @@ type sseStreamContext struct {
 	endMu         sync.Mutex                 // 串行化快答正文写入与本轮收尾权的领取，不覆盖数据库或网络调用。
 	endStatus     sessionv1.SessionRunStatus // 零值表示尚未收尾；重复停止和迟到的完成不能覆盖首个终态。
 	checkStop     func() bool                // 与后台轮询共用游标，收尾前检查尚未消费的停止标记。
+	clearActive   func()                     // 开始通知时取得的本机轮次清理函数，未登记时为空。
 }
 
 // setupSSEStream sets up the SSE streaming context
@@ -1555,6 +1556,14 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 	go func() {
 		defer close(asyncDone)
 		var serviceErr error
+		// Agent 退出即结束本段，包括执行权转移。快答成功返回时后台可能还没输出第一段。
+		defer func() {
+			if mode == qaModeAgent {
+				streamCtx.clearActiveTurn()
+			} else if serviceErr != nil {
+				streamCtx.clearUnclaimedTurn()
+			}
+		}()
 		defer func() {
 			if r := recover(); r != nil {
 				serviceErr = fmt.Errorf("QA panic: %v", r)
@@ -1618,6 +1627,7 @@ func (h *Handler) executeQA(reqCtx *qaRequestContext, mode qaMode, generateTitle
 		var stageName string
 		if mode == qaModeNormal {
 			stageName = "knowledge_qa_execution"
+			qaReq.OnStreamExit = streamCtx.clearUnclaimedTurn
 			serviceErr = h.sessionService.KnowledgeQA(streamCtx.asyncCtx, qaReq, streamCtx.eventBus)
 		} else {
 			stageName = "agent_execution"
@@ -2106,6 +2116,7 @@ func (h *Handler) completeQuickAnswerTurn(
 	if streamCtx == nil || streamCtx.assistantMessage == nil {
 		return
 	}
+	defer streamCtx.clearActiveTurn()
 	// A stop can cancel the generation context after the final answer event
 	// was queued. Preserve the streamed answer just as the Agent defer does.
 	ctx = context.WithoutCancel(ctx)

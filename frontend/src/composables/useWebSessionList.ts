@@ -18,6 +18,7 @@ import {
   prependSessionToWebBucket,
   type SidebarSessionBucket,
 } from '../components/sessionSidebarBuckets'
+import { usePageRecovery } from './usePageRecovery'
 
 interface WebSessionList {
   bucket: () => SidebarSessionBucket
@@ -40,11 +41,13 @@ export function useWebSessionList(context: WorkspaceContext, list: WebSessionLis
   const scheduler = useResourceRefresh(context.signal, readPages)
   let firstPage = 1
   let connection: AbortSignal | undefined
+  let lastReadyAt = 0
   let targetPage = 1
 
   function initialize(signal: AbortSignal) {
     if (context.signal.aborted) return
     connection = signal
+    lastReadyAt = Date.now()
     scheduler.cancel()
     refreshing.clear()
     return refresh()
@@ -221,6 +224,12 @@ export function useWebSessionList(context: WorkspaceContext, list: WebSessionLis
   }
 
   useInvalidation(SessionInfoKeySchema, { initialize, invalidate })
+  usePageRecovery(() => {
+    // 唤醒只补查漏收的变化，避开在途续页和同一次恢复引起的连接初始化。
+    if (context.signal.aborted || scheduler.running) return
+    if (connection && !connection.aborted && Date.now() - lastReadyAt < 1_000) return
+    void refresh()
+  })
   // 删除事实不等待初始化，避免旧分页先把该行放回列表。
   onScopeDispose(realtime.on(SessionDeletedSchema, removed))
   // 登录成功即可查询；实时连接稍后就绪时再校准一次。

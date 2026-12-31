@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { getMessageList } from '@/api/chat/index'
 import { useAuthStore } from './auth'
 import {
+  activityMessages,
   createSessionActivityState,
   restoreSessionActivity,
   serializeSessionActivity,
@@ -16,7 +17,7 @@ export const useSessionActivityStore = defineStore('sessionActivity', () => {
   const unread = reactive<Record<string, true>>({})
   const activity = createSessionActivityState(entries, async sessionId => {
     const result = await getMessageList({ session_id: sessionId, limit: 20, created_at: '' })
-    return result.data || []
+    return activityMessages(result.data || [], result.active_assistant_message_id)
   }, unread)
   const auth = useAuthStore()
 

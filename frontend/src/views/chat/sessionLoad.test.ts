@@ -4,6 +4,8 @@ import test, { type TestContext } from 'node:test'
 import { CanceledError } from 'axios'
 import { computed, effectScope, reactive, ref, shallowReactive, watch } from 'vue'
 import { useRemoteSessionStream } from '../../composables/useRemoteSessionStream'
+import { resolveSessionOrigin } from '../../components/sessionGrouping'
+import { realtime } from '../../realtime/dispatcher'
 import { createSessionActivityState, type SessionActivity } from '../../stores/sessionActivityState'
 import { resourceVersion } from '../../realtime/version'
 import { isRequestCanceled } from '../../utils/requestContext'
@@ -32,7 +34,7 @@ const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 function fixture(
   options: {
     session?: (id: string) => Promise<any>
-    messages?: (query: any) => Promise<any>
+    messages?: (query: any, signal?: AbortSignal) => Promise<any>
     queue?: (id: string) => Promise<any>
     embedded?: boolean
     stream?: () => Promise<void>
@@ -65,9 +67,9 @@ function fixture(
     steerQueue: ref([]),
     getSession:
       options.session ?? (async (id: string) => ({ data: { id, last_request_state: id } })),
-    fetchMessageList: async (query: any) => {
+    fetchMessageList: async (query: any, signal?: AbortSignal) => {
       calls.push({ ...query })
-      return options.messages ? options.messages(query) : { data: [] }
+      return options.messages ? options.messages(query, signal) : { data: [] }
     },
     listSteerSession: options.queue ?? (async () => ({ items: [] })),
     useSettingsStoreInstance: {
@@ -94,10 +96,20 @@ function fixture(
     sessionActivity: { entries, ...createSessionActivityState(entries, async () => []) },
     isStreaming: ref(false),
     useRemoteSessionStream,
+    resolveSessionOrigin,
+    isAwaitingInput: (row: any) => row.run_state === 'awaiting_input',
+    scrollFollow: { preserveReadingPosition() {} },
+    replaceMessageRows: (batch: any[]) => rows.splice(0, rows.length, ...batch),
+    notifySessionMutation: (detail: any) => calls.push(detail),
     mergeRemoteTurn: (batch: any[]) => rows.push(...batch),
     activitySessionId: ref('A'),
     stopStream() {},
     referencesDrawer: { close() {} },
+    attachmentDrawer: { close() {} },
+    sandboxPanel: { close() {} },
+    childTabs: { reset() {} },
+    backgroundItems: ref([]),
+    workOutputVisible: ref(false),
     fullContent: ref(''),
     recoverPollTimer: null,
     isImRecovering: ref(false),
@@ -137,12 +149,12 @@ function fixture(
   context.created_at = ref('')
   context.currentAssistantMessageId = ref('')
   context.limit = ref(20)
-  let afterHistory!: () => Promise<void>
-  context.handleMsgList = async (batch: any[]) => {
+  let afterHistory!: (activeId?: string, older?: boolean) => Promise<void>
+  context.handleMsgList = async (batch: any[], older: boolean, _height: number, activeId?: string) => {
     rows.push(...batch)
-    await afterHistory()
+    await afterHistory(activeId, older)
   }
-  const after = block('    onAfterMsgList: async () => {', '    onAgentQuery: ')
+  const after = block('    onAfterMsgList: async (', '    onAgentQuery: ')
     .replace('    onAfterMsgList: ', 'const afterHistory = ')
     .replace(/,\s*$/, ';\n')
   const code =
@@ -152,9 +164,10 @@ function fixture(
     block('watch(() => authStore.workspaceContext', 'const scrollFollow = ') +
     block('const getmsgList = ', '// 发送消息') +
     block('async function resumeAssistant(', 'const showGlobalTypingIndicator = ') +
+    block('function loadHistorySuggestions()', 'let recoverSession;') +
     'function observeRemote() {\n' +
-    block('if (!props.embeddedMode) {\n    useRemoteSessionStream(', 'async function resumeAssistant(') +
-    '}\n' +
+    block('let recoverSession;', 'async function resumeAssistant(') +
+    'return recoverSession; }\n' +
     after +
     block('const handleSessionMutation = ', 'onBeforeMount(') +
     block('const sendMsg = ', '    // 将@提及的知识库和文件信息存入用户消息') +
@@ -167,8 +180,9 @@ function fixture(
     page,
     observe(t: TestContext) {
       const scope = effectScope()
-      scope.run(page.observeRemote)
+      const recover = scope.run(page.observeRemote)
       t.after(() => scope.stop())
+      return recover as (failedId?: string) => void
     },
     context,
     rows,
@@ -183,6 +197,174 @@ function fixture(
     update: () => update({}, {}, () => {}),
   }
 }
+
+test('首屏只接入本次查询确认的助手，向上翻页和失效占位均不接流', async () => {
+  for (const activeId of ['live', '']) {
+    const f = fixture({ messages: async () => ({ active_assistant_message_id: activeId, data: [
+      { id: 'live', role: 'assistant', is_completed: false, created_at: 'recent' },
+      { id: 'stale', role: 'assistant', is_completed: false },
+    ] }) })
+    f.page.currentSession.value = { id: 'A' }
+    await f.page.getmsgList({ session_id: 'A' })
+    assert.deepEqual(f.streams.map(stream => stream.query), activeId ? ['live'] : [])
+    f.context.hasMoreHistory.value = true
+    f.context.isReplying.value = false
+    f.context.created_at.value = 'newer'
+    await f.page.getmsgList({ session_id: 'A' }, true)
+    assert.equal(f.streams.length, activeId ? 1 : 0)
+  }
+})
+
+test('上次离开时的标记已经过期，改为接入已确认的新轮次', async t => {
+  const f = fixture({ messages: async () => ({ active_assistant_message_id: 'new', data: [
+    { id: 'old', role: 'assistant', is_completed: false },
+    { id: 'new', role: 'assistant', is_completed: false },
+  ] }) })
+  f.page.currentSession.value = { id: 'A' }
+  f.context.sessionActivity.update('A', true, 'old', true)
+  f.observe(t)
+  await flush()
+  assert.deepEqual(f.streams.map(stream => stream.query), ['new'])
+})
+
+test('恢复期间本机发问或切换空间，旧响应不能覆盖新消息', async t => {
+  for (const change of ['send', 'switch']) {
+    const held = deferred()
+    const f = fixture({ messages: () => held.promise })
+    f.page.currentSession.value = { id: 'A' }
+    f.observe(t)()
+    await flush()
+    if (change === 'send') f.context.isReplying.value = true
+    else f.context.authStore.workspaceContext = {}
+    f.rows.push({ id: 'local' })
+    held.resolve({ active_assistant_message_id: 'old', data: [{ id: 'old', role: 'assistant' }] })
+    await flush()
+    assert.deepEqual(f.rows, [{ id: 'local' }])
+    assert.deepEqual(f.streams, [])
+  }
+})
+
+test('漏掉多轮通知后重连，替换历史并只接续服务端确认的回答', async t => {
+  const f = fixture({ messages: async () => ({ active_assistant_message_id: 'live', data: [
+    { id: 'question', role: 'user', created_at: 'now' },
+    { id: 'done', role: 'assistant', content: '完整回答', is_completed: true },
+    { id: 'live', role: 'assistant', is_completed: false },
+    { id: 'orphan', role: 'assistant', is_completed: false },
+  ] }) })
+  f.page.currentSession.value = { id: 'A' }
+  f.context.firstQuery.value = '草稿'
+  f.context.limit.value = 4
+  f.context.hasMoreHistory.value = false
+  f.rows.push({ id: 'removed' }, { id: 'done', content: '半句' })
+  realtime.setReady(true)
+  t.after(() => realtime.setReady(false))
+  f.observe(t)
+  realtime.setReady(false)
+  realtime.setReady(true)
+  await flush()
+  assert.deepEqual(f.rows.map(row => row.id), ['question', 'done', 'live', 'orphan'])
+  assert.equal(f.rows[1].content, '完整回答')
+  assert.equal(f.context.created_at.value, 'now')
+  assert.equal(f.context.hasMoreHistory.value, true)
+  assert.equal(f.context.firstQuery.value, '草稿')
+  assert.deepEqual(f.hydrated, [])
+  assert.deepEqual(f.streams, [{ session_id: 'A', query: 'live', method: 'GET', url: '/api/v1/sessions/continue-stream' }])
+})
+
+test('回查期间又断线，迟到结果不能盖过新连接，空历史清除旧行', async t => {
+  const held = deferred()
+  let first: AbortSignal | undefined
+  const f = fixture({ messages: async (_, signal) => {
+    if (first) return { data: [], active_assistant_message_id: '' }
+    first = signal
+    return held.promise
+  } })
+  f.rows.push({ id: 'old' })
+  f.page.currentSession.value = { id: 'A' }
+  f.observe(t)
+  t.after(() => realtime.setReady(false))
+  realtime.setReady(true)
+  await flush()
+  realtime.setReady(false)
+  assert.equal(first?.aborted, true)
+  realtime.setReady(true)
+  await flush()
+  held.resolve({ data: [{ id: 'stale' }] })
+  await flush()
+  assert.deepEqual(f.rows, [])
+  assert.equal(f.context.hasMoreHistory.value, false)
+})
+
+test('恢复查询中收到新通知，废弃旧结果再核对，等待确认只恢复卡片', async t => {
+  const held = deferred()
+  let reads = 0
+  const f = fixture({ messages: async () => ++reads === 1 ? held.promise : {
+    active_assistant_message_id: '', data: [{ id: 'new', role: 'assistant', run_state: 'awaiting_input' }],
+  } })
+  f.page.currentSession.value = { id: 'A' }
+  f.observe(t)()
+  await flush()
+  f.context.sessionActivity.update('A', true, 'new', true)
+  await flush()
+  held.resolve({ data: [{ id: 'old' }] })
+  await flush()
+  assert.deepEqual(f.rows.map(row => row.id), ['new'])
+  assert.deepEqual(f.streams, [])
+  assert.equal(f.context.sessionActivity.entries.A, undefined)
+})
+
+test('正在接流时延后核对，失败的续流只补读一次，不重复发问', async t => {
+  const f = fixture({ messages: async () => ({ active_assistant_message_id: 'live', data: [
+    { id: 'live', role: 'assistant', is_completed: false },
+  ] }) })
+  f.page.currentSession.value = { id: 'A' }
+  f.context.isStreaming.value = true
+  f.rows.push({ id: 'live', role: 'assistant', content: '半句', is_completed: false })
+  const recover = f.observe(t)
+  recover('live')
+  await flush()
+  assert.deepEqual(f.calls, [])
+  f.context.isStreaming.value = false
+  await flush()
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.rows[0].content, '半句')
+  assert.deepEqual(f.streams, [])
+})
+
+test('阅读旧消息时回查到原游标，补齐中间页，翻页失败时不替换现有行', async t => {
+  let fail = true
+  const f = fixture({ messages: async ({ created_at }) => {
+    if (created_at && fail) throw new Error('offline')
+    return { data: created_at ? [{ id: 'old', created_at: '2026-12-20' }] : [
+      { id: 'mid', created_at: '2026-12-21' }, { id: 'new', created_at: '2026-12-22' },
+    ] }
+  } })
+  f.page.currentSession.value = { id: 'A' }
+  f.rows.push({ id: 'old' })
+  f.context.limit.value = 2
+  f.context.userHasScrolledUp.value = true
+  f.context.created_at.value = '2026-12-20'
+  const recover = f.observe(t)
+  recover()
+  await flush()
+  assert.deepEqual(f.rows.map(row => row.id), ['old'])
+  fail = false
+  recover()
+  await flush()
+  assert.deepEqual(f.rows.map(row => row.id), ['old', 'mid', 'new'])
+  assert.equal(f.context.hasMoreHistory.value, false)
+})
+
+test('权限失效后隐藏旧消息并核对列表，不发删除通知', async t => {
+  const f = fixture({ messages: async () => { throw { status: 403 } } })
+  f.page.currentSession.value = { id: 'A' }
+  f.rows.push({ id: 'private' })
+  f.observe(t)()
+  await flush()
+  assert.deepEqual(f.rows, [])
+  assert.equal(f.page.currentSession.value, null)
+  assert.deepEqual(f.calls.at(-1), { sessionId: 'A' })
+})
 
 test('当前网页只跟随通知指定的回答，保留已有历史与分页位置', async t => {
   const f = fixture({ messages: async () => ({ data: [

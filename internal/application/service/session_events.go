@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/event"
+	sessionv1 "github.com/Tencent/WeKnora/internal/gen/weknora/session/v1"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -53,13 +55,52 @@ func (s *sessionService) verifySessionSources(ctx context.Context, batch ...*eve
 	}
 }
 
-// NotifyRunStatusChanged 只接受本轮的运行信息，归属和来源按服务端会话记录重新确定。
+// 同时核对登录账号、网页身份和当前租户。代办、渠道访问和切换到其他执行租户的调用均不能认领网页轮次。
+func webTurnScope(ctx context.Context, sessionID string) (event.SessionScope, bool) {
+	caller, hasCaller := ctx.Value(types.CallerContextKey).(types.Caller)
+	principal, hasPrincipal := ctx.Value(types.PrincipalContextKey).(types.Principal)
+	tenantID, _ := types.TenantIDFromContext(ctx)
+	userID, _ := types.UserIDFromContext(ctx)
+	_, apiKey := types.TenantAPIKeyScopeFromContext(ctx)
+	if !hasCaller || !hasPrincipal || apiKey || types.PrincipalAuthSourceFromContext(ctx) != types.AuthSourceWeb ||
+		principal.Type != types.PrincipalWebUser || types.ActingViaFromContext(ctx) != "" ||
+		tenantID == 0 || tenantID != caller.TenantID || strings.TrimSpace(userID) == "" ||
+		userID != caller.UserID || userID != principal.ID || sessionID == "" {
+		return event.SessionScope{}, false
+	}
+	return event.SessionScope{SessionID: sessionID, TenantID: tenantID, OwnerID: userID, Source: types.AuthSourceWeb}, true
+}
+
+// ActiveAssistantMessageID 仅供最新页取候选值，调用方仍须在本次获准读取的消息中核对。
+func (s *sessionService) ActiveAssistantMessageID(ctx context.Context, sessionID string) string {
+	scope, ok := webTurnScope(ctx, sessionID)
+	if !ok {
+		return ""
+	}
+	if id, found := s.activeWebTurns.Load(scope); found {
+		return *id.(*string)
+	}
+	return ""
+}
+
+// NotifyRunStatusChanged 在发布开始通知前复用已核实的会话来源登记本机轮次。
+// 调用方在本次运行结束时调用返回的清理函数；未登记时返回 nil。
 func (s *sessionService) NotifyRunStatusChanged(
 	ctx context.Context, session *types.Session, data event.SessionRunEventData,
-) {
+) func() {
 	data.SessionScope = sessionScope(session)
 	s.verifySessionSources(ctx, &data.SessionScope)
+	var clear func()
+	if data.Status == sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING && strings.TrimSpace(data.AssistantMessageID) != "" {
+		if scope, ok := webTurnScope(ctx, session.ID); ok && scope == data.SessionScope {
+			// 审批恢复会复用助手 ID。按本次登记的地址清理，迟到的退出不会删掉新一段。
+			id := data.AssistantMessageID
+			s.activeWebTurns.Store(scope, &id)
+			clear = func() { s.activeWebTurns.CompareAndDelete(scope, &id) }
+		}
+	}
 	s.events.Session.RunStatusChanged.EmitAfterCommit(ctx, data)
+	return clear
 }
 
 // 排序变化不是内容修改，保留实际版本，交给各订阅者判断是否需要处理。

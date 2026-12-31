@@ -28,7 +28,7 @@ test('resume and stop address the persisted assistant id, not a fork id', () => 
   const fork = readFileSync(new URL('../../utils/steerStreamFork.ts', import.meta.url), 'utf8')
   assert.match(fork, /export function persistedAssistantId/)
 
-  const start = source.indexOf('onAfterMsgList: async ()')
+  const start = source.indexOf('onAfterMsgList: async (')
   const end = source.indexOf('onAgentQuery:', start)
   assert.notEqual(start, -1)
   assert.notEqual(end, -1)
@@ -44,7 +44,7 @@ test('resume and stop address the persisted assistant id, not a fork id', () => 
   // An injected user row can be the last entry in the list. Keying the resume
   // off the tail row would then skip continue-stream and the still-running
   // agent would produce nothing visible.
-  assert.match(hook, /findLastMessage\(\s*\(message\) => message\.role === 'assistant' && !message\.is_completed\s*\)/)
+  assert.match(hook, /findLastMessage\(message => message\.role === 'assistant' && !message\.is_completed/)
   assert.doesNotMatch(hook, /messagesList\[messagesList\.length - 1\]/)
 })
 

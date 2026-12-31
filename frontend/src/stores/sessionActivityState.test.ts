@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { reactive } from 'vue'
 import {
+  activityMessages,
   createSessionActivityState,
   restoreSessionActivity,
   serializeSessionActivity,
@@ -28,6 +29,25 @@ test('tracks multiple sessions and keeps detached replies until completion', asy
   assert.equal(entries.a, undefined)
   state.update('b', false)
   assert.deepEqual(Object.keys(entries), [])
+})
+
+test('重新核对未完成的占位时只承认当前网页轮次，保留 IM 进度', async () => {
+  const entries = reactive<Record<string, SessionActivity>>({})
+  const rows = ['old', 'live', 'im'].map(id => ({ id, channel: id === 'im' ? 'im' : 'web', role: 'assistant', is_completed: false }))
+  const state = createSessionActivityState(entries, async () => activityMessages(rows, 'live'))
+  for (const row of rows) state.update(row.id, true, row.id, true)
+  await state.refresh()
+  assert.deepEqual(Object.keys(entries), ['live', 'im'])
+})
+
+test('恢复时遇到等待确认的回答，侧栏结束生成提示', async () => {
+  const entries = reactive<Record<string, SessionActivity>>({})
+  const state = createSessionActivityState(entries, async () => [
+    { id: 'reply', role: 'assistant', is_completed: false, run_state: 'awaiting_input' },
+  ])
+  state.update('A', true, 'reply', true)
+  await state.refresh()
+  assert.equal(entries.A, undefined)
 })
 
 test('a stale poll cannot clear a reattached stream or a new turn', async () => {

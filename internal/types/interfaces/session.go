@@ -78,8 +78,10 @@ type SessionService interface {
 	) (*types.RetrievalResult, error)
 	// AgentQA performs agent-based question answering with conversation history and streaming support.
 	AgentQA(ctx context.Context, req *types.QARequest, eventBus *event.EventBus) error
-	// NotifyRunStatusChanged 在本轮状态已确认后通知订阅者，归属取自服务端会话记录。
-	NotifyRunStatusChanged(ctx context.Context, session *types.Session, data event.SessionRunEventData)
+	// NotifyRunStatusChanged 按服务端记录通知订阅者。开始时若返回非空函数，运行方须在收尾或异常退出时调用，可重复调用。
+	NotifyRunStatusChanged(ctx context.Context, session *types.Session, data event.SessionRunEventData) func()
+	// ActiveAssistantMessageID 返回本人当前租户网页会话的本机运行候选，空串表示未命中，不能替代消息读取授权。
+	ActiveAssistantMessageID(ctx context.Context, sessionID string) string
 }
 
 // SessionRepository defines the session repository interface

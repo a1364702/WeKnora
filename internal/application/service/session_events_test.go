@@ -199,6 +199,73 @@ func TestSessionEventRunStatus(t *testing.T) {
 	require.Equal(t, data.Status, deliveries[0].Message.(*sessionv1.SessionRunState).Status)
 }
 
+func TestActiveAssistantMessageID(t *testing.T) {
+	web := func(tenantID uint64, userID string) context.Context {
+		ctx := testSessionScopeContext(tenantID, userID)
+		ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceWeb)
+		ctx = types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: userID})
+		return types.WithCaller(ctx, types.Caller{TenantID: tenantID, UserID: userID})
+	}
+	ctx := web(1, "alice")
+	row := &types.Session{ID: "s", UserID: "alice", TenantID: 1, OwnerAuthSource: types.AuthSourceWeb}
+	events, err := event.NewEvents(event.NewEventBus())
+	require.NoError(t, err)
+	svc := &sessionService{events: events, sessionRepo: &sessionSourceRepo{}}
+	start := func(ctx context.Context, session *types.Session, id string) func() {
+		return svc.NotifyRunStatusChanged(ctx, session, event.SessionRunEventData{
+			Status: sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING, AssistantMessageID: id,
+		})
+	}
+	for name, denied := range map[string]context.Context{
+		"其他账号":   web(1, "bob"),
+		"其他租户":   web(2, "alice"),
+		"执行租户不符": types.WithExecutionTenant(ctx, 2),
+		"身份不符":   types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "bob"}),
+		"缺少认证":   testSessionScopeContext(1, "alice"),
+		"代办":     types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalWebUser, ID: "alice", ActingVia: "automation:1"}),
+		"渠道":     types.WithPrincipalAuthSource(ctx, types.AuthSourceIM),
+		"嵌入":     types.WithPrincipal(ctx, types.Principal{Type: types.PrincipalEmbedUser, ID: "alice"}),
+		"密钥":     types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{KeyID: 7}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			clear := start(ctx, row, "a")
+			require.NotNil(t, clear)
+			defer clear()
+			require.Empty(t, svc.ActiveAssistantMessageID(denied, row.ID))
+			require.Nil(t, start(denied, row, "b"))
+			require.Equal(t, "a", svc.ActiveAssistantMessageID(ctx, row.ID))
+		})
+	}
+	for _, session := range []types.Session{
+		{ID: "s"}, {ID: "s", OwnerAuthSource: types.AuthSourceIM},
+		{ID: "0", OwnerAuthSource: types.AuthSourceWeb}, // sessionSourceRepo 有历史 IM 映射。
+		{ID: "s", OwnerAuthSource: types.AuthSourceWeb, Kind: types.SessionKindAssistant},
+		{ID: "s", OwnerAuthSource: types.AuthSourceWeb, Description: types.SkillMaintenanceSessionMarker},
+	} {
+		session.TenantID, session.UserID = 1, "alice"
+		require.Nil(t, start(ctx, &session, "a"))
+	}
+
+	// 收到开始通知后立即读最新页，标记必须已经可见。
+	var observed string
+	events.Session.RunStatusChanged.On(func(ctx context.Context, data event.SessionRunEventData) error {
+		observed = svc.ActiveAssistantMessageID(ctx, data.SessionID)
+		return nil
+	})
+	first := start(ctx, row, "a")
+	require.Equal(t, "a", observed)
+	require.Empty(t, svc.ActiveAssistantMessageID(ctx, "other"))
+	require.Empty(t, (&sessionService{}).ActiveAssistantMessageID(ctx, row.ID))
+	second := start(ctx, row, "b")
+	first()
+	require.Equal(t, "b", svc.ActiveAssistantMessageID(ctx, row.ID))
+	resume := start(ctx, row, "b")
+	second()
+	require.Equal(t, "b", svc.ActiveAssistantMessageID(ctx, row.ID))
+	resume()
+	require.Empty(t, svc.ActiveAssistantMessageID(ctx, row.ID))
+}
+
 func TestSessionEventDeletedWithUnverifiedOrigin(t *testing.T) {
 	svc, db := newTestSessionService(t)
 	require.NoError(t, db.Migrator().DropTable(&testListSessionsIMChannelSession{}))

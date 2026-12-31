@@ -61,6 +61,8 @@ type MessageHandler struct {
 	Prompts               interfaces.AgentPromptRepository
 	DelegatedPrompts      func(context.Context, string) (map[string][]*types.PendingPromptView, error)
 	CollaborationStatuses func(context.Context, string, []string) (map[string]json.RawMessage, error)
+	// 只供最新页查询本实例的候选轮次；未接入时按空闲处理。
+	ActiveAssistantMessageID func(context.Context, string) string
 }
 
 // NewMessageHandler creates a new message handler instance with the required service
@@ -164,7 +166,7 @@ func (h *MessageHandler) resolveResourceRewriter(c *gin.Context) (*storageurl.Re
 
 // LoadMessages godoc
 // @Summary      加载消息历史
-// @Description  加载会话的消息历史，支持分页和时间筛选
+// @Description  最新页顶层 active_assistant_message_id 为本机正在回答的助手消息 ID，未命中时为空串；历史页省略该字段。
 // @Tags         消息
 // @Accept       json
 // @Produce      json
@@ -215,6 +217,11 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 	// If no beforeTime is provided, retrieve the most recent messages
 	if beforeTimeStr == "" {
 		logger.Infof(ctx, "Getting recent messages for session, session ID: %s, limit: %d", sessionID, limitInt)
+		// 先取运行标记，避免读完占位消息后恰逢收尾，给旧占位配上新的空闲状态。
+		var candidate string
+		if h.ActiveAssistantMessageID != nil {
+			candidate = h.ActiveAssistantMessageID(ctx, sessionID)
+		}
 		messages, err := h.MessageService.GetRecentMessagesBySession(ctx, sessionID, limitInt)
 		if err != nil {
 			if stderrors.Is(err, errors.ErrSessionNotFound) {
@@ -237,9 +244,18 @@ func (h *MessageHandler) LoadMessages(c *gin.Context) {
 			sessionID, len(messages),
 		)
 		h.attachPendingPrompts(ctx, sessionID, messages)
+		var activeID string
+		for _, m := range messages {
+			if candidate != "" && m.ID == candidate && m.SessionID == sessionID && m.Role == "assistant" &&
+				!m.IsCompleted && m.RunState != types.MessageRunStateAwaitingInput && m.PendingPrompt == nil {
+				activeID = m.ID
+				break
+			}
+		}
 		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"data":    rewriter.RewriteMessagesResponse(ctx, messages),
+			"success":                     true,
+			"data":                        rewriter.RewriteMessagesResponse(ctx, messages),
+			"active_assistant_message_id": activeID,
 		})
 		return
 	}

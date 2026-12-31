@@ -18,7 +18,7 @@ Status: implemented
 
 主动停止的投递顺序见[单轮停止处理](2026-12-30-web-stop-turn.md)。
 
-旁观端只观察，不重复提交原问题或代答页面操作。未收到开始通知、目标已超出最近一页时，仍需[跨设备运行恢复](../../proposed/architecture/2026-12-15-cross-device-session-runs.md)补齐。双浏览器真实联动待验证。
+旁观端只观察，不重复提交原问题或代答页面操作。漏收时由[网页重连回查](2026-12-31-web-turn-recovery.md)补齐历史并发现本机活跃回答。目标超出最新页和跨进程恢复仍见[跨设备运行恢复](../../proposed/architecture/2026-12-15-cross-device-session-runs.md)。双浏览器真实联动待验证。
 
 ## Verification
 

@@ -144,11 +144,11 @@ test('the current stream failing still reports the error and stops', async () =>
   await first
 })
 
-test('a disconnected accepted agent POST resumes by GET without executing the query twice', async () => {
+async function verifyPostRecovery(endpoint: string) {
   let stream!: ReturnType<typeof useStream>
   await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))
   const base = transport.calls.length
-  const run = stream.startStream({ session_id: 'parent', query: 'spawn children', method: 'POST', url: '/api/v1/agent-chat' })
+  const run = stream.startStream({ session_id: 'parent', query: 'question', method: 'POST', url: endpoint })
   const post = await nextCall(base + 1)
   post.options.onmessage({ data: JSON.stringify({ response_type: 'agent_query', id: 'r1', assistant_message_id: 'answer-1' }) })
   post.reject(new Error('server restarted'))
@@ -166,7 +166,11 @@ test('a disconnected accepted agent POST resumes by GET without executing the qu
   resumed.resolve()
   await run
   assert.equal(stream.isStreaming.value, false)
-})
+}
+
+for (const endpoint of ['/api/v1/agent-chat', '/api/v1/knowledge-chat']) {
+  test(`${endpoint} 已获得回答 ID 后断线，只用 GET 续流`, () => verifyPostRecovery(endpoint))
+}
 
 test('切换空间会停止聊天并忽略旧连接，嵌入访客不受登录状态影响', async t => {
   t.after(() => {
@@ -434,6 +438,21 @@ test('a reopened stream with no first event times out and keeps its approval seg
   retry.resolve()
   await run
   assert.equal(stream.error.value, null)
+})
+
+test('已开始响应但首帧前断开，释放页面状态且不重发问题', async () => {
+  let stream!: ReturnType<typeof useStream>
+  await renderToString(createSSRApp({ setup() { stream = useStream(); return () => null } }))
+  const base = transport.calls.length
+  const run = stream.startStream({ session_id: 's', query: 'q', method: 'POST', url: '/api/v1/knowledge-chat' })
+  const post = await nextCall(base + 1)
+  await post.options.onopen(new Response('', { status: 200 }))
+  try { post.options.onclose() } catch (error) { post.reject(error) }
+  post.resolve()
+  await run
+  assert.equal(transport.calls.length, base + 1)
+  assert.match(String(stream.error.value), /closed before/)
+  assert.equal(stream.isStreaming.value, false)
 })
 
 test('an unavailable replay buffer still reports its initial HTTP error', async () => {

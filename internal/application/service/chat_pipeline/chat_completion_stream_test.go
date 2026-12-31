@@ -112,6 +112,8 @@ func TestStreamDropsIncompleteHandleOnCancel(t *testing.T) {
 	chatManage.SessionID = "sess-cancel"
 	chatManage.UserContent = ref // seeds the registry so res://0001 becomes a known alias
 	chatManage.EventBus = bus
+	exited := make(chan struct{})
+	chatManage.OnStreamExit = func() { close(exited) }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	plugin := &PluginChatCompletionStream{modelService: &stubModelService{model: model}}
@@ -129,11 +131,27 @@ func TestStreamDropsIncompleteHandleOnCancel(t *testing.T) {
 
 	cancel()
 
-	// Give the cancellation path time to flush, then assert that only the
-	// meaningful prefix was emitted; the incomplete private handle is dropped.
-	require.Eventually(t, func() bool { return len(bus.finalAnswerContents()) >= 1 }, 2*time.Second, 5*time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("快答取消后未清理后台输出")
+	}
 	require.Equal(t, []string{"hello "}, bus.finalAnswerContents())
+}
+
+func TestStreamExitWithoutFinalAnswer(t *testing.T) {
+	exited := make(chan struct{})
+	cm := &types.ChatManage{}
+	cm.UserContent = "hello"
+	cm.EventBus = &syncEventBus{}
+	cm.OnStreamExit = func() { close(exited) }
+	plugin := &PluginChatCompletionStream{modelService: &stubModelService{model: &openStreamChat{closeStream: true}}}
+	require.Nil(t, plugin.OnEvent(t.Context(), types.CHAT_COMPLETION_STREAM, cm, func() *PluginError { return nil }))
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("快答流关闭时没有收到末段，仍须清理本轮")
+	}
 }
 
 func TestStreamIgnoresDuplicateTerminalAnswer(t *testing.T) {

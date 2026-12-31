@@ -164,7 +164,10 @@ func TestConsumeFallbackStreamStoppedDoesNotAddFixedResponse(t *testing.T) {
 	// closes its channel without a Done marker.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	exited := false
+	cm.OnStreamExit = func() { exited = true }
 	(&sessionService{}).consumeFallbackStream(ctx, cm, ch, modelcontext.NewRegistry(false))
+	require.True(t, exited)
 	require.Len(t, answers, 1)
 	require.Equal(t, "partial ", answers[0].Content)
 }

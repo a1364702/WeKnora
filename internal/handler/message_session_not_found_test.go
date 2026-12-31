@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/middleware"
@@ -58,6 +60,46 @@ func newMessageTestRouter(svc interfaces.MessageService) *gin.Engine {
 	return r
 }
 
+func TestLoadMessagesActiveAssistant(t *testing.T) {
+	for _, tc := range []struct {
+		name    string        // 本次查询遇到的运行情况。
+		active  string        // 读取消息前本机看到的运行 ID，空值表示没有运行。
+		message types.Message // 本次获准读取的消息。
+		want    string        // 最新页可公开的运行 ID。
+	}{
+		{"读取占位后收尾", "a", types.Message{ID: "a", SessionID: "s", Role: "assistant"}, "a"},
+		{"旧占位", "", types.Message{ID: "a", SessionID: "s", Role: "assistant"}, ""},
+		{"不在本页", "private", types.Message{ID: "a", SessionID: "s", Role: "assistant"}, ""},
+		{"其他会话", "a", types.Message{ID: "a", SessionID: "other", Role: "assistant"}, ""},
+		{"用户消息", "a", types.Message{ID: "a", SessionID: "s", Role: "user"}, ""},
+		{"读取前已完成", "a", types.Message{ID: "a", SessionID: "s", Role: "assistant", IsCompleted: true}, ""},
+		{"等待确认", "a", types.Message{ID: "a", SessionID: "s", Role: "assistant", RunState: types.MessageRunStateAwaitingInput}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &MessageHandler{
+				ActiveAssistantMessageID: func(_ context.Context, id string) string {
+					require.Equal(t, "s", id)
+					return tc.active
+				},
+				MessageService: &stubMessageService{getRecent: func(context.Context, string, int) ([]*types.Message, error) {
+					tc.active = ""
+					return []*types.Message{&tc.message, {ID: "later", SessionID: "s", Role: "user"}}, nil
+				}},
+			}
+			r := gin.New()
+			r.GET("/messages/:session_id/load", h.LoadMessages)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/messages/s/load?active_assistant_message_id=private", nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var response map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			require.Equal(t, tc.want, response["active_assistant_message_id"])
+			require.Len(t, response["data"].([]any), 2)
+			require.NotContains(t, w.Body.String(), "private")
+		})
+	}
+}
+
 // TestLoadMessagesMapsErrSessionNotFoundToNotFound pins the fix for
 // PR #1309's surfacing gap: when message-service ops can't see the
 // owning session (non-owner / wrong tenant), the handler used to
@@ -73,6 +115,7 @@ func TestLoadMessagesMapsErrSessionNotFoundToNotFound(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/messages/sess1/load?limit=20", nil)
 	newMessageTestRouter(svc).ServeHTTP(w, req)
+	require.NotContains(t, w.Body.String(), "active_assistant_message_id")
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("ErrSessionNotFound must map to 404, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -111,6 +154,7 @@ func TestLoadMessagesAcceptsRFC3339BeforeTime(t *testing.T) {
 	url := "/messages/sess1/load?limit=20&before_time=2026-05-20T09:43:37%2B08:00"
 	req := httptest.NewRequest(http.MethodGet, url, nil)
 	newMessageTestRouter(svc).ServeHTTP(w, req)
+	require.NotContains(t, w.Body.String(), "active_assistant_message_id")
 	if w.Code != http.StatusOK {
 		t.Fatalf("RFC3339 before_time must be accepted, got %d body=%s", w.Code, w.Body.String())
 	}

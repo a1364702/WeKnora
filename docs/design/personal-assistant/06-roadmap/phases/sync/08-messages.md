@@ -2,7 +2,7 @@
 
 v1.1 · 1C 目标设计，待实现 · [总目录](../../../README.md) · [同步路线](../01-multi-platform-sync.md) · [协议](02-protocol.md) · [客户端](05-client.md) · [流式运行](09-streaming.md)
 
-`messages.source_platform` 已有模型和迁移，尚未确认各发送入口完整写入。现有聊天 SSE 与续流不等于跨端消息同步。下文的详情流、快照和运行接口均为 1C 提案，独立于 [S02 账号 WebSocket](02-protocol.md)。
+`messages.source_platform` 已有模型和迁移，尚未确认各发送入口完整写入。当前网页用[消息历史和单轮续流恢复](10-recovery.md)。下文的详情流、快照和运行接口均为 1C 提案，独立于 [S02 账号 WebSocket](02-protocol.md)。
 
 ## 打开会话先观察，再取当前消息
 

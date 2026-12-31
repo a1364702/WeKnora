@@ -9,7 +9,7 @@
     }">
         <div v-if="!embeddedMode" class="chat-topbar">
             <ChatHeader :key="session_id" :session="headerSession" :deleted="deletedSessionId === session_id" />
-            <div v-if="!sandboxPanel.visible.value" class="sandbox-header-toggle">
+            <div v-if="!sandboxPanel.visible.value && unavailableSessionId !== session_id" class="sandbox-header-toggle">
                 <t-tooltip placement="bottom">
                     <template #content>{{ t('chatHeader.toggleSandboxPanel') }}</template>
                     <button type="button" class="sandbox-header-toggle__btn"
@@ -31,6 +31,7 @@
             <div ref="scrollContainer" class="chat_scroll_box" @scroll="handleScroll">
                 <div class="chat_scroll_content">
                     <div class="msg_list" :class="{ 'is-embedded': embeddedMode }">
+                        <t-alert v-if="unavailableSessionId === session_id" theme="warning" :message="t('mentionBrowser.forbidden')" />
                         <!-- 消息列表骨架屏 -->
                         <div v-if="historyLoading && messagesList.length === 0" class="msg-skeleton-list">
                             <div class="msg-skeleton msg-skeleton-user">
@@ -214,7 +215,7 @@
                     </InputField>
                 </div>
             </div>
-            <div v-if="!embeddedMode" class="chat_overlays">
+            <div v-if="!embeddedMode && unavailableSessionId !== session_id" class="chat_overlays">
                 <BrowserTaskPreview v-if="session_id" :key="session_id" :session-id="session_id" />
                 <ChatQuestionMinimap :scroll-container="scrollContainer" :messages="messagesList"
                     @jump="jumpToQuestion" />
@@ -229,7 +230,7 @@
         @update:visible="(val) => val ? null : uiStore.closeKBEditor()" @success="handleKBEditorSuccess" />
     <ChatReferencesDrawer />
     <ChatAttachmentPreviewDrawer />
-    <SandboxSidePanel v-if="!embeddedMode" :session-id="session_id"
+    <SandboxSidePanel v-if="!embeddedMode && unavailableSessionId !== session_id" :session-id="session_id"
         :agent-id="useSettingsStoreInstance.selectedAgentId"
         :agent-source-tenant-id="useSettingsStoreInstance.selectedAgentSourceTenantId"
         :shifted="referencesDrawerVisible"
@@ -260,6 +261,7 @@ import botmsg from './components/botmsg.vue';
 import usermsg from './components/usermsg.vue';
 import { getMessageList, getSession, forkSession, rewindSession } from "@/api/chat/index";
 import { resourceVersion } from '@/realtime/version';
+import { resolveSessionOrigin } from '@/components/sessionGrouping';
 import { isRequestCanceled } from '@/utils/requestContext';
 import { resolveForkAffordance } from './forkPoint';
 import { rewindSkipMessage } from './rewindNotice';
@@ -322,7 +324,7 @@ const inheritedChildTabs = inject(childAgentTabsKey, null);
 const childTabs = inheritedChildTabs || createChildAgentTabs();
 provide(childAgentTabsKey, childTabs);
 const referencesDrawer = provideChatReferencesDrawer();
-provideChatAttachmentPreviewDrawer();
+const attachmentDrawer = provideChatAttachmentPreviewDrawer();
 const sandboxPanel = provideChatSandboxPanel();
 const { visible: referencesDrawerVisible, panelWidth: referencesPanelWidth } = referencesDrawer;
 
@@ -395,6 +397,7 @@ const attachStreamDebugToMessage = (message) => {
 watch(session_id, () => childTabs.reset(), { flush: 'sync' });
 const currentSession = ref(null);
 const deletedSessionId = ref('');
+const unavailableSessionId = ref('');
 // A session ID can be revisited while requests from its previous visit are still pending.
 let chatLoadVersion = 0;
 const isAutomationSession = computed(() => currentSession.value?.kind === 'automation');
@@ -561,6 +564,7 @@ const composerApprovals = computed(() =>
 
 const composerLocked = computed(() =>
     deletedSessionId.value === session_id.value ||
+    unavailableSessionId.value === session_id.value ||
     isAutomationSession.value ||
     (rewindInFlight.value && String(session_id.value || '') === rewindLockSessionId.value)
 )
@@ -1032,6 +1036,7 @@ watch(() => authStore.workspaceContext, (_, previous) => {
     backgroundPoller.stop();
     currentSession.value = null;
     deletedSessionId.value = '';
+    unavailableSessionId.value = '';
     messagesList.splice(0);
     steerQueue.value = [];
     historyLoading.value = false;
@@ -1050,6 +1055,7 @@ watch([() => route.params], async (newvalue) => {
         messagesList.splice(0);
         steerQueue.value = [];
         session_id.value = newvalue[0].chatid;
+        unavailableSessionId.value = '';
         currentSession.value = null;
         const version = ++chatLoadVersion;
         const sid = session_id.value;
@@ -1123,7 +1129,7 @@ const handleScroll = () => {
     debouncedScrollTop();
 };
 
-const fetchMessageList = (data) => getMessageList(data);
+const fetchMessageList = (data, signal) => getMessageList(data, signal);
 
 // The server is the source of truth for what is still queued. `onlyWhenLive`
 // guards the hand-off window: a follow-up run publishes itself a moment before
@@ -1160,6 +1166,7 @@ const {
     shouldShowGlobalTypingIndicator,
     handleMsgList,
     mergeRemoteTurn,
+    replaceMessageRows,
     processStreamChunk,
     prepareForNewOutgoingMessage,
     prepareResumedMessage,
@@ -1186,24 +1193,21 @@ const {
     isFirstEnter,
     scrollContainer,
     debug: import.meta.env.DEV,
-    onAfterMsgList: async () => {
+    onAfterMsgList: async (activeId, older) => {
         const version = chatLoadVersion;
         activitySessionId.value = String(session_id.value);
-        for (const message of messagesList) {
-            if (message.role === 'assistant' && message.is_completed && message.suggestionSet === undefined) {
-                void loadFollowUpSuggestions(message, false);
-            }
-        }
+        loadHistorySuggestions();
+        if (older) return;
         if (!steerQueue.value.length) {
             await hydrateSteerQueue();
         }
         if (version !== chatLoadVersion) return;
         if (isReplying.value || isImRecovering.value) return;
 
-        // 追加提问可能排在助手后面。向上翻页时不能抢占本地流或重接旧轮次。
-        const lastMessage = findLastMessage(
-            (message) => message.role === 'assistant' && !message.is_completed
-        );
+        // 追加提问可能排在助手后面。网页只接服务端确认的轮次，渠道和旧响应沿用原路径。
+        const lastMessage = findLastMessage(message => message.role === 'assistant' && !message.is_completed
+            && !isAwaitingInput(message) && (activeId === undefined || message.channel === 'im'
+                || (activeId && persistedAssistantId(message) === activeId)));
         const activity = !props.embeddedMode && sessionActivity.entries[activitySessionId.value];
         if (!lastMessage) {
             if (!props.embeddedMode && !activity?.detached) sessionActivity.update(activitySessionId.value, false);
@@ -1244,16 +1248,88 @@ const {
     },
 });
 
+function loadHistorySuggestions() {
+    for (const message of messagesList) {
+        if (message.role === 'assistant' && message.is_completed && message.suggestionSet === undefined && !message.suggestionLoading) {
+            void loadFollowUpSuggestions(message, false);
+        }
+    }
+}
+
+function canRecoverSession() {
+    const session = currentSession.value;
+    return !props.embeddedMode && !composerLocked.value && session?.id === session_id.value
+        && !session.kind && (!session.owner_auth_source || session.owner_auth_source === 'web')
+        && resolveSessionOrigin(session).kind === 'web';
+}
+
+function replaceSessionHistory(rows, more) {
+    const restore = scrollFollow.preserveReadingPosition();
+    const previous = new Map(messagesList.filter(row => row.id).map(row => [row.id, row]));
+    created_at.value = rows[0]?.created_at || '';
+    hasMoreHistory.value = more;
+    if (rows.length) cancelSuggestedQuestionsFetch();
+    replaceMessageRows(rows);
+    for (const row of messagesList) {
+        const old = previous.get(row.id);
+        if (!old || row.role !== 'assistant') continue;
+        row.debugRequest = old.debugRequest;
+        // 缓存过期时数据库可能仍是空占位，保留已经接收到的半句，等落库后整体替换。
+        if (!row.is_completed && !isAwaitingInput(row) && !row.content && old.content) {
+            row.content = old.content;
+            if (!row.agentEventStream?.length) row.agentEventStream = old.agentEventStream;
+        }
+        if (!old.is_completed || !row.is_completed) continue;
+        row.suggestionsDismissed = old.suggestionsDismissed;
+        row.suggestionSet = old.suggestionSet;
+        if (old.content === row.content) row.answerFullyRendered = old.answerFullyRendered;
+    }
+    loadHistorySuggestions();
+    for (const item of steerQueue.value) {
+        if (item.delivery === 'inject') previewSteerMessage(messagesList, item);
+    }
+    restore?.();
+}
+
+// 读取权限已失效，隐藏旧会话并通知侧栏重新核对。404 不代表收到了删除版本。
+function hideUnavailableSession(id) {
+    unavailableSessionId.value = id;
+    clearData();
+    sessionActivity.dismiss(id);
+    cancelSuggestedQuestionsFetch();
+    backgroundPoller.stop();
+    backgroundItems.value = [];
+    workOutputVisible.value = false;
+    attachmentDrawer.close();
+    sandboxPanel.close();
+    childTabs.reset();
+    clearComposerApproval();
+    clearCitationChunkCache();
+    currentSession.value = null;
+    currentAssistantMessageId.value = '';
+    messagesList.splice(0);
+    steerQueue.value = [];
+    hasMoreHistory.value = false;
+    historyLoading.value = false;
+    historyLoadingMore.value = false;
+    loading.value = false;
+    notifySessionMutation({ sessionId: id });
+}
+
+let recoverSession;
 if (!props.embeddedMode) {
-    useRemoteSessionStream({
+    recoverSession = useRemoteSessionStream({
         sessionId: () => composerLocked.value ? '' : String(session_id.value || ''),
         visit: () => chatLoadVersion,
         entries: sessionActivity.entries,
-        busy: () => historyLoading.value || isReplying.value || isImRecovering.value || isStreaming.value,
-        read: async (id) => {
-            const result = await fetchMessageList({ session_id: id, created_at: '', limit: limit.value });
-            return result.data || [];
-        },
+        busy: () => historyLoading.value || historyLoadingMore.value || isReplying.value || isImRecovering.value || isStreaming.value,
+        read: (id, signal, before = '') => fetchMessageList({ session_id: id, created_at: before, limit: limit.value }, signal),
+        recoverable: canRecoverSession,
+        oldest: () => userHasScrolledUp.value ? created_at.value : '',
+        pageSize: () => limit.value,
+        replace: replaceSessionHistory,
+        settle: (id, messageId) => sessionActivity.update(id, false, messageId),
+        unavailable: hideUnavailableSession,
         findReply: id => findLastMessage(row => row.role === 'assistant' && persistedAssistantId(row) === id),
         merge: mergeRemoteTurn,
         resume: resumeAssistant,
@@ -1324,9 +1400,13 @@ const getmsgList = (data, isScrollType = false, scrollHeight) => {
             return;
         }
         created_at.value = nextCursor;
-        await handleMsgList(batch, isScrollType, scrollHeight);
+        await handleMsgList(batch, isScrollType, scrollHeight, canRecoverSession() ? res.active_assistant_message_id : undefined);
     }).catch((err) => {
         if (!isCurrent() || isRequestCanceled(err)) return;
+        if (!props.embeddedMode && [401, 403, 404].includes(err?.$httpStatus ?? err?.status)) {
+            hideUnavailableSession(sid);
+            return;
+        }
         console.error('Failed to load messages:', err);
         if (isScrollType) {
             hasMoreHistory.value = historyHasMoreAfterAttempt(hasMoreHistory.value, {
@@ -2007,6 +2087,7 @@ watch(error, (newError) => {
         recoverIncompleteMessage();
         return;
     }
+    recoverSession?.(currentAssistantMessageId.value);
     MessagePlugin.error(newError);
     isReplying.value = false;
     loading.value = false;

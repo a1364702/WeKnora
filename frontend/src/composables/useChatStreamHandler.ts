@@ -38,7 +38,8 @@ export interface UseChatStreamHandlerOptions {
   preserveIncompleteStreamReactive?: boolean
   isFirstEnter?: Ref<boolean>
   scrollContainer?: Ref<HTMLElement | null>
-  onAfterMsgList?: () => void | Promise<void>
+  /** 最新页可携带服务端确认的活跃回答；历史翻页不启动续流。 */
+  onAfterMsgList?: (activeId?: string, older?: boolean) => void | Promise<void>
   onAgentQuery?: (
     data: ChatMessage,
     existingMessage: ChatMessage | undefined,
@@ -662,6 +663,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     data: ChatMessage[],
     isScrollType = false,
     newScrollHeight?: number,
+    activeId?: string,
   ) => {
     mergeMessageRows(data, isScrollType)
 
@@ -675,12 +677,20 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       })
     }
 
-    await onAfterMsgList?.()
+    await onAfterMsgList?.(activeId, isScrollType)
   }
 
   // 远端只补本轮消息，不触发整页历史恢复，也不改变向上翻页的位置。
   function mergeRemoteTurn(rows: ChatMessage[]) {
     mergeMessageRows(rows, false, true)
+    scrollToBottom()
+  }
+
+  /** 仅在页面空闲且完整回查成功后替换历史。旧回放引用不能再指向已移出的片段。 */
+  function replaceMessageRows(rows: ChatMessage[]) {
+    replaySegments.clear()
+    messagesList.splice(0)
+    mergeMessageRows(rows, false)
     scrollToBottom()
   }
 
@@ -1644,6 +1654,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     }
 
     if (data.response_type === 'agent_query') {
+      // 同一条流自动重连会从头回放，普通回答的文字缓冲也要同时归零。
+      fullContent.value = ''
       if (data.id) replaySegments.delete(String(data.id))
       const resumeData = (data.data || {}) as ChatMessage
       const replay = resetSteerTurnForReplay(messagesList, String(data.id || ''),
@@ -1871,6 +1883,7 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
     shouldShowGlobalTypingIndicator,
     handleMsgList,
     mergeRemoteTurn,
+    replaceMessageRows,
     processStreamChunk,
     prepareForNewOutgoingMessage,
     prepareResumedMessage,

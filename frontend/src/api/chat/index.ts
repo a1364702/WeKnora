@@ -119,12 +119,10 @@ export async function agentChat(data: {
   });
 }
 
-export async function getMessageList(data: { session_id: string; limit: number, created_at: string }) {
-  if (data.created_at) {
-    return get(`/api/v1/messages/${data.session_id}/load?before_time=${encodeURIComponent(data.created_at)}&limit=${data.limit}`);
-  } else {
-    return get(`/api/v1/messages/${data.session_id}/load?limit=${data.limit}`);
-  }
+/** 恢复时传入本次访问的信号，离开页面后取消旧查询。 */
+export async function getMessageList(data: { session_id: string; limit: number, created_at: string }, signal?: AbortSignal) {
+  const before = data.created_at ? `before_time=${encodeURIComponent(data.created_at)}&` : '';
+  return get(`/api/v1/messages/${data.session_id}/load?${before}limit=${data.limit}`, signal ? { signal } : undefined);
 }
 
 export async function delSession(session_id: string) {

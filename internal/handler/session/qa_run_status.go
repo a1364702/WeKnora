@@ -81,6 +81,7 @@ func (h *Handler) setupStopEventHandler(s *sseStreamContext, mode qaMode) {
 
 // 停止只保存已产生的内容，不触发后续建议、记忆、索引或额外的 SSE 完成帧。
 func (h *Handler) saveStoppedReply(ctx context.Context, s *sseStreamContext, mode qaMode) {
+	defer s.clearActiveTurn()
 	message := s.streamHandler.stoppedReply(mode)
 	if err := h.messageService.UpdateMessage(ctx, &message); err != nil {
 		logger.Errorf(ctx, "保存已停止的回答 %s 失败：%v", message.ID, err)
@@ -107,6 +108,21 @@ func (h *AgentStreamHandler) stoppedReply(mode qaMode) types.Message {
 	return message
 }
 
+func (s *sseStreamContext) clearActiveTurn() {
+	if s.clearActive != nil {
+		s.clearActive()
+	}
+}
+
+// 快答流可能在没有末帧时关闭。若停止回调已经领取收尾权，须等它写完消息再清理。
+func (s *sseStreamContext) clearUnclaimedTurn() {
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	if s.endStatus == 0 {
+		s.clearActiveTurn()
+	}
+}
+
 func (h *Handler) notifyRunState(ctx context.Context, s *sseStreamContext, status sessionv1.SessionRunStatus) {
 	if s.session == nil || h.sessionService == nil {
 		return
@@ -116,11 +132,16 @@ func (h *Handler) notifyRunState(ctx context.Context, s *sseStreamContext, statu
 	revision := int64(1)
 	if status == sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING {
 		revision = 0
+	} else {
+		s.clearActiveTurn()
 	}
-	h.sessionService.NotifyRunStatusChanged(ctx, s.session, event.SessionRunEventData{
+	clear := h.sessionService.NotifyRunStatusChanged(ctx, s.session, event.SessionRunEventData{
 		UserMessageID:      s.userMessageID,
 		AssistantMessageID: s.assistantMessage.ID,
 		Status:             status,
 		Revision:           revision,
 	})
+	if status == sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING {
+		s.clearActive = clear
+	}
 }

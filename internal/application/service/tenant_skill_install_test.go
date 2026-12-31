@@ -3379,7 +3379,12 @@ func (s *installSessionService) AgentQA(context.Context, *types.QARequest, *even
 	return nil
 }
 
-func (s *installSessionService) NotifyRunStatusChanged(context.Context, *types.Session, event.SessionRunEventData) {
+func (s *installSessionService) NotifyRunStatusChanged(context.Context, *types.Session, event.SessionRunEventData) func() {
+	return nil
+}
+
+func (s *installSessionService) ActiveAssistantMessageID(context.Context, string) string {
+	return ""
 }
 
 type installModelService struct {

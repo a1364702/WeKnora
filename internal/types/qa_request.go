@@ -203,6 +203,8 @@ type QARequest struct {
 	// IM/MCP, which call the QA services directly, do not and leave this
 	// false so the service takes the lease itself.
 	TurnLeaseHeld bool
+	// OnStreamExit 仅供快答在后台输出退出时释放本轮资源，含未收到末帧的情况。空值表示无需回调。
+	OnStreamExit func() `json:"-"`
 	// Suspendable lets the run end while it waits on a user prompt and be
 	// resumed later. Set by callers whose client can render a suspended
 	// message and answer it afterwards (web, embed, API); IM and MCP callers

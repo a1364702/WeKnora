@@ -128,13 +128,10 @@ export function useStream() {
     let receivedTerminal = false;
     let reconnectAttempts = 0;
     let streamMethod = params.method;
-    // Never repeat an accepted POST: recovery attaches to its persisted message.
-    const canReconnect = () =>
-      !embedToken &&
-      receivedAssistantId &&
-      !receivedTerminal &&
-      (params.url === '/api/v1/agent-chat' || params.url === '/api/v1/sessions/continue-stream') &&
-      isCurrent();
+    const webTurn = !embedToken && (params.url === '/api/v1/agent-chat' || params.url === '/api/v1/knowledge-chat'
+      || params.url === '/api/v1/sessions/continue-stream');
+    // 首帧前断开只能让页面查历史。收到助手 ID 后才允许通过 GET 接回同一轮。
+    const canReconnect = () => webTurn && receivedAssistantId && !receivedTerminal && isCurrent();
 
     credentials?.signal?.addEventListener('abort', stopCurrent, { once: true });
     try {
@@ -242,6 +239,7 @@ export function useStream() {
         const connection = new AbortController();
         const signal = AbortSignal.any([streamAbort, connection.signal]);
         const isActive = () => isCurrent() && !signal.aborted;
+        let waitingForFirstEvent = false;
         let idleTimer: ReturnType<typeof setTimeout>;
         let rejectIdle: (reason: Error) => void;
         const idle = new Promise<never>((_, reject) => {
@@ -249,7 +247,7 @@ export function useStream() {
         });
         const armIdle = () => {
           clearTimeout(idleTimer);
-          if (!canReconnect()) return;
+          if (!waitingForFirstEvent && !canReconnect()) return;
           idleTimer = setTimeout(() => {
             rejectIdle(new Error('stream heartbeat timed out'));
             connection.abort();
@@ -288,11 +286,18 @@ export function useStream() {
                   unauthorized = true;
                   throw new StreamAuthError(res.status);
                 }
+                // 续流缓存失效或失权时交还页面核对持久消息，不再对相同地址反复重试。
+                if (streamMethod === 'GET' && (res.status === 403 || res.status === 404)) {
+                  receivedAssistantId = '';
+                }
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 // A reopened turn already knows its persisted message ID. Arm
                 // recovery before the first replay event can be interrupted.
                 if (params.method === 'GET' && params.url === '/api/v1/sessions/continue-stream') {
                   receivedAssistantId = String(params.query || '');
+                  armIdle();
+                } else if (webTurn && streamMethod === 'POST') {
+                  waitingForFirstEvent = true;
                   armIdle();
                 }
                 console.log(
@@ -306,6 +311,7 @@ export function useStream() {
               onmessage: (ev) => {
                 if (!isActive()) return;
                 const parsed = JSON.parse(ev.data);
+                if (parsed?.response_type !== 'heartbeat') waitingForFirstEvent = false;
                 reconnectAttempts = 0;
                 if (
                   parsed?.response_type === 'agent_query' &&
@@ -350,7 +356,7 @@ export function useStream() {
                 // POST may still be open waiting for the session title. Both share one
                 // controller, so only the current stream may stop it; otherwise the
                 // old connection closing cuts the follow-up off mid-answer.
-                if (canReconnect()) throw new Error('stream closed before the turn completed');
+                if (waitingForFirstEvent || canReconnect()) throw new Error('stream closed before the turn completed');
                 stopCurrent();
               },
             }),

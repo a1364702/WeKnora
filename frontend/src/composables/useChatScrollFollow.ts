@@ -46,6 +46,21 @@ export function useChatScrollFollow(
     })
   }
   const resume = () => { reading.value = false; scrollToBottom() }
+  /** 重建历史前记录首条可见消息。Vue 按消息 ID 复用节点，节点消失时不再校正。 */
+  function preserveReadingPosition() {
+    const el = viewport.value
+    if (!el || !active.value || !reading.value) return
+    const top = el.getBoundingClientRect().top
+    const rows = el.querySelectorAll<HTMLElement>('.message-row[data-message-id]')
+    const anchor = Array.from(rows).find(row => row.getBoundingClientRect().bottom > top)
+    if (!anchor) return
+    const offset = anchor.getBoundingClientRect().top - top
+    return () => nextTick(() => {
+      if (!reading.value || !active.value || viewport.value !== el || !el.contains(anchor)) return
+      el.scrollTop += anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - offset
+      rememberPosition()
+    })
+  }
   const intent = (up: boolean) => {
     if (!active.value) return
     gesture = true
@@ -85,7 +100,7 @@ export function useChatScrollFollow(
   onUnmounted(() => cleanup())
   provide(chatReadingHistoryKey, computed(() => reading.value || !active.value))
   useStickyBottomOnResize(viewport, computed(() => reading.value || !active.value), rememberPosition)
-  return { onScroll, scrollToBottom, resume, rememberPosition }
+  return { onScroll, scrollToBottom, resume, rememberPosition, preserveReadingPosition }
 }
 
 /** Once folded, history stays folded when the user scrolls up later. */

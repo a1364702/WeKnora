@@ -404,6 +404,46 @@ test('续页未返回时移动排序边界，重新拉取后再放行旧响应',
   assert.deepEqual(f.pages, [1, 2, 1, 2])
 })
 
+test('网页唤醒避开刚完成的连接校准和在途续页，空闲时按已加载范围补查', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const window = new EventTarget()
+  Object.assign(globalThis, { window, document: new EventTarget() })
+  const rows = Array.from({ length: SIDEBAR_BUCKET_PAGE_SIZE + 1 }, (_, i) => ({ id: String(i), version: '1' }))
+  const f = setup(t, rows)
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'window')
+    Reflect.deleteProperty(globalThis, 'document')
+  })
+  async function wake() {
+    window.dispatchEvent(new Event('online'))
+    t.mock.timers.tick(500)
+    await flush()
+  }
+
+  await f.view.initial
+  await wake()
+  assert.deepEqual(f.pages, [1])
+
+  const release = f.holdNext()
+  const more = f.view.loadMore()
+  await flush()
+  await wake()
+  assert.equal(f.signals[1].aborted, false)
+  release()
+  await more
+  assert.deepEqual(f.pages, [1, 2])
+  assert.deepEqual(f.bucket.items, rows)
+
+  rows.unshift({ ...rows.pop()!, version: '2' })
+  await wake()
+  assert.deepEqual(f.pages, [1, 2, 1, 2])
+  assert.deepEqual(f.bucket.items, rows)
+
+  f.account.abort()
+  await wake()
+  assert.deepEqual(f.pages, [1, 2, 1, 2])
+})
+
 test('重连替换离线前的列表和分页，租户切换后拒绝旧请求', async t => {
   const rows = Array.from({ length: 31 }, (_, i) => ({ id: String(i), version: '1' }))
   const f = setup(t, rows)

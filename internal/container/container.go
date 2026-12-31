@@ -764,6 +764,7 @@ func BuildContainer(base *dig.Container) *dig.Container {
 		})
 		messages.DelegatedPrompts = collaboration.PendingPrompts
 		messages.CollaborationStatuses = collaboration.HistoryStatuses
+		messages.ActiveAssistantMessageID = sessionService.ActiveAssistantMessageID
 		collaboration.BindRecovery(broker, gate, streams)
 		collaboration.ParentEvents = sessions.CollaborationEvents
 		collaboration.ChildEvents = sessions.CollaborationEvents

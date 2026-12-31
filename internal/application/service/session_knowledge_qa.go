@@ -171,6 +171,7 @@ func (s *sessionService) KnowledgeQA(
 			EventBus:      eventBus.AsEventBusInterface(),
 			MessageID:     req.AssistantMessageID,
 			UserMessageID: req.UserMessageID,
+			OnStreamExit:  req.OnStreamExit,
 		},
 	}
 
@@ -1264,6 +1265,9 @@ func (s *sessionService) consumeFallbackStream(
 	responseChan <-chan types.StreamResponse,
 	modelContext *modelcontext.Registry,
 ) {
+	if chatManage.OnStreamExit != nil {
+		defer chatManage.OnStreamExit()
+	}
 	fallbackID := generateEventID("fallback")
 	eventBus := chatManage.EventBus
 	var finalContent string

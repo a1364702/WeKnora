@@ -36,8 +36,20 @@ function setup(t: TestContext) {
       eventId: String(++eventId), payload: anyPack(SessionRunStateSchema, state),
     })))
   }
-  return { entries, activity, push }
+  return { entries, activity, push, realtime }
 }
+
+test('重连立即核对漏掉结束通知的会话，保留正在接流的标记', async t => {
+  const { entries, activity, realtime } = setup(t)
+  realtime.setReady(true)
+  realtime.setReady(false)
+  activity.update('A', true, 'old', true)
+  activity.update('B', true, 'live')
+  realtime.setReady(true)
+  await vue.nextTick()
+  assert.equal(entries.A, undefined)
+  assert.equal(entries.B.messageId, 'live')
+})
 
 test('取消只清除同一会话同一轮的侧栏标记，重复通知不影响下一轮', t => {
   const { entries, push } = setup(t)

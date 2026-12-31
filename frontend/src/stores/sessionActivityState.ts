@@ -8,6 +8,17 @@ interface ActivityMessage {
   id: string
   role: string
   is_completed: boolean
+  /** 等待用户确认时已经停止输出，消息可以仍未完成。 */
+  run_state?: string
+  /** IM 的生成进度由渠道端维护。 */
+  channel?: string
+}
+
+/** 网页占位行可能在服务重启后残留。仅保留已确认的活跃轮次和可用于收尾的记录。 */
+export function activityMessages(rows: ActivityMessage[], activeId?: string) {
+  if (activeId === undefined) return rows
+  return rows.filter(row => row.channel === 'im' || row.is_completed || row.run_state === 'awaiting_input'
+    || row.id === activeId)
 }
 
 interface PersistedSessionActivity {
@@ -105,7 +116,7 @@ export function createSessionActivityState(
         const message = entry.messageId
           ? messages.find(message => message.id === entry.messageId)
           : messages.find(message => message.role === 'assistant' && !message.is_completed)
-        if (message?.is_completed) {
+        if (message?.is_completed || message?.run_state === 'awaiting_input') {
           delete entries[sessionId]
           if (sessionId !== viewingSessionId) unread[sessionId] = true
         } else if (!message && entry.messageId) {

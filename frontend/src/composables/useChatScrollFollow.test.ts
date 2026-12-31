@@ -82,6 +82,22 @@ test('parent and child follow policy respects upward intent, queued output, coll
   assert.equal(chat.listeners.size, 0)
 })
 
+test('恢复历史后按仍可见的消息校正阅读位置', async t => {
+  const chat = mountViewport()
+  t.after(() => chat.app.unmount())
+  let top = -20
+  const anchor = { getBoundingClientRect: () => ({ top, bottom: top + 90 }) }
+  Object.assign(chat.element, {
+    querySelectorAll: () => [anchor], contains: (row: unknown) => row === anchor,
+    getBoundingClientRect: () => ({ top: 0 }),
+  })
+  chat.scroll(500)
+  const restore = chat.follow.preserveReadingPosition()
+  top += 45
+  await restore?.()
+  assert.equal(chat.element.scrollTop, 545)
+})
+
 test('scrollbar and keyboard history navigation pause without requiring a wheel', async () => {
   const chat = mountViewport()
   try {

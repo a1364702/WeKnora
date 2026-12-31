@@ -37,7 +37,7 @@ export function useSessionActivitySync() {
     }
   }
 
-  const off = realtime.on(SessionRunStateSchema, onRunState)
-
-  onScopeDispose(off)
+  onScopeDispose(realtime.on(SessionRunStateSchema, onRunState))
+  // 重连后立即核对离开过的会话，已接流的轮次由聊天页负责。
+  onScopeDispose(realtime.onReady(() => activity.refresh()))
 }

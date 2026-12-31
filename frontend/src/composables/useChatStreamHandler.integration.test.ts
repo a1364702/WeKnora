@@ -119,6 +119,7 @@ function setup(t: TestContext, mode: 'ordinary' | 'quick-timeline' | 'agent') {
   return {
     message, messagesList, loading, isReplying, currentAssistantMessageId, replies, turns, errors, img, requests, answer, send, revealed,
     mergeRemoteTurn: handler.mergeRemoteTurn,
+    replaceMessageRows: handler.replaceMessageRows,
     markInFlightAssistantStopped: handler.markInFlightAssistantStopped,
     onGenerationStopped, fullContent,
     persist: () => { persisted = true },
@@ -149,6 +150,22 @@ test('远端补齐问题和占位后，续流从头回放只显示一次正文',
   assert.equal(h.messagesList[1].agentEventStream[0].content, '已收到')
   assert.equal(h.messagesList[1].is_completed, true)
   assert.equal(h.messagesList.length, 2)
+})
+
+test('重连替换旧半句和已删除行，重放只写入恢复后的回答', t => {
+  const h = setup(t, 'agent')
+  h.send('agent_query')
+  h.send('answer', '旧', false, { event_id: 'answer' })
+  h.replaceMessageRows([
+    { id: 'assistant', request_id: 'request', role: 'assistant', content: '新', is_completed: false },
+  ])
+  h.send('agent_query')
+  h.send('answer', '新的回答', false, { event_id: 'answer' })
+  h.send('complete')
+  assert.equal(h.messagesList.length, 1)
+  assert.equal(h.messagesList[0].agentEventStream[0].content, '新的回答')
+  h.replaceMessageRows([])
+  assert.equal(h.messagesList.length, 0)
 })
 
 test('已完成的远端快照能更新同 ID 的未完成助手，保留消息位置', t => {

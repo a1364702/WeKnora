@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,10 +22,16 @@ import (
 type runNotifications struct {
 	stubSessionService                                // 沿用续流用例的会话归属判断。
 	updates            chan event.SessionRunEventData // 按实际发布时间接收本轮状态。
+	active             atomic.Bool                    // 仅观察这一次执行从登记到清理的区间。
 }
 
-func (s *runNotifications) NotifyRunStatusChanged(_ context.Context, _ *types.Session, data event.SessionRunEventData) {
+func (s *runNotifications) NotifyRunStatusChanged(_ context.Context, _ *types.Session, data event.SessionRunEventData) func() {
 	s.updates <- data
+	if data.Status == sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING {
+		s.active.Store(true)
+		return func() { s.active.Store(false) }
+	}
+	return nil
 }
 
 type stoppedMessages struct {
@@ -52,10 +59,79 @@ func newStopTurn(t *testing.T, mode qaMode) (*Handler, *sseStreamContext, *stopp
 		h.registerQuickAnswerCompletionHandler(s, "s", "question", "u", 1)
 		h.registerQuickAnswerFailureHandler(s, 1)
 	}
+	h.notifyRunState(ctx, s, sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING)
+	require.Equal(t, sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING, (<-notices.updates).Status)
+	require.True(t, notices.active.Load())
+	t.Cleanup(func() { require.False(t, notices.active.Load(), "收尾后仍有运行标记") })
 	require.NoError(t, s.eventBus.Emit(ctx, event.Event{
 		Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Content: "已有正文"},
 	}))
 	return h, s, messages, notices.updates
+}
+
+type activeTurnService struct {
+	*runNotifications                                               // 观察真实 executeQA 的开始与收尾，省去模型依赖。
+	quick             func(*types.QARequest, *event.EventBus) error // 快答可在返回后继续输出。
+	potentialPause    *types.PromptSuspension                       // Agent 退出时的等待状态，空值表示正常完成。
+}
+
+func (*activeTurnService) UpdateSessionLastRequestState(context.Context, string, *types.SessionLastRequestState) error {
+	return nil
+}
+
+func (s *activeTurnService) KnowledgeQA(_ context.Context, req *types.QARequest, bus *event.EventBus) error {
+	return s.quick(req, bus)
+}
+
+func (s *activeTurnService) AgentQA(ctx context.Context, req *types.QARequest, bus *event.EventBus) error {
+	return bus.Emit(ctx, event.Event{
+		Type: event.EventAgentComplete,
+		Data: event.AgentCompleteData{MessageID: req.AssistantMessageID, Suspended: s.potentialPause},
+	})
+}
+
+func TestExecuteQAActiveTurn(t *testing.T) {
+	for _, name := range []string{"快答末段", "快答无末段", "快答异常", "Agent 完成", "Agent 暂停", "Agent 移交"} {
+		t.Run(name, func(t *testing.T) {
+			svc := &activeTurnService{runNotifications: &runNotifications{updates: make(chan event.SessionRunEventData, 4)}}
+			h := &Handler{sessionService: svc, messageService: &stoppedMessages{}, streamManager: stream.NewMemoryStreamManager()}
+			req := &qaRequestContext{
+				ctx: types.WithExecutionTenant(t.Context(), 1), skipSSE: true, sessionID: "s", userMessageID: "u",
+				session:          &types.Session{ID: "s", TenantID: 1},
+				assistantMessage: &types.Message{ID: "a", SessionID: "s", Role: "assistant"},
+			}
+			mode := qaModeNormal
+			if strings.HasPrefix(name, "Agent") {
+				mode = qaModeAgent
+				if name != "Agent 完成" {
+					svc.potentialPause = &types.PromptSuspension{PromptID: "p", Detached: name == "Agent 移交"}
+				}
+			}
+			var exit func()
+			var bus *event.EventBus
+			svc.quick = func(request *types.QARequest, events *event.EventBus) error {
+				if name == "快答异常" {
+					panic("模型异常退出")
+				}
+				exit, bus = request.OnStreamExit, events
+				return nil
+			}
+			h.executeQA(req, mode, false)
+			require.Equal(t, sessionv1.SessionRunStatus_SESSION_RUN_STATUS_RUNNING, (<-svc.updates).Status)
+			if mode == qaModeNormal && name != "快答异常" {
+				require.True(t, svc.active.Load(), "服务返回时后台输出仍在进行")
+				require.NotNil(t, exit)
+				if name == "快答末段" {
+					require.NoError(t, bus.Emit(req.ctx, event.Event{
+						Type: event.EventAgentFinalAnswer, Data: event.AgentFinalAnswerData{Done: true},
+					}))
+					require.False(t, svc.active.Load())
+				}
+				exit()
+			}
+			require.False(t, svc.active.Load())
+		})
+	}
 }
 
 func requestStop(t *testing.T, h *Handler) {

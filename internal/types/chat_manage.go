@@ -246,6 +246,8 @@ type PipelineContext struct {
 	EventBus      EventBusInterface `json:"-"`
 	MessageID     string            `json:"-"`
 	UserMessageID string            `json:"-"`
+	// OnStreamExit 由实际消费模型输出的协程在退出时调用，不随流水线副本传递。
+	OnStreamExit func() `json:"-"`
 }
 
 // ChatManage represents the full configuration, state and runtime context
