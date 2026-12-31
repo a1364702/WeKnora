@@ -9,6 +9,10 @@
 5. **新增结构体逐字段写中文注释。** 每个字段都要明确用途和使用限制，包括适用时的取值范围、零值含义、归属或可见范围。不能用结构体总说明代替字段说明。
 6. **Vue 文件按职责归位。** `frontend/src/components/` 放界面组件及其私有辅助逻辑。可独立调用的 Vue 组合式函数放在 `frontend/src/composables/useXxx.ts`，即使目前只有一个组件调用。独立用例与被测模块同目录，页面和组件的交互用例跟随页面和组件。跨组件共享状态、实时通信和工具函数按[前端目录分工](docs/design/personal-assistant/05-engineering/01-code-structure.md)放置。
 
+## 开发技能入口
+
+新增或扩展业务功能时加载 [feature-development](.agents/skills/feature-development/SKILL.md)。涉及跨端同步时，在选择协议和投递范围前加载 [realtime-sync](.agents/skills/realtime-sync/SKILL.md)；只改同步行为可直接使用后者。工具未列出技能时读取对应文件。纯解释、局部排版和样式调整不启动整套开发流程。
+
 ## 决策变更必须增量记录
 
 每次新增、修改、替换或撤销产品、架构、协议、数据、权限、部署、流程、测试策略或实施顺序等决策，**必须在同一次变更中更新对应文档**。只确定方案、暂不写代码也适用。聊天、提交说明、代码注释和待办不能代替决策记录。
